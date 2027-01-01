@@ -461,6 +461,36 @@ script and libraries. For single-precision libraries add
 `-mnon-ieee-float` to the Cross command and replace `-msoft-float`
 with `-msingle-float` on the GCC command.
 
+For a standalone test in Play!, save this startup as `start.s`. It
+places the stack near the top of EE RAM and calls `main`. Success
+exits through the kernel and failure loops at `error`.
+
+```asm
+.set noreorder
+.text
+.globl _start
+_start:
+    lui $sp,0x1f0
+    addiu $sp,$sp,-32
+    jal main
+    nop
+    bnez $2,error
+    nop
+    li $3,4
+    syscall
+error:
+    b error
+    nop
+```
+
+Link the software floating-point example into an executable with the
+Cross assembler and linker.
+
+```sh
+as -mprofile=ps2-n32 start.s -o start.o
+ld -Ttext=0x00100000 -e _start start.o program.o -o sum.elf
+```
+
 The assembler accepts the multimedia operations on the usual integer
 registers. Use `lq` and `sq` only at 16-byte aligned addresses. Both
 instructions round the address down. A variable funnel shift reads SA.

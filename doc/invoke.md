@@ -1558,7 +1558,7 @@ absolute symbols unless named as entry or required by `-u` or `EXTERN`.
 | PowerPC ELF | `elf32ppclinux`, `elf32ppc`, `elf32ppcsim`, `elf32ppceabi` | `elf32-powerpc` |
 | RISC-V ELF | `elf32lriscv`, `elf64lriscv` | `elf32-littleriscv`, `elf64-littleriscv` |
 | ARM ELF | `armelf`, `armelf_linux_eabi` | `elf32-littlearm` |
-| MIPS ELF | `elf32btsmip`, `elf32ltsmip`, `elf32ebmip`, `elf32elmip`, `elf64btsmip`, `elf64ltsmip` | `elf32-bigmips`, `elf32-littlemips`, `elf32-tradbigmips`, `elf32-tradlittlemips` and their `elf64-` counterparts |
+| MIPS ELF | `elf32btsmip`, `elf32ltsmip`, `elf32btsmipn32`, `elf32ltsmipn32`, `elf32ebmip`, `elf32elmip`, `elf64btsmip`, `elf64ltsmip` | `elf32-bigmips`, `elf32-littlemips`, `elf32-tradbigmips`, `elf32-tradlittlemips` and their `elf64-` counterparts, `elf32-ntradbigmips`, `elf32-ntradlittlemips` |
 
 Raw binary output starts at the lowest load address with allocated,
 loadable contents. Gaps read as zero. `NOLOAD`, `NOBITS` and nonallocated

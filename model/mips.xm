@@ -1109,6 +1109,19 @@ abi "n32" {
         requires_features = ["mips3"];
     }
 
+    # A vector of one float is passed in the low word of a GPR
+    # and at the start of a stack slot, like a software float.
+    rule "single-vector" {
+        before = "aggregate-integer";
+        match = ["vector"];
+        element_kinds = ["floating"];
+        action = "direct";
+        bank = "integer";
+        min_bits = 32;
+        max_bits = 32;
+        requires_features = ["mips3"];
+    }
+
     # A soft-float result with one or two floating fields uses v0
     # and a0, one field in the low bits of each register.
     rule "soft-member-result" {

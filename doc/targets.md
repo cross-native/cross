@@ -1427,7 +1427,11 @@ bits of `v0` and `a0`. Clang uses a different convention for such results.
 Other records up to 16 bytes
 return in `v0` and `v1`. Larger results use a hidden pointer.
 
-The C ABIs pass a vector like a record of its size, as GCC does. `eabi32`
+The C ABIs usually pass a vector like a record of its size. Like GCC,
+`n32` passes and returns a one-lane `f32` vector in the low word of a
+general register. On big-endian targets Clang uses the high word for
+this vector and for results with integer lanes shorter than eight bytes.
+`eabi32`
 passes a vector of eight bytes with integer lanes by value. `o32` returns
 vectors of up to 16 bytes with integer lanes in `v0`, `v1`, `a0` and `a1`.
 

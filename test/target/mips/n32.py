@@ -40,6 +40,8 @@ Path("callee.x").write_text("""
 global u32 salt = 37;
 global u32 *identity(u32 *p) { return p; }
 global u32 increment(u32 n) { return n + 1; }
+typedef f32 lane [[vector_size(4)]];
+global lane first(lane x) { return x; }
 
 struct pair { f32 a; f32 b; };
 global struct pair flip(struct pair p) {
@@ -95,6 +97,18 @@ for tool, source in ((assembler, "names.s"), (cc, "callee.x")):
         run(tool, *opts, *(["-DSINGLE", "-c"] if tool == cc else []), source, "-o", "ee.o")
         header("ee.o", "little", 0x20920020)
 
+Path("gp.s").write_text("""
+.abicalls
+.set noreorder
+.text
+.globl gp_setup
+gp_setup:
+    .cpsetup $25,8,gp_setup
+    la $4,external
+    .cpreturn
+    jr $ra
+    nop
+""")
 Path("empty.s").write_text(".text\nnop\n")
 Path("custom.xm").write_text('abi "board" { inherits = "n32"; elf_abi_tag = "n32"; }')
 run(cc, "-target", "mips-unknown-elf", "-march=mips3", "--model=custom.xm",
@@ -108,10 +122,18 @@ for suffix, order in (("", "big"), ("el", "little")):
     run(assembler, *target, "-n32", "names.s", "-o", "names.o")
     header("names.o", order, 0x80000020)
     assert (0x010b602d).to_bytes(4, order) in Path("names.o").read_bytes()
+    run(assembler, *target, "-KPIC", "gp.s", "-o", "gp.o")
+    assert (0x0399e021).to_bytes(4, order) in Path("gp.o").read_bytes()
+    emulation = "elf32" + ("l" if suffix else "b") + "tsmipn32"
+    run(ld, "-r", "--oformat=elf32-ntrad" + order + "mips", "gp.o", "-o", "gp-r.o")
+    header("gp-r.o", order, 0x80000020)
     for abi in ("o32", "n64"):
         cpu = ("mips" if abi == "o32" else "mips64") + suffix
         run(assembler, "-target", cpu + "-unknown-elf", "-mabi=" + abi, "empty.s", "-o", "other.o")
         assert "incompatible" in run(ld, "-r", "names.o", "other.o", "-o", "mixed.o", reject=True)
+        assert "incompatible" in run(ld, "-r", "-m", emulation, "other.o", "-o", "mixed.o", reject=True)
+    for opt in ("-mfp32", "-mfpxx"):
+        assert "fp64" in run(cc, *target, opt, "-c", "callee.x", "-o", "bad.o", reject=True)
     qemu = shutil.which("qemu-mipsn32" + suffix)
     if not qemu:
         missing.append(order)
@@ -123,6 +145,8 @@ for suffix, order in (("", "big"), ("el", "little")):
         for name in ("identity", "increment"):
             code = body.split("\n" + name + ":")[1].split(".end")[0]
             assert not re.search(r"\bsll\s+[^\n]+,\s*0\b", code), code
+        first = body.split("\nfirst:")[1].split(".end")[0]
+        assert not re.search(r"\bds(ll|ra|rl)32\b", first), first
         if "-msoft-float" in flags:
             flip = body.split("\nflip:")[1].split(".end")[0]
             assert re.search(r"\s+\w+\s+\$4,", flip), flip
@@ -138,7 +162,7 @@ for suffix, order in (("", "big"), ("el", "little")):
             if "-fPIC" in flags:
                 assert re.search(r"R_MIPS_GPREL16.*\n.*R_MIPS_SUB.*\n.*R_MIPS_HI16", rel)
                 assert "R_MIPS_GOT_DISP" in rel
-        run(ld, "-e", "_start", "both.o", "-o", "image")
+        run(ld, "-m", emulation, "-e", "_start", "both.o", "-o", "image")
         if qemu:
             run(qemu, "-cpu", "MIPS64R2-generic", "./image")
 

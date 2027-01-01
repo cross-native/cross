@@ -844,7 +844,7 @@ bool Link::read_inputs(const std::set<std::string_view>& scopes) {
             options_.elf64 = format.elf64;
             if (!options_.big_endian) options_.big_endian = format.big_endian;
             if (!options_.page_size) options_.page_size = format.page_size;
-            options_.format.traditional = format.traditional;
+            options_.format = {format.traditional, format.required_flags};
         }
     }
     if (!first && !loaded.empty() && options_.machine) {
@@ -1615,6 +1615,11 @@ bool Link::run(std::span<const std::string> scope_definitions) {
     if (input_machine_ == coff_amd64 && options_.relocatable) return write_coff_object();
     if (input_machine_ == coff_amd64 && (options_.pie || runtime_linkage())) {
         diagnostics_.command_error("COFF objects do not support ELF runtime linkage");
+        return false;
+    }
+    const auto required = options_.format.required_flags;
+    if ((target_->output_flags() & required) != required) {
+        diagnostics_.command_error("input ABI is incompatible with the requested output format");
         return false;
     }
     // The ABI flags of the admitted inputs can select RELA within ELF32.

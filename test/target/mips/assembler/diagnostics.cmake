@@ -78,7 +78,7 @@ expect(operator error "        lw $2, %foo(x)($28)"
 expect(nested-operator error "        lw $2, %got(%lo(x))($28)"
        "nested-operator.s:1:16: error: relocation operator %got[(]%lo[)] is not supported" ${o32})
 expect(neg error "        lui $2, %hi(%neg(%gp_rel(f)))"
-       "neg.s:1:17: error: %neg[(]%gp_rel[(][.][.][.][)][)] needs a 64-bit [(]n64[)] object" ${o32})
+       "neg.s:1:17: error: %neg[(]%gp_rel[(][.][.][.][)][)] needs an n32 or n64 object" ${o32})
 expect(li error "        li $2, 0x100000000"
        "li.s:1:16: error: li needs a 32-bit immediate; use dli for 64-bit values" ${o32})
 expect(dli error ".set mips2|        dli $2, 5" "dli.s:2:9: error: instruction 'dli' is not available in mips2" ${o32})

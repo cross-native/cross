@@ -113,7 +113,7 @@ enum : std::uint16_t {
     fixup_got_lo16,
     fixup_call_hi16,
     fixup_call_lo16,
-    // %hi and %lo of %neg(%gp_rel(sym)), the n64 GPREL16/SUB/HI16 and
+    // %hi and %lo of %neg(%gp_rel(sym)), the n32 and n64 GPREL16/SUB/HI16 and
     // GPREL16/SUB/LO16 compositions.
     fixup_gp_disp_hi16,
     fixup_gp_disp_lo16,
@@ -4620,7 +4620,7 @@ void MipsTarget::pic_directive(Assembler& as, std::string_view name, Statement& 
         if (shared) {
             put(as, "lui", {gp}, PendingFixup{fixup_gp_disp_hi16, *label, location}, location);
             put(as, "addiu", {gp, gp}, PendingFixup{fixup_gp_disp_lo16, *label, location}, location);
-            put(as, "daddu", {gp, gp, *reg}, std::nullopt, location);
+            put(as, model_.elf64 ? "daddu" : "addu", {gp, gp, *reg}, std::nullopt, location);
         } else {
             const auto base = symbol("__gnu_local_gp");
             put(as, "lui", {gp}, PendingFixup{fixup_hi16, base, location}, location);

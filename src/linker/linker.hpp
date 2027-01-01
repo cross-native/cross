@@ -34,6 +34,7 @@ struct Symbol;
 // "traditional" formats (the `ts` emulations and `trad` formats).
 struct OutputFormat {
     bool traditional{};
+    std::uint32_t required_flags{};
 };
 
 struct InputSection {

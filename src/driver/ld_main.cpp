@@ -35,6 +35,7 @@ constexpr std::array emulations{
     Format{"elf64lriscv", true, false, 0x1000, false, 243},
     Format{"elf_x86_64", true, false, 0x1000, false, 62},
     Format{"i386pep", true, false, 0x1000, false, linker::coff_amd64},
+    linker::mips_n32("elf32btsmipn32", true), linker::mips_n32("elf32ltsmipn32", false),
     Format{"elf32btsmip", false, true, 0x10000, true}, Format{"elf32ltsmip", false, false, 0x10000, true},
     Format{"elf32ebmip", false, true, 0x1000, false},  Format{"elf32elmip", false, false, 0x1000, false},
     Format{"elf64btsmip", true, true, 0x10000, true},  Format{"elf64ltsmip", true, false, 0x10000, true},
@@ -128,6 +129,7 @@ void print_help() {
   --print-export-list=FILE
                           write Cross link names used by outside inputs
   -m EMULATION            select the output: elf32btsmip, elf32ltsmip,
+                          elf32btsmipn32, elf32ltsmipn32,
                           elf32ebmip, elf32elmip, elf64btsmip, elf64ltsmip,
                           armelf, armelf_linux_eabi,
                           aarch64linux, aarch64elf, elf_x86_64, i386pep
@@ -730,7 +732,7 @@ private:
             options.elf64 = entry.elf64;
             if (!options.big_endian) options.big_endian = entry.big_endian;
             if (!options.page_size) options.page_size = entry.page_size;
-            options.format.traditional = entry.traditional;
+            options.format = {entry.traditional, entry.required_flags};
             return true;
         }
         diagnostics_.command_error("unsupported " + std::string(what) + " '" + std::string(name) + "'");

@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "target/mips/elf.hpp"
+
 #include <array>
 #include <cstdint>
 #include <string_view>
@@ -15,9 +17,18 @@ struct Format {
     std::uint64_t page_size;
     bool traditional;
     std::uint16_t machine{8}; // EM_MIPS
+    std::uint32_t required_flags{};
 };
 
+// Like the MIPS ELF header, the format name distinguishes the two
+// traditional ELF32 ABIs by EF_MIPS_ABI2.
+inline constexpr Format mips_n32(std::string_view name, bool big) {
+    return Format{name, false, big, 0x10000, true, mips::em_mips, mips::ef_mips_abi2};
+}
+
 inline constexpr std::array elf_formats{
+    mips_n32("elf32-ntradbigmips", true),
+    mips_n32("elf32-ntradlittlemips", false),
     Format{"elf32-littleriscv", false, false, 0x1000, false, 243},
     Format{"elf64-littleriscv", true, false, 0x1000, false, 243},
     Format{"elf64-x86-64", true, false, 0x1000, false, 62},

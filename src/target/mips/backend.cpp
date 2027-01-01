@@ -243,6 +243,11 @@ public:
         if (subtarget.has_feature(Feature::EeFpu) && subtarget.has_feature(Feature::HardFloat) &&
             !subtarget.has_feature(Feature::NonIeeeFloat))
             diagnostics.command_error("the EE FPU requires -mnon-ieee-float");
+        if (elf_abi_tag(subtarget.abi_info()) == ElfAbiTag::N32 &&
+            subtarget.has_feature(Feature::HardFloat) &&
+            !subtarget.has_feature(Feature::SingleFloat) && !subtarget.has_feature(Feature::Fp64)) {
+            diagnostics.command_error("MIPS double-precision n32 code requires -mfp64");
+        }
         if (wide_abi && subtarget.has_feature(Feature::SingleFloat)) {
             diagnostics.command_error(
                 "the MIPS '" + std::string(subtarget.abi()) +

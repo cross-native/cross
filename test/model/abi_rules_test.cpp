@@ -936,16 +936,17 @@ bool validate_shipped_abis() {
 
 } // namespace
 
-// 128-bit integers under every shipped MIPS ABI, and records under n64,
-// which follows GCC's mips_function_arg and mips_function_value.
+// 128-bit integers under every shipped MIPS ABI, and records under n32
+// and n64, which follow GCC's mips_function_arg and mips_function_value.
 bool validate_mips_wide_values() {
     const auto* o32 = model_registry().find_abi("mips", "o32", {});
     const auto* eabi32 = model_registry().find_abi("mips", "eabi32", {});
     const auto* x32 = model_registry().find_abi("mips", "x32", {});
+    const auto* n32 = model_registry().find_abi("mips", "n32", {});
     const auto* n64 = model_registry().find_abi("mips", "n64", {});
     const auto* x64 =
         model_registry().find_abi("mips", "x64", "mips64-unknown-elf");
-    if (!o32 || !eabi32 || !x32 || !n64 || !x64) return false;
+    if (!o32 || !eabi32 || !x32 || !n32 || !n64 || !x64) return false;
     const std::array<std::string, 4> features{"mips1", "mips2", "mips3",
                                               "hard-float"};
     const auto i32 = scalar(ScalarMode::integer(32));
@@ -1091,6 +1092,25 @@ bool validate_mips_wide_values() {
         std::cerr << "n64 record result mismatch\n";
         return false;
     }
+
+    auto pointer = scalar(ScalarMode::pointer(32));
+    pointer.byte_order = ByteOrder::Big;
+    const auto f128 = scalar(ScalarMode::floating(128));
+    const auto words = classify_variadic_call_arguments(
+        *n32, std::array{pointer, f128, i128, f128, pointer}, 3, features);
+    const auto quad_result = classify_return(*n32, f128, features);
+    const std::array<std::string, 2> soft{"mips3", "soft-float"};
+    const auto soft_pair = classify_return(*n32, singles, soft);
+    if (!words || !extension_is(words.layout.arguments[0], 0, AbiExtensionKind::Sign) ||
+        !all_registers(words.layout.arguments[1], {"f14", "f15"}) ||
+        !all_registers(words.layout.arguments[2], {"t0", "t1"}) ||
+        !all_registers(words.layout.arguments[3], {"t2", "t3"}) ||
+        !stack_is(words.layout.arguments[4], 0, 4) ||
+        !quad_result || !all_registers(quad_result, {"f0", "f2"}) ||
+        !soft_pair || !all_registers(soft_pair, {"v0", "a0"})) {
+        std::cerr << "n32 word or floating transport mismatch\n";
+        return false;
+    }
     return true;
 }
 
@@ -1099,7 +1119,7 @@ int main(int argc, char** argv) {
         return fail("shipped ABI programs changed behavior");
     }
     if (!validate_mips_wide_values()) {
-        return fail("MIPS 128-bit integer or n64 record classification");
+        return fail("MIPS 128-bit integer or record classification");
     }
     if (argc != 2) return fail("expected one ABI model path");
 
