@@ -555,3 +555,23 @@ profile "riscv64-linux" {
     mangling = "cross";
     m.arch = "generic-rv64";
 }
+
+abi "riscv_machine" {
+    architecture = "riscv";
+    interrupt = ["machine"];
+    interrupt_return = ["mret"];
+    entry_stack_residue = 0;
+    stack_alignment = 16;
+    stack_slot_bytes = 4;
+    call_clobbers = ["memory"];
+}
+
+abi "riscv_supervisor" {
+    architecture = "riscv";
+    interrupt = ["supervisor"];
+    interrupt_return = ["sret"];
+    entry_stack_residue = 0;
+    stack_alignment = 16;
+    stack_slot_bytes = 4;
+    call_clobbers = ["memory"];
+}

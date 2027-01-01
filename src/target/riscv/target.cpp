@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/riscv/target.hpp"
 #include "target/riscv/registers.hpp"
+#include "target/riscv/system.hpp"
 #include "target/riscv/elf.hpp"
 
 #include "target/riscv/assembler.hpp"
@@ -74,8 +75,8 @@ std::optional<OperandType> operand_type(std::string_view name) {
     if (name == "mem") return OperandType{OperandKind::Memory, "integer", 0, 31, 0, -2048, 2047};
     if (name == "base") return OperandType{OperandKind::Memory, "integer", 0, 31};
     if (name == "rm") return OperandType{OperandKind::Immediate, {}, 0, 7};
-    if (name == "csr") return OperandType{OperandKind::Immediate, {}, 0, 4095};
-    if (name == "fence") return OperandType{OperandKind::Immediate, {}, 0, 15};
+    if (name == "csr" || name == "fence")
+        return OperandType{OperandKind::Immediate, {}, 0, name == "csr" ? 4095 : 15, 0, 0, 0, 0, true};
     if (name == "fli") return OperandType{OperandKind::Immediate, {}, 0, 31};
     if (name == "rlist") return OperandType{OperandKind::Immediate, {}, 4, 15};
     if (name == "spimm") return OperandType{OperandKind::Immediate, {}, 0, 3};
@@ -142,6 +143,12 @@ TargetInfo make_target() {
     }
     t.subtargets = &extensions;
     t.instruction_model = &instructions;
+    t.named_instruction_immediate = [](std::string_view mnemonic, std::size_t index,
+                                       std::string_view spelling) -> std::optional<unsigned> {
+        if (index == 1 && mnemonic.starts_with("csrr")) return riscv::csr_number(spelling);
+        if (mnemonic == "fence") return riscv::fence_mask(spelling);
+        return {};
+    };
     t.address_spaces = {{0, 0, 0, 0, true, true, true, true, false, true, true}};
     t.elf_abi_tags = {{"single"}, {"double"}, {"embedded", 32}};
     t.data_base_registers = {"x3"};

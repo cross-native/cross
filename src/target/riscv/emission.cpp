@@ -20,7 +20,52 @@ public:
 
 private:
     unsigned anchor_{};
-    void begin_function(const machine::Function&) override { anchor_ = 0; }
+    InterruptReturn interrupt_{};
+    bool save_link_{}, save_fcsr_{};
+    void begin_function(const machine::Function& f) override {
+        anchor_ = 0;
+        interrupt_ = native::interfaces::abi_model(f.abi, subtarget_.target())->interrupt_return;
+        save_fcsr_ = interrupt_ != InterruptReturn::Ordinary && subtarget_.has_feature("f") &&
+            std::ranges::any_of(f.callee_saved_registers, [](auto r) { return r.value >= 32; });
+        save_link_ = interrupt_ != InterruptReturn::Ordinary && (save_fcsr_ || f.expansion_registers);
+    }
+
+    void emit_entry() override {
+        if (interrupt_ == InterruptReturn::Ordinary) return;
+        if (cfi_) out_ << ".cfi_signal_frame\n";
+        if (!save_link_) return;
+        // Keep the scratch and floating status above the regular frame.
+        // Its size can exceed the reach of a load or store.
+        line("addi sp,sp,-16", false);
+        if (cfi_) {
+            auto state = cfi_state_;
+            state.cfa_offset = state.stack_offset = 16;
+            cfi_frame_.transition(out_, cfi_state_, state);
+        }
+        line(facts_.word_bits == 64 ? "sd ra,0(sp)" : "sw ra,0(sp)", false);
+        if (cfi_) {
+            auto state = cfi_state_;
+            state.saves.emplace_back(ra, -16);
+            cfi_frame_.transition(out_, cfi_state_, state);
+        }
+        if (save_fcsr_) {
+            line("csrrs ra,fcsr,zero", false);
+            line("sw ra,8(sp)", false);
+            line(facts_.word_bits == 64 ? "ld ra,0(sp)" : "lw ra,0(sp)", false);
+        }
+    }
+    void interrupt_return() {
+        if (save_link_) {
+            if (save_fcsr_) {
+                line("lw ra,8(sp)", false);
+                line("csrrw zero,fcsr,ra", false);
+            }
+            line(facts_.word_bits == 64 ? "ld ra,0(sp)" : "lw ra,0(sp)", false);
+            line("addi sp,sp,16", false);
+            if (cfi_) cfi_frame_.transition(out_, cfi_state_, cfi_frame_.entry());
+        }
+        line(interrupt_ == InterruptReturn::Mret ? "mret" : "sret");
+    }
     void begin_endings(const machine::Function&, unsigned) override {}
 
     native::DenseSet reserved_units(const machine::Function& f) const override {
@@ -288,7 +333,11 @@ private:
             line(text + " " + arg(0));
             return;
         case Opcode::Jr: case Opcode::Call: case Opcode::Jalr: line(text + " " + arg(0)); return;
-        case Opcode::Ret: case Opcode::Trap: case Opcode::Nop: line(text); return;
+        case Opcode::Ret:
+            if (interrupt_ != InterruptReturn::Ordinary) return interrupt_return();
+            line(text);
+            return;
+        case Opcode::Trap: case Opcode::Nop: line(text); return;
         case Opcode::PatchLoad:
             line(std::string(mnemonic(access(true, i.patch->field_bits / 8))) + " " + dest() + ",0(" + arg(0) + ")");
             patch_cells_.try_emplace(i.patch->identity, &i);
@@ -296,7 +345,15 @@ private:
         case Opcode::Builtin: {
             const auto& form = instruction_form(subtarget_.target(), {static_cast<unsigned>(immediate_at(i, 0))});
             text = form.assembly_mnemonic;
-            for (unsigned n = 1; n < i.operands.size(); ++n) text += (n == 1 ? " " : ",") + arg(n);
+            for (unsigned n = 1; n < i.operands.size(); ++n) {
+                text += n == 1 ? " " : ",";
+                if (form.assembly_mnemonic == "fence") {
+                    const auto mask = std::get<machine::ImmediateOperand>(i.operands[n]).value;
+                    if (!mask) text += "0";
+                    for (unsigned bit = 4; bit; --bit)
+                        if (mask & (1U << (bit - 1))) text += "wroi"[bit - 1];
+                } else text += arg(n);
+            }
             line(text, false);
             return;
         }

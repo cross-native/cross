@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/riscv/assembler.hpp"
 #include "target/riscv/registers.hpp"
+#include "target/riscv/system.hpp"
 #include "target/riscv/floating.hpp"
 
 #include "assembler/assembler.hpp"
@@ -410,23 +411,13 @@ bool RiscV::operand(Assembler& as, Text name, const ModelOperand& spec, Text tex
         }
         return false;
     }
-    if (key == "fence") {
-        constexpr Text bits = "wroi";
-        for (char c : text) {
-            auto i = bits.find(c);
-            if (i == bits.npos) return text == "0";
-            arg.value |= 1 << i;
-        }
-        return !text.empty();
-    }
-    if (key == "csr") {
-        static const std::unordered_map<Text,unsigned> names{
-#include "target/riscv/csr.def"
-        };
-        if (auto i = names.find(text); i != names.end()) {
-            arg.value = i->second;
+    if (key == "fence" || key == "csr") {
+        const auto value = key == "fence" ? fence_mask(text) : csr_number(text);
+        if (value) {
+            arg.value = *value;
             return true;
         }
+        if (key == "fence") return false;
     }
     if (key == "fli") {
         auto n = fp_immediate(std::string(text), name.back());

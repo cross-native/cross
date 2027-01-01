@@ -166,6 +166,52 @@ result = subprocess.run([cc, "-target", f"riscv{bits}-unknown-elf", f"-march=rv{
                          "-mabi=" + abi, "-S", root / "soft.x"], capture_output=True, text=True)
 assert result.returncode and "requires the D extension" in result.stderr
 
+
+flags = ["-target", f"riscv{bits}-unknown-linux-gnu", f"-march=rv{bits}gc"]
+run(cc, *flags, "-g", "-O2", "-fno-ipa-ra", "-fcheck-machine-writes", "-S", root / "system.x", "-o", "system.s")
+text = Path("system.s").read_text()
+for token in ("fence rw,iorw", "ecall", "ebreak", "wfi", "csrrci", ".cfi_signal_frame"):
+    assert token in text, token
+assert text.count("\tmret\n") == 2 and text.count("\tsret\n") == 2
+run(assembler, *flags, "system.s", "-o", "system.o")
+# Exercise the save and restore sequences in user mode. Replace only
+# the privileged returns, so a normal call can simulate trap entry.
+Path("stub.s").write_text(text.replace("\tmret\n", "\tret\n").replace("\tsret\n", "\tret\n"))
+Path("start.s").write_text(""".text
+.globl _start
+_start:
+  li t0,42
+  li a0,42
+  li a7,42
+  fcvt.s.w fa0,t0
+  csrrwi zero,fflags,1
+  call tick
+  call increment
+  li t1,42
+  bne t0,t1,fail
+  bne a0,t1,fail
+  bne a7,t1,fail
+  fcvt.w.s t0,fa0,rtz
+  bne t0,t1,fail
+  csrrs t0,fflags,zero
+  li t1,1
+  bne t0,t1,fail
+  la t0,ticks
+  lw t0,0(t0)
+  li t1,5
+  bne t0,t1,fail
+  call exit_zero
+fail:
+  li a0,1
+  li a7,93
+  ecall
+""")
+run(assembler, *flags, "stub.s", "-o", "stub.o")
+run(assembler, *flags, "start.s", "-o", "start.o")
+run(ld, "-e", "_start", "start.o", "stub.o", "-o", "system")
+if qemu:
+    run(qemu, "./system")
+
 if not qemu:
     print("missing qemu-riscv" + bits)
     sys.exit(77)

@@ -42,7 +42,7 @@ public:
                 return "the single-float ABI requires the F extension";
             if (abi.elf_abi_tag == "double" && !processor.has_feature("d"))
                 return "the double-float ABI requires the D extension";
-            if (processor.has_feature("e") && abi.elf_abi_tag != "embedded")
+            if (processor.has_feature("e") && abi.interrupt.empty() && abi.elf_abi_tag != "embedded")
                 return "the reduced RISC-V register set requires the ilp32e ABI";
             return {};
         };
@@ -129,6 +129,8 @@ private:
             if (!scratch || f.expansion_registers) break;
             unsigned id = 5;
             while (id < 32 && (busy.contains(id) || lowering.own.preserved_bits[id])) ++id;
+            // Interrupt entry saves ra above the ordinary frame.
+            if (!lowering.abi.interrupt.empty()) id = ra;
             if (id == 32) {
                 lowering.diagnostics.error(f.location, "no temporary for a large RISC-V frame");
                 return false;

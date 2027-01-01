@@ -60,7 +60,7 @@ bool frame(native::FunctionLowering& lowering, bool& scratch) {
         if (std::ranges::none_of(f.stack_slots, [&](const auto& s) { return s.saved_register == reg; }))
             native::add_callee_save(f, reg, "$save." + reg_name(id));
     };
-    if (link) save(ra);
+    if (link && (lowering.abi.interrupt.empty() || !f.expansion_registers)) save(ra);
     if (layout.has_frame_pointer) save(base(f));
     unsigned outgoing = 0;
     machine::StackSlot* home = nullptr;
@@ -86,7 +86,7 @@ bool frame(native::FunctionLowering& lowering, bool& scratch) {
     // can differ from both XLEN and the width preserved by the ABI.
     const auto goal = lowering.options.optimize_for;
     bool push = (goal == OptimizationGoal::Size || goal == OptimizationGoal::MinimumSize) &&
-        lowering.subtarget.has_feature("zcmp") && !home && !pad && !layout.has_frame_pointer &&
+        lowering.abi.interrupt.empty() && lowering.subtarget.has_feature("zcmp") && !home && !pad && !layout.has_frame_pointer &&
         p.entry_alignment == 16 && !saves.empty() && saves.size() != 12 && saves.size() <= 13;
     if (push) {
         // The register list is ra followed by a prefix of s0-s11.

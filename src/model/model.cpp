@@ -2682,6 +2682,10 @@ private:
                 result.interrupt_return = InterruptReturn::Eret;
             else if (result.architecture == "mips" && words == Words{"jr", "k0", "rfe"})
                 result.interrupt_return = InterruptReturn::Rfe;
+            else if (result.architecture == "riscv" && words == Words{"mret"})
+                result.interrupt_return = InterruptReturn::Mret;
+            else if (result.architecture == "riscv" && words == Words{"sret"})
+                result.interrupt_return = InterruptReturn::Sret;
             else if (result.architecture == "powerpc" && words == Words{"rfi"})
                 result.interrupt_return = InterruptReturn::Rfi;
             else if (!words.empty() || result.banks.empty()) {

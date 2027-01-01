@@ -445,7 +445,6 @@ instruction "fence" {
     encoding = "0000 pred:4 succ:4 00000 000 00000 0001111";
     reads = ["memory"];
     writes = ["memory"];
-    builtin = false;
 }
 
 instruction "fence.tso" {
@@ -466,14 +465,18 @@ instruction "fence.i" {
 instruction "ecall" {
     architecture = "riscv";
     encoding = "00000000000000000000000001110011";
-    builtin = false;
+    reads = ["x5", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory"];
+    writes = ["x10", "x11", "memory"];
+    volatile = true;
 }
 
 instruction "ebreak" {
     architecture = "riscv";
     encoding = "00000000000100000000000001110011";
     control = "trap";
-    builtin = false;
+    reads = ["memory"];
+    writes = ["memory"];
+    volatile = true;
 }
 
 instruction "csrrw" {
@@ -483,7 +486,7 @@ instruction "csrrw" {
     features = ["zicsr"];
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
+    volatile = true;
 }
 
 instruction "csrrwi" {
@@ -492,7 +495,7 @@ instruction "csrrwi" {
     encoding = "csr:12 imm:5 101 d:5 1110011";
     features = ["zicsr"];
     writes = ["d"];
-    builtin = false;
+    volatile = true;
 }
 
 instruction "csrrs" {
@@ -502,7 +505,7 @@ instruction "csrrs" {
     features = ["zicsr"];
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
+    volatile = true;
 }
 
 instruction "csrrsi" {
@@ -511,7 +514,7 @@ instruction "csrrsi" {
     encoding = "csr:12 imm:5 110 d:5 1110011";
     features = ["zicsr"];
     writes = ["d"];
-    builtin = false;
+    volatile = true;
 }
 
 instruction "csrrc" {
@@ -521,7 +524,7 @@ instruction "csrrc" {
     features = ["zicsr"];
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
+    volatile = true;
 }
 
 instruction "csrrci" {
@@ -530,7 +533,7 @@ instruction "csrrci" {
     encoding = "csr:12 imm:5 111 d:5 1110011";
     features = ["zicsr"];
     writes = ["d"];
-    builtin = false;
+    volatile = true;
 }
 
 # M, Zmmul, Zaamo, Zalrsc, Zacas, Zabha and Zawrs.
@@ -3379,7 +3382,6 @@ instruction "mret" {
     encoding = "00110000001000000000000001110011";
     control = "exit";
     privileged = true;
-    builtin = false;
 }
 
 instruction "sret" {
@@ -3387,7 +3389,6 @@ instruction "sret" {
     encoding = "00010000001000000000000001110011";
     control = "exit";
     privileged = true;
-    builtin = false;
 }
 
 instruction "dret" {
@@ -3402,7 +3403,9 @@ instruction "wfi" {
     architecture = "riscv";
     encoding = "00010000010100000000000001110011";
     privileged = true;
-    builtin = false;
+    reads = ["memory"];
+    writes = ["memory"];
+    volatile = true;
 }
 
 instruction "mnret" {

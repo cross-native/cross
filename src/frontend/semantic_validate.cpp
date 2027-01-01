@@ -252,6 +252,18 @@ EvaluationTask<std::optional<SourceExpressionIssue>> source_instruction_error_as
         if (facts.kind == Kind::Patch) continue; // Reuse the isolated initial proof.
         Expr* source = call.arguments[i].get();
         while (source->kind == Expr::Kind::Parenthesized && source->left) source = source->left.get();
+        if (source->kind == Expr::Kind::String && program.named_instruction_immediate) {
+            const auto text = source->rare->string_value.empty() ? decode_string_literal(source->text)
+                : std::optional<std::string>(source->rare->string_value);
+            if (text) {
+                if (const auto value = program.named_instruction_immediate(call.left->text, i, *text)) {
+                    const auto location = source->location;
+                    *source = Expr{};
+                    source->location = location;
+                    source->text = std::to_string(*value);
+                }
+            }
+        }
         facts.type = type_of(*source, false);
         facts.floating = is_floating(facts.type);
         facts.deferred = has_pending_type_bound(facts.type);

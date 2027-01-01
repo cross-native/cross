@@ -2605,6 +2605,30 @@ registers of the selected width. In a naked function `$::_ret()`
 returns through x1. Declare any scratch registers with `clobber` as
 usual. A naked function cannot require storage on the stack.
 
+System instructions include `$::_ecall()`, `$::_ebreak()`,
+`$::_wfi()`, `$::_mret()` and `$::_sret()`. Set up the environment
+call's registers and declare its clobbers according to the execution
+environment. The model reads `a0` through `a7` and `t0` and writes
+`a0`, `a1` and memory. Use `$::_fence("rw", "iorw")` to order memory reads and
+writes before all four access classes. Each mask accepts a string of
+`i`, `o`, `r`, `w` or an integer from 0 through 15.
+
+With Zicsr, `$::_csrrw`, `$::_csrrs` and `$::_csrrc` take a destination,
+a CSR name or 12-bit number, and a source register. The forms ending
+in `i` take a five-bit immediate in place of the source register.
+For example, machine-mode code can read its hart ID with
+`$::_csrrsi(id, "mhartid", 0)`. Privilege checks remain the
+program's responsibility.
+
+A `[[interrupt("machine")]]` or `[[interrupt("supervisor")]]` handler
+takes no arguments and returns `void`. The compiler saves registers
+the handler or its callees may change and returns with `mret` or
+`sret`. Provide a 16-byte aligned stack on entry. Enable floating-point
+state before a handler that uses it. Such handlers also save and
+restore `fcsr`. The entry leaves exception status and the saved PC
+in their architectural CSRs. Save those separately before permitting
+nested traps.
+
 F enables hardware `f32` arithmetic and D adds `f64`. Other formats,
 including `f128`, use software. F registers hold NaN-boxed single
 values when D is present. A floating-point register exchange uses
