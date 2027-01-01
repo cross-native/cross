@@ -159,9 +159,7 @@ std::string name(const ManagedValue& v) {
     }
 }
 
-// Pack two doublewords where the ABI can transport the scalar result.
-// Otherwise pass the address of a private remainder slot.
-struct Divmod {
+struct RoutineBuilder {
     ManagedFunction& function;
     hir::Module& hir;
     std::vector<ValueId>& sequence;
@@ -205,6 +203,29 @@ struct Divmod {
         v.inline_site = original.inline_site;
         function.values[id.value] = std::move(v);
         sequence.push_back(id);
+    }
+
+    ValueId reinterpret(ValueId id, hir::TypeId type) {
+        if (function.values[id.value].type == type) return id;
+        return append(make_cast(function, hir, type, CastOperation::Reinterpret, id));
+    }
+
+    void call_bits(Site site, ManagedValue call, const hir::Function& callee) {
+        for (std::size_t n = 0; n < call.operands.size(); ++n) {
+            const auto type = callee.parameters[n].type;
+            call.operands[n] = reinterpret(call.operands[n], type);
+            call.call_arguments[n] = {call.operands[n], {}, type, false};
+        }
+        const auto type = call.type;
+        call.type = callee.result_type;
+        if (type == call.type) replace(site.value, std::move(call));
+        else {
+            const auto result = append(std::move(call));
+            replace(site.value, make_cast(function, hir, type, CastOperation::Reinterpret, result));
+        }
+        auto& values = function.blocks[site.block.value].values;
+        const auto pos = std::ranges::find(values, site.value);
+        values.insert(values.erase(pos), sequence.begin(), sequence.end());
     }
 
     void call(Site site, ManagedValue call, bool remainder_slot) {
@@ -271,7 +292,7 @@ void short_remainder(ManagedFunction& body, hir::Module& hir) {
     more.values.assign(head.values.begin() + std::ssize(body.parameters), head.values.end());
     more.terminator = std::move(head.terminator);
     head.values.resize(body.parameters.size());
-    Divmod builder{body, hir, head.values, body.location};
+    RoutineBuilder builder{body, hir, head.values, body.location};
     ManagedValue cmp;
     cmp.kind = ValueKind::Binary;
     cmp.binary = Binary::UnsignedLess;
@@ -286,7 +307,7 @@ hir::FunctionId make_routine(ManagedModule& module, hir::Module& hir, Site site,
                              std::unordered_set<std::string>& symbols, std::string_view section,
                              std::uint32_t section_group, const Subtarget* processor, bool remainder_slot,
                              std::optional<hir::TypeId> pack = {}, bool word_divisor = false,
-                             std::optional<hir::FunctionId> quotient = {}) {
+                             std::optional<hir::FunctionId> quotient = {}, bool integer_quad = false) {
     const auto& caller = module.functions[site.function];
     const auto& owner = hir.function(caller.source);
     const auto& original = caller.values[site.value.value];
@@ -315,7 +336,11 @@ hir::FunctionId make_routine(ManagedModule& module, hir::Module& hir, Site site,
     entity.linkage = Linkage::Static;
     entity.abi = hir.default_abi;
     entity.abi_contract = hir::AbiContract::Dynamic;
-    entity.result_type = pack.value_or(original.type);
+    const auto transport = [&](hir::TypeId type) {
+        return integer_quad && type == hir.builtin(BuiltinType::F128)
+            ? *hir.builtin(BuiltinType::U128) : type;
+    };
+    entity.result_type = transport(pack.value_or(original.type));
     entity.ownership = hir::BodyOwnership::ManagedMir;
     entity.minimum_alignment = 4;
     entity.effects.emplace();
@@ -353,13 +378,18 @@ hir::FunctionId make_routine(ManagedModule& module, hir::Module& hir, Site site,
         parameter_value(*pack);
         parameter_value(*hir.builtin(BuiltinType::U32));
     } else {
-        for (const auto operand : original.operands) parameter_value(caller.values[operand.value].type);
+        for (const auto operand : original.operands) parameter_value(transport(caller.values[operand.value].type));
         if (remainder_slot) parameter_value(hir.pointer_to(original.type));
-        Divmod builder{body, hir, block.values, original.location};
+        RoutineBuilder builder{body, hir, block.values, original.location};
         ManagedValue operation = original;
         operation.inline_site.reset();
         operation.operands = body.parameters;
         if (remainder_slot) operation.operands.pop_back();
+        if (integer_quad) {
+            for (std::size_t n = 0; n < operation.operands.size(); ++n)
+                operation.operands[n] = builder.reinterpret(body.parameters[n],
+                    caller.values[original.operands[n].value].type);
+        }
         if (quotient) {
             operation = {};
             operation.kind = ValueKind::Call;
@@ -378,6 +408,7 @@ hir::FunctionId make_routine(ManagedModule& module, hir::Module& hir, Site site,
         const bool sign = original.binary == Binary::SignedDivide || original.binary == Binary::SignedRemainder;
         if (site.other) operation.binary = sign ? Binary::SignedDivide : Binary::UnsignedDivide;
         auto result = builder.append(std::move(operation));
+        if (integer_quad) result = builder.reinterpret(result, entity.result_type);
         if (quotient) {
             const auto product = builder.binary(Binary::Multiply, result, body.parameters[1]);
             result = builder.binary(Binary::Subtract, body.parameters[0], product);
@@ -476,7 +507,7 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
             DivisionResults results;
             for (const auto id : block.values) {
                 const auto& v = function.values[id.value];
-                Site site{i, id};
+                Site site{i, id, {}, block.id};
                 const auto cost = instructions(v, function, hir, cpu, speed, block, results, site);
                 if (!cost || v.effect_output ||
                     traps_where_speculated(v, function, hir, options.floating_environment)) continue;
@@ -573,7 +604,19 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
                             direct(hir.builtin(BuiltinType::U128)->value);
         const bool remainder_slot = op.both && !packed;
         if (remainder_slot) arguments.push_back(value(hir.pointer_to({op.result}).value));
-        if (!packed && !direct(op.result)) continue;
+        bool integer_quad = false;
+        if (!packed && !direct(op.result)) {
+            // A software format can have local arithmetic but no ABI
+            // channel. Try transporting its bits in an integer pair.
+            if (target.integer_register_bits() != 64 || op.both) continue;
+            const auto quad = hir.builtin(BuiltinType::F128)->value;
+            const auto bits = hir.builtin(BuiltinType::U128)->value;
+            if (op.result != quad && std::ranges::find(op.arguments, quad) == op.arguments.end()) continue;
+            for (std::size_t n = 0; n < arguments.size(); ++n)
+                if (op.arguments[n] == quad) arguments[n] = value(bits);
+            if (!direct(op.result == quad ? bits : op.result)) continue;
+            integer_quad = true;
+        }
         const auto* processor = processors[op.processor];
         // Preserve the bound on a signed divisor across a shared
         // call. Inlining may have replaced some of the extensions
@@ -604,7 +647,7 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
         }
         const auto callee = make_routine(module, hir, sites.front(), symbols, section,
                                          options.section_group, processor == &target ? nullptr : processor,
-                                         remainder_slot, {}, word_divisor, quotient);
+                                         remainder_slot, {}, word_divisor, quotient, integer_quad);
         if (reciprocal && !word_divisor && (op.binary == Binary::SignedDivide || op.binary == Binary::UnsignedDivide))
             quotients.emplace(op, callee);
         if ((options.optimize_for == OptimizationGoal::Size || options.optimize_for == OptimizationGoal::MinimumSize) &&
@@ -643,9 +686,11 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
             call.operands = std::move(v.operands);
             for (const auto arg : call.operands)
                 call.call_arguments.push_back({arg, {}, function.values[arg.value].type, false});
-            if (site.other) {
+            if (site.other || integer_quad) {
                 std::vector<ValueId> sequence;
-                Divmod{function, hir, sequence, call.location}.call(site, std::move(call), remainder_slot);
+                RoutineBuilder builder{function, hir, sequence, call.location};
+                if (integer_quad) builder.call_bits(site, std::move(call), hir.function(callee));
+                else builder.call(site, std::move(call), remainder_slot);
             } else {
                 v = std::move(call);
             }
@@ -670,7 +715,7 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
                 auto& entry = routine.blocks.front();
                 entry.values.pop_back();
                 routine.values.pop_back();
-                Divmod builder{routine, hir, entry.values, routine.location};
+                RoutineBuilder builder{routine, hir, entry.values, routine.location};
                 const auto call = [&](hir::FunctionId id, std::initializer_list<ValueId> args) {
                     ManagedValue node;
                     node.kind = ValueKind::Call;

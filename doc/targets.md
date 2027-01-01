@@ -116,8 +116,11 @@ repeated pairs of a wide integer quotient and remainder can use one call
 per pair when both operations have the same operands in the same block.
 Two 64-bit results share a 128-bit return value where the ABI supports
 it. Otherwise the caller supplies a temporary slot for the remainder.
-The operations stay inline if the ABI cannot pass the operands or return
-the quotient directly.
+On a target with 64-bit integer registers, a routine can pass and
+return the bits of a software `f128` as `u128` when the ABI has no
+direct `f128` channel. This leaves user function signatures unchanged.
+The operations stay inline if the ABI cannot carry the routine's
+arguments and result directly.
 
 Each object supplies its own local routines. As for other private functions,
 separately compiled groups packaged in one object keep their own copies

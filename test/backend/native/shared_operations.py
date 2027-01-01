@@ -160,6 +160,13 @@ global u32 local_quad(u32 x, u32 y) {
         subprocess.run([cc, "-target", triple + "-unknown-elf", "-march=" + cpu, "-mabi=" + abi,
                         "-O1", "-fno-private-abi", "-c", source, "-o", "quad.o"], check=True)
 
+    for level in ("-Os", "-O2"):
+        for private in ("-fprivate-abi", "-fno-private-abi"):
+            text = subprocess.check_output([cc, "-target", "mips64-unknown-elf", "-march=mips64r2",
+                                            "-mabi=n64", "-mhard-float", level, private,
+                                            "-fcheck-machine-writes", "-S", source, "-o", "-"], text=True)
+            assert text.count("\n__cross_add_f128:") == 1
+
 if arch == "x86_64":
     # Put the stronger caller first. Its division helper must never
     # become the baseline caller's implementation.
