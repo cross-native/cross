@@ -263,6 +263,7 @@ bool allocate(native::FunctionLowering& lowering, const native::AllocationPolicy
         }
         selected = std::move(original);
         file.reserved.insert(id);
+        file.home_address = id;
         f.expansion_registers.emplace().front().value = id;
     }
     lowering.printer.print(native::MachinePoint::Allocation, f);

@@ -43,6 +43,14 @@ for model, system in (("medlow", "elf"), ("medany", "linux-gnu")):
                 else:
                     assert ".table." in text
                 assert ".cfi_startproc" in text and ".loc " in text
+Path("start.s").write_text(".text\n.globl _start\n_start:\n call test_main\n li a7,93\n ecall\n")
+run(assembler, *target, "start.s", "-o", "start.o")
+run(cc, *target, "-O2", "-ffixed-x5", "-ffixed-x6", "-ffixed-x7", "-fcheck-machine-writes",
+    "-c", root / "frame_scratch.x", "-o", "test.o")
+run(ld, "-e", "_start", "start.o", "test.o", "-o", "test")
+if qemu:
+    run(qemu, "./test")
+
 # Give the linked TLS block its own space and initialize through both
 # access models, without depending on a particular section order.
 Path("start.s").write_text(""".text

@@ -88,6 +88,9 @@ std::vector<machine::PhysicalRegisterId> written_registers(const machine::Functi
         if (unit < written.size() && unit != facts.zero_register) written[unit] = true;
     };
     for (const auto unit : facts.call_scratch) add(unit);
+    // A distant slot may need a different temporary when the usual
+    // scratch registers are fixed or carry interface values.
+    if (file.home_address) add(*file.home_address);
     const auto paths = machine::return_paths(function);
     // A call that never returns still takes the scratch registers.
     const bool returns = paths.contains(function.entry);
