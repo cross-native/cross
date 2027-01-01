@@ -1201,6 +1201,7 @@ Native MIPS by-value record interfaces support records through 8,191 bytes.
 | `n64` | `mips-unknown-elf` | `vr4300` (MIPS III), `-mfix4300` | `o32` |
 | `mips64-n32`, `mips64el-n32` | `mips64-unknown-linux-gnuabin32`, `mips64el-unknown-linux-gnuabin32` | `mips64r2` | `n32` |
 | `ps2-n32` | `mips64r5900el-ps2-elf` | `r5900` (MIPS III), `-msoft-float` | `n32` |
+| `n64-rsp` | `mips-unknown-elf` | `rsp` | `x32-rsp` |
 | `ps2-ee` | `mipsel-unknown-elf` | `r5900` (MIPS III) | `o32` |
 | `psp-allegrex` | `mipsallegrexel-sony-psp-elf` | `allegrex` | `eabi32` |
 | `allegrex-o32` | `mipsallegrexel-sony-psp-elf` | `allegrex` | `o32` |

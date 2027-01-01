@@ -64,7 +64,6 @@ Use `-emit-gimple=rtl` for optimized GIMPLE input to GCC's RTL passes.
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `-Wframe-larger-than=N` | off | Warn for a stack use above N bytes in the stack report described below, or a dynamic allocation. Use `-Wno-frame-larger-than` to turn it off and `-Werror` to reject such functions. |
 | `-fstack-usage` | off | With `-S` or `-c` write a GCC-style stack report beside the output with suffix `.su`. |
 
 `-fstack-usage` writes one line per emitted function, in output order:
@@ -1222,6 +1221,7 @@ parameters unchecked.
 | `-Wconversion` | off | — | An implicit integer conversion that may change a value: in an initializer, an assignment, an argument, or a `return`. |
 | `-Wcpp` | on | — | `#warning` directives. |
 | `-Wenum-conversion` | off | — | An integer or another enumeration in an initializer, assignment, argument, return, case or comparison expecting this enumeration. |
+| `-Wframe-larger-than=N` 0..4294967295 | 4294967295 | — | Warn when the stack report exceeds N bytes or includes a dynamic allocation. The default disables this check. Use `-Wno-frame-larger-than` to restore it and `-Werror` to reject such functions. |
 | `-Werror`, `-Werror=NAME` | off | — | Treat warnings as errors. `-Werror=NAME` also enables NAME. `-Wno-error=NAME` exempts it without enabling it. |
 | `-Wextra` | off | — | Enable the warnings marked `-Wextra` below. Combine with `-Wunused` for unused parameters. |
 | `-Wfatal-errors` | off | — | Stop at the first error, including a promoted warning. |
