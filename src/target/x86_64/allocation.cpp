@@ -148,6 +148,7 @@ void MachineLowerer::allocate_naked() {
                     base == Opcode::Shl || base == Opcode::ShrS || base == Opcode::ShrU)
                     op.clobbers.push_back(machine::Register::physical_register(flags_storage, machine::i64));
             }
+            if (!op.fixed_form) select_allocation_operands(op, false, {});
             for (const auto& operand : op.operands) {
                 const auto* home = std::get_if<machine::StackSlotOperand>(&operand);
                 if (home && !current_.stack_slots[home->slot.value].hard_register) {

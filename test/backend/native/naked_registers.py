@@ -57,6 +57,7 @@ Path("registers.x").write_text(program.split('[[abi("linux-start")')[0] + f"""
         b = from[1];
         c = from[2];
         from[4] = a + b + c;
+        from[6] = a - from[1];
     }}
     from[5] = (from[0] ^ from[1]) + (from[1] ^ from[2]) + ((from[2] ^ 0x12345678) << 1);
     {leave}
@@ -78,6 +79,7 @@ global void start() {{
     if (words[3] != (22 ^ 0x12345678) + 5) exit(3);
     reuse(words);
     if (words[4] != 66 || words[5] != (11 ^ 22) + (22 ^ 33) + ((33 ^ 0x12345678) << 1)) exit(4);
+    if (words[6] != (uptr)11 - 22) exit(5);
     exit(0);
 }}
 """)
