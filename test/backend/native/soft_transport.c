@@ -160,6 +160,8 @@ int run(void) {
 
 #if defined(__powerpc__) || defined(__PPC__)
 __asm__(".globl _start\n_start:\n stwu 1,-32(1)\n bl run\n li 0,1\n sc\n");
+#elif defined(__riscv)
+__asm__(".globl _start\n_start:\n call run\n li a7,93\n ecall\n");
 #elif defined(__mips__)
 #if defined(__mips64)
 #define EXIT "5058"

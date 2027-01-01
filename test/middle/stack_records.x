@@ -46,11 +46,21 @@ struct small { u32 a[8]; };
     return element(p, k) + 1;
 }
 
+#if $::has_abi("rvx32") || $::has_abi("rvx64")
+// The large unnamed argument travels as a pointer in the integer bank.
+[[abi("x"), variadic(void *next "va_list"), noinline]]
+global u64 named(struct words p, u32 k, ...) {
+    p.a[k] += 12;
+    struct words q = $::variadic_next(next, struct words);
+    return p.a[k] + q.a[k];
+}
+#else
 [[abi("x"), variadic(void *next "overflow_arg_area"), noinline]]
 global u64 named(struct words p, u32 k, ...) {
     p.a[k] += 12;
     return p.a[k] + ((struct words *)next)->a[k];
 }
+#endif
 
 struct wide [[aligned(64)]] { u64 a[12]; };
 [[noinline]] global i32 aligned(const struct wide *p) {

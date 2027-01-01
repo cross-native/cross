@@ -9,6 +9,7 @@ import sys
 
 cc, arch = sys.argv[1:]
 flags = {
+    "riscv": ["-target", "riscv64-unknown-linux-gnu", "-march=rv64imac"],
     "x86_64": ["-target", "x86_64-unknown-linux-gnu", "-mabi=sysv_abi"],
     "aarch64": ["-target", "aarch64-unknown-linux-gnu", "-mabi=aapcs64"],
     "arm": ["-target", "arm-none-eabi", "-mabi=aapcs"],
@@ -88,7 +89,7 @@ if arch == "mips":
 
 # At speed goals a divisor known to fit one word shortens the division in
 # place. x86-64 takes a constant with two divides, other targets share it.
-half = 64 if arch in ("x86_64", "aarch64") else 32
+half = 64 if arch in ("x86_64", "aarch64", "riscv") else 32
 source.write_text("""
 global uWIDE small(uWIDE a, uHALF b) { return a / b; }
 global uWIDE more(uWIDE a, uHALF b) { return a / b + 1; }

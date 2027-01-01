@@ -7,6 +7,7 @@ import sys
 
 cc, source, arch = sys.argv[1:]
 CASES = {
+    "riscv": ["riscv32-unknown-linux-gnu", "riscv64-unknown-linux-gnu"],
     "x86_64": ["x86_64-unknown-linux-gnu -mabi=sysv_abi", "x86_64-unknown-linux-gnu -mabi=ms_abi"],
     "aarch64": ["aarch64-unknown-linux-gnu"],
     "arm": ["armv7-none-eabi", "armv7-none-eabi -mthumb"],
@@ -15,11 +16,12 @@ CASES = {
 }
 # Instructions that write the stack pointer.
 WRITES = {
+    "riscv": r"^\t(?:mv|add|addi|sub) x2,",
     "x86_64": r"^\t\w+\t.*, %rsp$", "aarch64": r"^\t\w+ sp,|\]!$|\[sp\], #",
     "arm": r"^\t(?:push|pop)|^\t(?:mov|add|sub|bic|and)s?(?:\.w)? r13,|r13!", "mips": r"^\t(?!b|s[wd]\b)\w+\t\$(?:sp|29),",
     "powerpc": r"^\t(?:mr|addi|sub|lwz) %r1,|^\tstwux? %r\d+,.*%r1\b",
 }[arch]
-CALL = {"x86_64": r"\tcall", "aarch64": r"\tbl ", "arm": r"\tbl ", "mips": r"\tjal", "powerpc": r"\tbl "}[arch]
+CALL = {"riscv": r"\t(?:call|jalr) ", "x86_64": r"\tcall", "aarch64": r"\tbl ", "arm": r"\tbl ", "mips": r"\tjal", "powerpc": r"\tbl "}[arch]
 
 for case in CASES[arch]:
     for level in ("-O0", "-O2", "-Os"):

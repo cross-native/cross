@@ -602,7 +602,7 @@ if(BUILD_TESTING)
     # Give each target a separate CTest filter, working directory and output prefix.
     function(cross_target_tests name script)
         cmake_parse_arguments(PARSE_ARGV 2 test "" "SKIP_RETURN_CODE"
-            "ARCHS;LABELS;MIPS_LABELS;X86_64_LABELS;AARCH64_LABELS;ARM_LABELS;POWERPC_LABELS;ARGS")
+            "ARCHS;LABELS;RISCV_LABELS;MIPS_LABELS;X86_64_LABELS;AARCH64_LABELS;ARM_LABELS;POWERPC_LABELS;ARGS")
         foreach(arch IN LISTS test_ARCHS)
             set(case "${name}_${arch}")
             set(dir "${CMAKE_CURRENT_BINARY_DIR}/${case}")
@@ -653,7 +653,7 @@ if(BUILD_TESTING)
     endfunction()
     if(Python3_Interpreter_FOUND)
         cross_target_tests(cross_c_interop "${CMAKE_SOURCE_DIR}/test/backend/native/c_interop.py"
-            ARCHS x86_64 aarch64 arm mips powerpc
+            ARCHS x86_64 aarch64 arm mips powerpc riscv
             LABELS feature.abi feature.vector feature.records feature.interop backend.native check.runtime opt.O0 opt.O2
             SKIP_RETURN_CODE 77
             MIPS_LABELS profile.o32 profile.n64 profile.eabi32
@@ -661,7 +661,7 @@ if(BUILD_TESTING)
     endif()
     if(Python3_Interpreter_FOUND)
         cross_target_tests(cross_shared_operations "${CMAKE_SOURCE_DIR}/test/backend/native/shared_operations.py"
-            ARCHS x86_64 aarch64 arm powerpc mips
+            ARCHS x86_64 aarch64 arm powerpc mips riscv
             LABELS feature.floating feature.optimization feature.abi check.codegen
             ARGS $<TARGET_FILE:cross_cc>)
     endif()
@@ -672,7 +672,7 @@ if(BUILD_TESTING)
             SKIP_RETURN_CODE 77
             ARGS $<TARGET_FILE:cross_cc> "${CROSS_TEST_CLANG}")
         cross_target_tests(cross_soft_transport "${CMAKE_SOURCE_DIR}/test/backend/native/soft_transport.py"
-            ARCHS arm powerpc mips
+            ARCHS arm powerpc mips riscv
             LABELS feature.floating feature.abi feature.variadic check.runtime
             SKIP_RETURN_CODE 77
             ARGS $<TARGET_FILE:cross_cc> "${CROSS_TEST_CLANG}")
@@ -19158,6 +19158,12 @@ if(BUILD_TESTING)
         endif()
         string(JOIN " " edge_flags ${ARGN})
         set(edge_labels "check.runtime;backend.native;${features};opt.${level}")
+        foreach(bits 32 64)
+            cross_target_tests(cross_runtime_${fixture}_rv${bits} "${CMAKE_SOURCE_DIR}/test/target/riscv/programs.py"
+                ARCHS riscv LABELS ${edge_labels} endian.little isa.rv${bits}imac SKIP_RETURN_CODE 77
+                ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
+                    ${bits} x "-O2 ${edge_flags}" "${edge_source}")
+        endforeach()
         add_test(NAME cross_runtime_${fixture}_host
             COMMAND "${CMAKE_COMMAND}"
                     -DCC=$<TARGET_FILE:cross_cc> -DHOST_CXX=${CMAKE_CXX_COMPILER}
@@ -19306,7 +19312,7 @@ if(BUILD_TESTING)
         LABELS feature.raw feature.labels check.compile
         ARGS $<TARGET_FILE:cross_cc>)
     cross_target_tests(cross_loop_homes "${CMAKE_SOURCE_DIR}/test/backend/native/loop_homes.py"
-        ARCHS x86_64 aarch64 arm mips powerpc
+        ARCHS x86_64 aarch64 arm mips powerpc riscv
         LABELS check.codegen backend.native feature.register-allocation
         ARGS $<TARGET_FILE:cross_cc>)
     add_native_matrix_runtime(narrow_reload narrow-reload backend/native
@@ -19926,7 +19932,7 @@ if(BUILD_TESTING)
             "feature.frame;feature.calls;feature.arrays" ${level})
     endforeach()
     cross_target_tests(cross_dynamic_frames_codegen "${CMAKE_SOURCE_DIR}/test/backend/native/dynamic_frames.py"
-        ARCHS x86_64 aarch64 arm mips powerpc
+        ARCHS x86_64 aarch64 arm mips powerpc riscv
         LABELS check.codegen backend.native feature.frame feature.calls
         ARGS $<TARGET_FILE:cross_cc> "${CMAKE_SOURCE_DIR}/test/backend/native/dynamic_frames.x")
     add_native_matrix_runtime(callback_types callback-types middle "middle;feature.abi;feature.optimization")
@@ -20461,6 +20467,13 @@ if(BUILD_TESTING)
         LABELS "check.unit;arch.riscv;feature.abi;feature.model")
     if(Python3_Interpreter_FOUND)
         foreach(bits 32 64)
+            foreach(level O0 O2 Os)
+                cross_target_tests(cross_programs_rv${bits}_${level} "${CMAKE_SOURCE_DIR}/test/target/riscv/programs.py"
+                    ARCHS riscv LABELS check.runtime backend.native feature.codegen opt.${level} isa.rv${bits}imac
+                    SKIP_RETURN_CODE 77
+                    ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
+                        ${bits} x "-${level} -fcheck-machine-writes")
+            endforeach()
             cross_target_tests(cross_codegen_rv${bits} "${CMAKE_SOURCE_DIR}/test/target/riscv/codegen.py"
                 ARCHS riscv LABELS backend.native feature.integer feature.frame feature.debug SKIP_RETURN_CODE 77
                 ARGS "$<TARGET_FILE:cross_cc>" "$<TARGET_FILE:cross_as>" "$<TARGET_FILE:cross_ld>" "${bits}")

@@ -13,6 +13,8 @@ if not linker or not shutil.which(clang):
     sys.exit(77)
 
 targets = {
+    "riscv": [("riscv32", "ilp32", ["-march=rv32imac"], "riscv32"),
+              ("riscv64", "lp64", ["-march=rv64imac"], "riscv64")],
     "powerpc": [("powerpc", "sysv_ppc", ["-mno-hard-float"], "ppc")],
     "mips": [("mips", "o32", ["-march=mips32r2", "-msoft-float"], "mips"),
              ("mipsel", "o32", ["-march=mips32r2", "-msoft-float"], "mipsel"),
@@ -25,9 +27,10 @@ for machine, abi, flags, emulator in targets[arch]:
     if not qemu:
         sys.exit(77)
     target = ["-target", machine + ("-none-eabi" if arch == "arm" else "-unknown-linux-gnu")]
-    cflags = {"mips": [*flags, "-mno-abicalls", "-G0"], "powerpc": ["-msoft-float"],
+    cflags = {"riscv": [*flags, "-mabi=" + abi, "-msmall-data-limit=0"],
+              "mips": [*flags, "-mno-abicalls", "-G0"], "powerpc": ["-msoft-float"],
               "arm": ["-march=armv4t", "-mfloat-abi=soft", "-marm"]}[arch]
-    defines = ["-DC_QUAD"] if abi == "n64" else []
+    defines = ["-DC_QUAD"] if abi in ("n64", "ilp32", "lp64") else []
     subprocess.run([clang, *target, *cflags, *defines, "-ffreestanding", "-fno-pic", "-O2",
                     "-c", here / "soft_transport.c", "-o", "caller.o"], check=True)
     for opt in ("-O0", "-O1", "-O2", "-O3", "-Os"):

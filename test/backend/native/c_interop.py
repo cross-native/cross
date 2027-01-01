@@ -29,6 +29,7 @@ MIPS = "-ffreestanding -mno-abicalls -fno-pic -G0"
 # ABI: options of Cross, start code, emulator, a C function attribute, and
 # for each C compiler its command and the vectors on which it is followed.
 START = {
+    "riscv": "call test_main\nli a7,93\necall",
     "x86_64": "call test_main\nmovl %eax,%edi\nmovl $60,%eax\nsyscall",
     "aarch64": "bl test_main\nmov x8,#93\nsvc #0",
     "arm": "bl test_main\nmov r7,#1\nsvc #0",
@@ -37,6 +38,12 @@ START = {
     "mips64": ".set noreorder\ndaddiu $sp,$sp,-64\njal test_main\nnop\nmove $a0,$v0\nli $v0,5058\nsyscall",
 }
 CASES = {
+    "riscv": [
+        (abi, f"-target riscv{bits}-unknown-linux-gnu -march=rv{bits}imac", "riscv", [f"qemu-riscv{bits}"], "",
+         {"riscv64-linux-gnu-gcc": (flags, {}), "clang": (f"-target riscv{bits}-linux-gnu " + flags, {})})
+        for bits, abi in [(32, "ilp32"), (64, "lp64")]
+        for flags in [f"-march=rv{bits}imac -mabi={abi} -fno-pic -msmall-data-limit=0 -ffreestanding"]
+    ],
     "x86_64": [
         ("sysv_abi", "-target x86_64-unknown-linux-gnu", "x86_64", [], "",
          {"gcc": ("-ffreestanding -fno-pie", {**EVERY, **WIDE}),
