@@ -721,8 +721,13 @@ IssuedInstruction FunctionPlanner::issued_word(std::string_view opcode, std::str
     if (issued_field_boundaries(word)) {
         if (const auto forms = table.forms.find(opcode); forms != table.forms.end()) {
             for (auto i : forms->second) {
-                if (!table.entry(i).compressed && issued_fields_match(word, table.entry(i))) {
-                    word.form = &table.entry(i);
+                const auto& candidate = table.entry(i);
+                if (candidate.compressed || !issued_fields_match(word, candidate)) continue;
+                if (!word.form) word.form = &candidate;
+                if (!subtarget_.has_feature(Feature::Rsp)) break;
+                // MTC2 on the RSP has no coprocessor condition hazard.
+                if (std::ranges::find(candidate.features, "rsp") != candidate.features.end()) {
+                    word.form = &candidate;
                     break;
                 }
             }

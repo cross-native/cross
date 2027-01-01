@@ -815,6 +815,10 @@ if(BUILD_TESTING)
             ARCHS x86_64 aarch64 arm powerpc mips riscv
             LABELS check.compile backend.native feature.driver feature.frame feature.warnings
             ARGS $<TARGET_FILE:cross_cc>)
+        cross_target_tests(cross_rsp_contract "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/rsp_contract.py"
+            ARCHS mips
+            LABELS feature.codegen feature.linker feature.abi isa.rsp check.compile
+            ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_SOURCE_DIR}/model/rsp.ld")
         cross_target_tests(cross_rsp_programs "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/rsp_programs.py"
             ARCHS mips
             LABELS feature.codegen feature.linker feature.frame isa.rsp check.compile

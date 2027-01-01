@@ -396,7 +396,9 @@ std::optional<mir::FunctionAssembly> FunctionPlanner::emit_function(
             allocated_register_units(subtarget_, function, reg, false, [&](auto unit) { allowed.set(unit); });
         }
         // Frame lowering maintains these registers and writes to zero vanish.
-        for (const auto id : {0U, 29U, 30U, 31U}) allowed.set(id);
+        allowed.set(0);
+        if (!subtarget_.has_feature(Feature::Rsp))
+            for (const auto id : {29U, 30U, 31U}) allowed.set(id);
         const auto special = [&](std::string_view name) {
             return std::ranges::find(entity.clobbers, name) != entity.clobbers.end();
         };
@@ -424,7 +426,8 @@ std::optional<mir::FunctionAssembly> FunctionPlanner::emit_function(
             std::string_view missing;
             for (unsigned id = 0; id < 64; ++id)
                 if (effects.writes.test(id) && !allowed.test(id))
-                    missing = id < fpr_physical_base ? gpr_name({id}) : fpr_name({id});
+                    missing = id < fpr_physical_base ? gpr_name({id}) :
+                        subtarget_.has_feature(Feature::Rsp) ? rsp_names[id - fpr_physical_base] : fpr_name({id});
             if (effects.writes.test(hi_storage.value) && !special("hi")) missing = "hi";
             if (effects.writes.test(lo_storage.value) && !special("lo")) missing = "lo";
             if (effects.writes.test(hi1_storage) && !special("hi1")) missing = "hi1";

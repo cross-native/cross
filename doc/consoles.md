@@ -197,6 +197,73 @@ image transform (.v = 0x1800, .p = 0) {
 }
 ```
 
+### Calling a compiled routine from RSP assembly
+
+Suppose the resident program leaves IMEM bytes 0x800 through 0x8ff and
+DMEM bytes 0x600 through 0x60f free. Put the following in `filter.x`.
+The two input vectors live in `$v05` and `$v17`. The scalar in `$s2`
+supplies the second coefficient after adding three. The result is the
+rounded Q15 product of the new coefficient vector and the bitwise XOR
+of the inputs.
+
+```c
+typedef i16 V [[ext_vector_type(8)]];
+global V bias = {10,20,30,40,50,60,70,80};
+[[section(".text.filter"), clobber("t4", "at", "v11")]]
+global V filter(in V x "v05", in V w "v17", in u32 k "s2") -> "v23" {
+    V a = bias, b, r;
+    u32 next = k + 3;
+    $::_mtc2(next, a, 2);
+    $::_vxor(b, x, w, 0);
+    $::_vmulf(r, a, b, 0);
+    return r;
+}
+```
+
+Give every input and result a register and leave the ABI implicit.
+Only the result and the registers in `clobber` may change. The RSP
+backend checks the final instructions and names any extra register
+that would be written. It inserts no save to extend the list. Use
+`-Wframe-larger-than=0 -Werror` to forbid spill space too. The caller
+must finish its use of the accumulator, flags and divider before
+calling. This routine overwrites the accumulator.
+
+Save the following layout as `slot.ld`. The virtual addresses resolve
+the call and the address of `bias`. Both files start at byte zero.
+
+```text
+image imem (.v = 0x1800, .p = 0) {
+    text { *:*(.text.filter .text .text.*) };
+    assert(.v <= 0x1900, "filter code exceeds slot");
+}
+image dmem (.v = 0x600, .p = 0) {
+    data { *:*(.rodata* .data* .sdata*) };
+    assert(.v <= 0x610, "filter data exceeds slot");
+}
+```
+
+```sh
+cc -mprofile=n64-rsp -O2 -Wframe-larger-than=0 -Werror -c filter.x -o filter.o
+ld -T slot.ld -o imem=filter.bin -o dmem=bias.bin filter.o
+```
+
+Place `filter.bin` at offset 0x800 in the IMEM image and `bias.bin` at
+offset 0x600 in the DMEM image. The assembly caller below reads two
+vectors at DMEM 0x100 and 0x110 and writes one at 0x120. Its `jal`
+sets `$ra`, and the compiler supplies `jr $ra` with its delay slot.
+
+```text
+.text
+.set noreorder
+addiu $s2,$zero,256
+lqv $v05,0($s2)
+lqv $v17,16($s2)
+jal 0x1800
+nop
+sqv $v23,32($s2)
+break
+```
+
 ## PlayStation
 
 A replacement exception vector can jump to a function declared

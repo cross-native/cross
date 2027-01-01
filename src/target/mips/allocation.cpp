@@ -107,6 +107,10 @@ machine::PhysicalRegisterId MachineLowerer::save_register_identity(machine::Phys
 }
 
 bool MachineLowerer::save_register(machine::Function& function, machine::PhysicalRegisterId physical) const {
+    // A fully specified RSP interface has no backing saves. Check the
+    // actual words after all copies and scratch uses have been selected.
+    if (subtarget_.has_feature(Feature::Rsp) && managed_fully_custom(hir_, hir_.function(function.source)))
+        return false;
     physical = save_register_identity(physical);
     if (std::find(function.callee_saved_registers.begin(),
                   function.callee_saved_registers.end(), physical) !=
@@ -250,7 +254,7 @@ bool MachineLowerer::preserve_call_registers(machine::Function& function) {
 // registers used by late instruction expansions.
 void MachineLowerer::preserve_custom_registers(machine::Function& function) {
     const auto& entity = hir_.function(function.source);
-    if (!managed_fully_custom(hir_, entity)) return;
+    if (!managed_fully_custom(hir_, entity) || subtarget_.has_feature(Feature::Rsp)) return;
     const auto writable = manual_writes(subtarget_, hir_, entity);
     const bool uses_fp = std::ranges::find(function.virtual_register_classes,
         machine::VirtualRegisterClass::Floating) != function.virtual_register_classes.end() ||
@@ -352,6 +356,14 @@ bool MachineLowerer::allocate_registers(machine::Function& function, bool separa
         std::erase_if(problem.values[id].candidates, [&](auto color) {
             return std::find(colors.begin(), colors.end(), color) == colors.end();
         });
+    }
+    if (subtarget_.has_feature(Feature::Rsp) && managed_fully_custom(hir_, entity)) {
+        const auto writable = manual_writes(subtarget_, hir_, entity);
+        // Prefer declared temporaries. Keep the inputs as coalescing
+        // candidates and let the final write audit name any shortfall.
+        for (auto& value : problem.values)
+            std::stable_partition(value.candidates.begin(), value.candidates.end(),
+                [&](auto color) { return writable.test(color.first); });
     }
     const auto& function_layout = prepared.layout;
     const auto block_count = function.blocks.size();

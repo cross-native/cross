@@ -391,6 +391,9 @@ std::optional<ValuePiece> scalar_endpoint(const Subtarget& subtarget, const AbiV
     const bool floating = value.mode.kind == ScalarKind::Floating;
     const auto* view = find_register(subtarget.target(), name);
     const auto id = physical_register_id(name);
+    if (subtarget.has_feature(Feature::Rsp) && value.mode.kind == ScalarKind::Vector &&
+        bits == 128 && view && view->feature == "rsp" && id && id->value >= fpr_physical_base)
+        return ValuePiece{{LocationKind::Register, std::string(name), 0}, 0, bits, bits};
     if (!view || !id || view->hard_scalar_modes.empty() || bits == 0 ||
         (floating ? !colorable_floating(subtarget, bits) : bits > subtarget.selected_integer_bits()) ||
         (!floating && value.mode.kind != ScalarKind::Integer && value.mode.kind != ScalarKind::Pointer) ||
@@ -607,6 +610,8 @@ bool overlay_manual_locations(const hir::Module& module, const Subtarget& subtar
                               value.mode.bits, value.mode.bits};
         }
         if (name.starts_with('*')) return addressed_endpoint(subtarget, abi, value, name.substr(1));
+        if (subtarget.has_feature(Feature::Rsp) && value.mode.kind == ScalarKind::Vector)
+            return scalar_endpoint(subtarget, value, name);
         if (value.mode.kind == ScalarKind::Aggregate || value.mode.kind == ScalarKind::Vector) {
             const auto word = static_cast<std::uint16_t>(subtarget.selected_integer_bits());
             if (value.mode.bits > word || !value.mode.bits) return std::nullopt;
@@ -620,6 +625,8 @@ bool overlay_manual_locations(const hir::Module& module, const Subtarget& subtar
     for (const auto& name : abi.call_clobbers) writable |= endpoint_units(subtarget, name, 32);
     for (const auto& name : abi.call_preserved_views) writable &= ~endpoint_units(subtarget, name, 32);
     for (const auto& name : signature.clobbers) writable |= endpoint_units(subtarget, name, 32);
+    if (subtarget.has_feature(Feature::Rsp) && named_endpoint(signature.result_location))
+        writable |= endpoint_units(subtarget, *signature.result_location, type_bits(module, signature.result_type));
     const auto occupy = [&](const ValuePiece& piece, bool input, bool manual, SourceLocation at) {
         const auto units = endpoint_units(subtarget, piece.location.reg, piece.carrier_bits);
         auto& occupied = input ? inputs : outputs;
@@ -811,6 +818,8 @@ std::optional<SignatureLayout> naked_signature_layout(
         const auto bits = module.type(type).kind == hir::Type::Kind::Pointer
                               ? module.address_bits
                               : type_bits(module, type);
+        if (subtarget.has_feature(Feature::Rsp) && is_vector(module, type))
+            return scalar_endpoint(subtarget, abi_value_for(module, type, subtarget.target(), abi), location);
         if (!id || id->value == 0 || bits == 0 || bits > 64) {
             return std::nullopt;
         }
