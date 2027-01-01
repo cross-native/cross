@@ -303,13 +303,26 @@ add_library(cross_middle
     src/middle/mir_cfg.cpp
     src/middle/mir_cleanup.cpp
     src/middle/mir_comparisons.cpp
+    src/middle/mir_counters.cpp
     src/middle/mir_fold.cpp
     src/middle/mir_if_conversion.cpp
+    src/middle/mir_indices.cpp
+    src/middle/mir_induction.cpp
     src/middle/mir_inline.cpp
+    src/middle/mir_invariant.cpp
+    src/middle/mir_loop_bases.cpp
+    src/middle/mir_loop_memory.cpp
+    src/middle/mir_loop_rotation.cpp
+    src/middle/mir_motion.cpp
     src/middle/mir_mul_div.cpp
+    src/middle/mir_peel.cpp
+    src/middle/mir_pressure.cpp
+    src/middle/mir_scan.cpp
     src/middle/mir_simplify.cpp
     src/middle/mir_slots.cpp
     src/middle/mir_types.cpp
+    src/middle/mir_unroll.cpp
+    src/middle/mir_vector.cpp
     src/middle/mir_verify.cpp
     src/middle/mir_analysis.cpp
     src/middle/mir_call_liveness.cpp

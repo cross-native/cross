@@ -6,7 +6,27 @@
 #include "middle/mir_loop_builder.hpp"
 #include "middle/mir_loop_shuffle.hpp"
 #include "target/subtarget.hpp"
+#include "middle/mir.hpp"
+#include "middle/mir_slp_group.hpp"
+#include "common/floating_semantics.hpp"
+#include "common/uint128.hpp"
+#include "middle/abi_value.hpp"
+#include "middle/mir_address.hpp"
+#include "middle/mir_analysis.hpp"
+#include "middle/mir_cleanup.hpp"
+#include "middle/mir_definitions.hpp"
+#include "middle/mir_types.hpp"
 
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <set>
+#include <span>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 #include <algorithm>
 #include <map>
 #include <unordered_set>
@@ -2556,6 +2576,836 @@ bool pack_records(ManagedFunction& f, hir::Module& m, const Subtarget& target,
     if (changed) planner->finish();
     if (!f.slots.empty() && preferred_vector_bits(target, options, true, 32) >= 128)
         changed |= forward_images(f, m, target, options, returns);
+    return changed;
+}
+
+namespace {
+
+struct SlpTree {
+    std::vector<ValueId> lanes;
+    bool operation{};
+    std::vector<SlpTree> operands;
+    std::optional<ValueId> reused;
+};
+
+struct SlpCost {
+    const UseLists* users{};
+    unsigned required_width{};
+    bool legal{true};
+    unsigned scalar{};
+    unsigned vector{};
+    unsigned operations{};
+    std::unordered_set<std::string> accounted_operations;
+    std::unordered_set<std::string> accounted_leaves;
+};
+
+std::string slp_lane_key(const std::vector<ValueId>& lanes) {
+    std::string result;
+    result.reserve(lanes.size() * 8U);
+    for (const auto lane : lanes) {
+        result += std::to_string(lane.value);
+        result.push_back(',');
+    }
+    return result;
+}
+
+bool slp_scalar_type(const hir::Module& hir_module, hir::TypeId type) {
+    return floating_type(hir_module, type) &&
+           (type_bits(hir_module, type) == 32 ||
+            type_bits(hir_module, type) == 64);
+}
+
+} // namespace
+
+bool slp_operation(const ManagedValue& value,
+                   const hir::Module& hir_module) {
+    if (is_effectful_value(value) || !slp_scalar_type(hir_module, value.type)) {
+        return false;
+    }
+    if (value.kind == ValueKind::Unary) {
+        return value.operands.size() == 1 &&
+               value.unary == UnaryOperation::Negate;
+    }
+    if (value.kind != ValueKind::Binary || value.operands.size() != 2) {
+        return false;
+    }
+    return value.binary == BinaryOperation::Add ||
+           value.binary == BinaryOperation::Subtract ||
+           value.binary == BinaryOperation::Multiply ||
+           value.binary == BinaryOperation::SignedDivide;
+}
+
+bool same_slp_operation(const ManagedValue& left,
+                        const ManagedValue& right) {
+    if (left.kind != right.kind || left.type != right.type ||
+        left.operands.size() != right.operands.size()) {
+        return false;
+    }
+    if (left.kind == ValueKind::Unary) return left.unary == right.unary;
+    if (left.kind == ValueKind::Binary) return left.binary == right.binary;
+    return false;
+}
+
+namespace {
+
+unsigned slp_operation_cost(const ManagedValue& value) {
+    if (value.kind == ValueKind::Binary) {
+        if (value.binary == BinaryOperation::SignedDivide) return 8U;
+        if (value.binary == BinaryOperation::Multiply) return 2U;
+    }
+    return 1U;
+}
+
+bool equivalent_slp_leaf(const ManagedValue& left,
+                         const ManagedValue& right) {
+    if (left.id == right.id) return true;
+    if (left.kind != right.kind || left.type != right.type) return false;
+    return (left.kind == ValueKind::ConstantInteger ||
+            left.kind == ValueKind::ConstantFloating) &&
+           left.integer == right.integer &&
+           left.integer_high == right.integer_high;
+}
+
+constexpr unsigned slp_search_depth = 32;
+
+// Names the tree of packable operations below a value. Equal trees have
+// equal names, a leaf is 0. Shared operands are visited once per depth.
+class SlpShapes {
+public:
+    SlpShapes(const ManagedFunction& function, const hir::Module& module,
+              const std::vector<std::optional<BlockId>>& definitions, BlockId block,
+              const std::unordered_set<std::uint32_t>& claimed)
+        : function_(function), module_(module), definitions_(definitions), block_(block), claimed_(claimed) {}
+
+    unsigned name(ValueId id, unsigned depth = 0) {
+        if (depth == slp_search_depth || id.value >= definitions_.size() || definitions_[id.value] != block_ ||
+            claimed_.contains(id.value) || !slp_operation(function_.values[id.value], module_)) return 0;
+        const std::pair at{id.value, depth};
+        if (const auto found = known_.find(at); found != known_.end()) return found->second;
+        const auto& value = function_.values[id.value];
+        const bool unary = value.kind == ValueKind::Unary;
+        std::array<unsigned, 4> shape{
+            unary, unary ? static_cast<unsigned>(value.unary) : static_cast<unsigned>(value.binary)};
+        for (std::size_t operand = 0; operand < value.operands.size(); ++operand)
+            shape[2 + operand] = name(value.operands[operand], depth + 1U);
+        const auto next = static_cast<unsigned>(names_.size() + 1U);
+        return known_[at] = names_.try_emplace(shape, next).first->second;
+    }
+
+    // A packed group claims operations and replaces operands.
+    void changed() { known_.clear(); }
+
+private:
+    const ManagedFunction& function_;
+    const hir::Module& module_;
+    const std::vector<std::optional<BlockId>>& definitions_;
+    BlockId block_;
+    const std::unordered_set<std::uint32_t>& claimed_;
+    std::map<std::array<unsigned, 4>, unsigned> names_;
+    std::map<std::pair<std::uint32_t, unsigned>, unsigned> known_;
+};
+
+// A root can be grouped by its divide when it reaches one distinct
+// divide through the arithmetic the SLP tree can pack.
+std::optional<ValueId> slp_divide(const ManagedFunction& function, const hir::Module& module,
+                                  const std::vector<std::optional<BlockId>>& definitions,
+                                  BlockId block, ValueId root,
+                                  const std::unordered_set<std::uint32_t>& claimed) {
+    std::optional<ValueId> found;
+    std::set<std::pair<std::uint32_t, unsigned>> visited;
+    const auto search = [&](const auto& self, ValueId id, unsigned depth) -> bool {
+        if (depth == slp_search_depth || id.value >= definitions.size() || definitions[id.value] != block ||
+            claimed.contains(id.value) || !visited.emplace(id.value, depth).second) return true;
+        const auto& value = function.values[id.value];
+        if (!slp_operation(value, module)) return true;
+        if (value.kind == ValueKind::Binary && value.binary == BinaryOperation::SignedDivide) {
+            if (found && *found != id) return false;
+            found = id;
+            return true;
+        }
+        return std::ranges::all_of(value.operands, [&](ValueId operand) {
+            return self(self, operand, depth + 1U);
+        });
+    };
+    return search(search, root, 0) ? found : std::nullopt;
+}
+
+SlpTree build_slp_tree(
+    const ManagedFunction& function, const hir::Module& hir_module,
+    const std::vector<std::optional<BlockId>>& definitions,
+    BlockId block, std::vector<ValueId> lanes,
+    const std::unordered_set<std::uint32_t>& claimed,
+    SlpCost& cost, const NaturalLoop* loop, const Subtarget& subtarget, unsigned vector_bits,
+    std::unordered_set<std::uint32_t>& operation_nodes,
+    const std::unordered_map<std::string, ValueId>& divides) {
+    SlpTree result;
+    result.lanes = std::move(lanes);
+    const auto key = slp_lane_key(result.lanes);
+    if (const auto found = divides.find(key); found != divides.end() &&
+        type_bits(hir_module, function.values[found->second.value].type) == vector_bits) {
+        result.reused = found->second;
+        return result;
+    }
+    const auto& first = function.values[result.lanes.front().value];
+    const bool all_equivalent = std::all_of(
+        result.lanes.begin() + 1, result.lanes.end(),
+        [&](ValueId id) {
+            return equivalent_slp_leaf(
+                first, function.values[id.value]);
+        });
+    // Lanes may repeat an operation that value numbering shared between
+    // them; the packed operation computes it in each of those lanes.
+    const bool operations = !all_equivalent &&
+        std::all_of(result.lanes.begin(), result.lanes.end(),
+                    [&](ValueId id) {
+                        return id.value < definitions.size() && !claimed.contains(id.value) &&
+                               definitions[id.value] &&
+                               *definitions[id.value] == block &&
+                               slp_operation(function.values[id.value],
+                                             hir_module) &&
+                               same_slp_operation(
+                                   first, function.values[id.value]);
+                    });
+    if (!operations) {
+        // A leaf of constants is one literal of the packed type.
+        const bool constants = std::all_of(
+            result.lanes.begin(), result.lanes.end(), [&](ValueId id) {
+                const auto kind = function.values[id.value].kind;
+                return kind == ValueKind::ConstantInteger ||
+                       kind == ValueKind::ConstantFloating;
+            });
+        if (cost.accounted_leaves.insert(key).second) {
+            // LICM builds a vector of invariant leaves in the preheader.
+            const bool hoisted = loop && std::all_of(result.lanes.begin(), result.lanes.end(),
+                [&](ValueId id) {
+                    return id.value < definitions.size() &&
+                        (!definitions[id.value] || !loop->blocks.contains(definitions[id.value]->value) ||
+                        function.values[id.value].kind == ValueKind::ConstantFloating);
+                });
+            // Building both lanes of a native pair from a vector's low
+            // pair is just a register view. The high scalar extraction
+            // also disappears when its only reader belongs to this tree.
+            if (vector_bits == 64 && result.lanes.size() == 2 &&
+                first.kind == ValueKind::ExtractElement &&
+                type_bits(hir_module, function.values[first.operands[0].value].type) <= 128) {
+                const auto& high = function.values[result.lanes[1].value];
+                const auto index_is = [&](const ManagedValue& extract, unsigned lane) {
+                    const auto& index = function.values[extract.operands[1].value];
+                    return index.kind == ValueKind::ConstantInteger && index.integer == lane && !index.integer_high;
+                };
+                if (high.kind == ValueKind::ExtractElement && high.operands[0] == first.operands[0] &&
+                    index_is(first, 0) && index_is(high, 1)) {
+                    if (cost.users && cost.users->uses(high.id).size() == 1 &&
+                        cost.users->definition_block(high.id) == block) ++cost.scalar;
+                    return result;
+                }
+            }
+            if (!vector_bits) {
+                cost.vector += all_equivalent || constants ? 1U : static_cast<unsigned>(result.lanes.size());
+            } else if (!hoisted) {
+                ++cost.vector; // The initial splat or literal.
+                if (!all_equivalent && !constants) {
+                    cost.vector += static_cast<unsigned>(std::count_if(
+                        result.lanes.begin() + 1, result.lanes.end(), [&](ValueId id) {
+                            return !equivalent_slp_leaf(first, function.values[id.value]);
+                        }));
+                }
+            }
+        }
+        return result;
+    }
+
+    result.operation = true;
+    // Each scalar operation is saved once, however many lanes compute it.
+    unsigned replaced{};
+    for (const auto id : result.lanes) {
+        if (operation_nodes.insert(id.value).second) ++replaced;
+    }
+    // The tree holds these lanes already, and emission finds the packed
+    // operation by them. Visiting shared operands again takes time and
+    // memory exponential in the depth.
+    if (!cost.accounted_operations.insert(key).second) return result;
+    const auto weight = slp_operation_cost(first);
+    auto scalar_cost = weight;
+    auto packed_cost = weight;
+    const auto packed_bits = vector_bits ? vector_bits : cost.required_width;
+    if (packed_bits && first.kind == ValueKind::Binary) {
+        using O = CostedVectorOperation;
+        const auto op = first.binary == BinaryOperation::Add ? O::Add :
+            first.binary == BinaryOperation::Subtract ? O::Subtract :
+            first.binary == BinaryOperation::Multiply ? O::Multiply : O::Divide;
+        const auto bits = type_bits(hir_module, first.type);
+        const auto scalar = subtarget.vector_operation({op, bits, bits, true});
+        const auto packed = subtarget.vector_operation({op, bits, packed_bits, true});
+        // SLP runs after fixed-vector legalization. A legal lane width
+        // alone does not imply that a packed operation exists.
+        if (cost.required_width && (!packed || packed->empty())) {
+            cost.legal = false;
+            return result;
+        }
+        if (vector_bits && scalar && !scalar->empty() && packed && !packed->empty()) {
+            // Independent lanes overlap, so an instruction costs the
+            // slots it issues in. Only a divide holds its unit until
+            // it ends: spread its latency over the issue width.
+            const auto cost_of = [&](const auto& instructions) {
+                unsigned total = 0;
+                const auto width = std::max(subtarget.issue_width(), 1U);
+                for (const auto insn : instructions) {
+                    const auto& entry = subtarget.instruction_cost(insn);
+                    total += std::max({1U, entry.issue, op == O::Divide ? (entry.latency + width - 1) / width : 0U});
+                }
+                return total;
+            };
+            scalar_cost = cost_of(*scalar);
+            packed_cost = cost_of(*packed);
+        }
+    }
+    cost.scalar += scalar_cost * replaced;
+    cost.vector += packed_cost;
+    ++cost.operations;
+    for (std::size_t operand = 0; operand < first.operands.size(); ++operand) {
+        std::vector<ValueId> child_lanes;
+        child_lanes.reserve(result.lanes.size());
+        for (const auto id : result.lanes) {
+            child_lanes.push_back(function.values[id.value].operands[operand]);
+        }
+        result.operands.push_back(build_slp_tree(
+            function, hir_module, definitions, block,
+            std::move(child_lanes), claimed, cost, loop, subtarget, vector_bits, operation_nodes, divides));
+    }
+    return result;
+}
+
+bool vectorize_slp_group(
+    ManagedFunction& function, hir::Module& hir_module,
+    BlockId block_id, const SlpTree& tree, unsigned lanes, const std::vector<ValueId>& conversions,
+    std::unordered_set<std::uint32_t>& claimed,
+    std::unordered_map<std::string, ValueId>* divides) {
+    auto& block = function.blocks[block_id.value];
+    const auto scalar_type = function.values[tree.lanes.front().value].type;
+    const auto compatible = [&](const auto& self, const SlpTree& node) -> bool {
+        return std::ranges::all_of(node.lanes, [&](ValueId id) {
+            return function.values[id.value].type == scalar_type;
+        }) && std::ranges::all_of(node.operands, [&](const SlpTree& child) {
+            return self(self, child);
+        });
+    };
+    if (!compatible(compatible, tree)) return false;
+    // PHIs take effect on incoming edges. Keep even an independent pack
+    // after them so allocation sees each incoming value live across it.
+    const auto last_phi = std::find_if(block.values.rbegin(), block.values.rend(), [&](ValueId id) {
+        return function.values[id.value].kind == ValueKind::Phi;
+    });
+    std::size_t insertion = static_cast<std::size_t>(last_phi.base() - block.values.begin());
+    const auto after = [&](ValueId id) {
+        const auto at = std::ranges::find(block.values, id);
+        if (at != block.values.end())
+            insertion = std::max(insertion, static_cast<std::size_t>(at - block.values.begin()) + 1U);
+    };
+    std::function<void(const SlpTree&)> leaves = [&](const SlpTree& node) {
+        if (node.reused) {
+            after(*node.reused);
+            return;
+        }
+        if (node.operation) {
+            for (const auto& operand : node.operands) leaves(operand);
+            return;
+        }
+        for (const auto id : node.lanes) {
+            const auto kind = function.values[id.value].kind;
+            if (kind == ValueKind::ConstantInteger ||
+                kind == ValueKind::ConstantFloating) {
+                continue;
+            }
+            after(id);
+        }
+    };
+    leaves(tree);
+    for (std::size_t position = 0; position < insertion; ++position) {
+        const auto& user = function.values[block.values[position].value];
+        if (std::any_of(user.operands.begin(), user.operands.end(),
+                        [&](ValueId operand) {
+                            return std::find(tree.lanes.begin(),
+                                             tree.lanes.end(), operand) !=
+                                   tree.lanes.end();
+                        })) {
+            return false;
+        }
+    }
+
+    const auto vector_type = hir_module.vector_of(scalar_type, lanes);
+    const auto index_type = *hir_module.builtin(BuiltinType::Uptr);
+    std::vector<ValueId> inserted;
+    const auto append = [&](ManagedValue value) {
+        value.id = {static_cast<std::uint32_t>(function.values.size())};
+        const auto id = value.id;
+        function.values.push_back(std::move(value));
+        inserted.push_back(id);
+        return id;
+    };
+
+    std::vector<ValueId> indices;
+    indices.reserve(lanes);
+    for (unsigned lane = 0; lane < lanes; ++lane) {
+        ManagedValue index;
+        index.location = function.values[tree.lanes.front().value].location;
+        index.type = index_type;
+        index.kind = ValueKind::ConstantInteger;
+        index.integer = lane;
+        indices.push_back(append(std::move(index)));
+    }
+
+    std::unordered_map<std::string, ValueId> emitted;
+    std::vector<std::pair<std::string, ValueId>> divisions;
+    std::function<ValueId(const SlpTree&)> emit =
+        [&](const SlpTree& node) -> ValueId {
+        if (node.reused) return *node.reused;
+        const auto key = slp_lane_key(node.lanes);
+        if (const auto found = emitted.find(key); found != emitted.end()) {
+            return found->second;
+        }
+        ValueId result;
+        // A constant lane is copied into the packed sequence, which may
+        // run before the block defines the constant.
+        const auto lane_value = [&](ValueId id) {
+            const auto& source = function.values[id.value];
+            if (source.kind != ValueKind::ConstantInteger &&
+                source.kind != ValueKind::ConstantFloating) {
+                return id;
+            }
+            auto copy = source;
+            return append(std::move(copy));
+        };
+        if (!node.operation) {
+            ManagedValue splat;
+            splat.location =
+                function.values[node.lanes.front().value].location;
+            splat.type = vector_type;
+            splat.kind = ValueKind::Splat;
+            splat.operands = {lane_value(node.lanes.front())};
+            result = append(std::move(splat));
+            const auto first = function.values[node.lanes.front().value];
+            // Padding lanes keep the first lane's value.
+            for (unsigned lane = 1; lane < node.lanes.size(); ++lane) {
+                if (equivalent_slp_leaf(
+                        first, function.values[node.lanes[lane].value])) {
+                    continue;
+                }
+                ManagedValue insert;
+                insert.location =
+                    function.values[node.lanes[lane].value].location;
+                insert.type = vector_type;
+                insert.kind = ValueKind::InsertElement;
+                insert.operands = {result, indices[lane],
+                                   lane_value(node.lanes[lane])};
+                result = append(std::move(insert));
+            }
+        } else {
+            const auto& source =
+                function.values[node.lanes.front().value];
+            ManagedValue operation;
+            operation.location = source.location;
+            operation.inline_site = source.inline_site;
+            operation.type = vector_type;
+            operation.kind = source.kind;
+            operation.unary = source.unary;
+            operation.binary = source.binary;
+            for (const auto& operand : node.operands) {
+                operation.operands.push_back(emit(operand));
+            }
+            const bool remember = divides && node.lanes.size() == lanes &&
+                operation.kind == ValueKind::Binary && operation.binary == BinaryOperation::SignedDivide;
+            result = append(std::move(operation));
+            if (remember) divisions.emplace_back(key, result);
+        }
+        emitted.emplace(key, result);
+        return result;
+    };
+
+    auto packed = emit(tree);
+    const auto& results = conversions.empty() ? tree.lanes : conversions;
+    const auto result_type = function.values[results.front().value].type;
+    if (!conversions.empty()) {
+        auto cast = function.values[conversions.front().value];
+        cast.type = hir_module.vector_of(result_type, lanes);
+        cast.operands = {packed};
+        packed = append(std::move(cast));
+    }
+    const auto used = static_cast<unsigned>(tree.lanes.size());
+    std::vector<ValueId> extracts;
+    extracts.reserve(used);
+    for (unsigned lane = 0; lane < used; ++lane) {
+        ManagedValue extract;
+        extract.location = function.values[tree.lanes[lane].value].location;
+        extract.type = result_type;
+        extract.kind = ValueKind::ExtractElement;
+        extract.operands = {packed, indices[lane]};
+        extracts.push_back(append(std::move(extract)));
+    }
+
+    block.values.insert(
+        block.values.begin() + static_cast<std::ptrdiff_t>(insertion),
+        inserted.begin(), inserted.end());
+    for (unsigned lane = 0; lane < used; ++lane) {
+        replace_value_uses(function, results[lane], extracts[lane]);
+    }
+    for (const auto id : tree.lanes) claimed.insert(id.value);
+    if (divides) divides->insert(divisions.begin(), divisions.end());
+    return true;
+}
+
+} // namespace
+
+const VectorWidthEntry* slp_width(const Subtarget& subtarget) {
+    // Prefer the smallest native packed width for isolated trees: wider
+    // groups increase packing latency and register pressure without the
+    // amortization available to a counted loop.
+    const VectorWidthEntry* selected = nullptr;
+    for (const auto& width : subtarget.vector_widths()) {
+        if (!width.supports(subtarget, true, 32)) continue;
+        // Prefer a full vector where available, otherwise pack pairs.
+        if (!selected || (width.bits >= 128 && (selected->bits < 128 || width.bits < selected->bits)))
+            selected = &width;
+    }
+    return selected;
+}
+
+namespace {
+
+struct ConstantStore {
+    ValueId store;
+    ValueId base;
+    UInt128 offset;
+    ValueId value;
+    hir::TypeId type;
+    unsigned bits;
+    bool zero;
+};
+
+} // namespace
+
+bool vectorize_constant_stores_for_size(ManagedFunction& function, hir::Module& module,
+                                        const Subtarget& subtarget, const CompilerOptions& options) {
+    const auto& target = subtarget.target();
+    const auto saving = target.cost_model.constant_store_pack_saving;
+    if (!saving) return false;
+
+    const auto describe = [&](ValueId id) -> std::optional<ConstantStore> {
+        const auto& store = function.values[id.value];
+        if (store.kind != ValueKind::PointerStore || store.is_volatile_access ||
+            store.bit_field_region || store.lane_access) return std::nullopt;
+        const auto address = store.operands.front();
+        if (module.type(function.values[address.value].type).address_space != 0)
+            return std::nullopt;
+        const auto stored = store.operands.back();
+        const auto& value = function.values[stored.value];
+        if (value.kind != ValueKind::ConstantFloating || !slp_scalar_type(module, value.type))
+            return std::nullopt;
+        const auto bits = type_bits(module, value.type);
+        if (storage_size(module, value.type, target) != bits / 8)
+            return std::nullopt;
+        const auto offset = constant_address_offset(function, module, target, address);
+        if (!offset) return std::nullopt;
+        return ConstantStore{id, offset->first, offset->second, stored, value.type,
+                             bits, value.integer == 0};
+    };
+
+    std::unordered_set<std::uint32_t> removed;
+    for (auto& block : function.blocks) {
+        std::vector<ConstantStore> run;
+        std::unordered_map<std::uint32_t, std::vector<ValueId>> insertions;
+        const auto pack = [&] {
+            for (std::size_t start = 0; start < run.size();) {
+                const auto& first = run[start];
+                unsigned lanes = 1;
+                int best = 0;
+                for (const auto& width : subtarget.vector_widths()) {
+                    const auto count = width.bits / first.bits;
+                    if (count < 2 || count > run.size() - start ||
+                        !width.supports(subtarget, true, first.bits))
+                        continue;
+                    const auto zero = std::ranges::all_of(std::span(run).subspan(start, count),
+                                                          &ConstantStore::zero);
+                    const auto bytes = saving(subtarget, options, {first.bits, width.bits, zero});
+                    if (bytes <= best) continue;
+                    lanes = count;
+                    best = bytes;
+                }
+                if (lanes == 1) {
+                    ++start;
+                    continue;
+                }
+                const auto last = run[start + lanes - 1].store;
+                const auto location = function.values[last.value].location;
+                const auto inline_site = function.values[last.value].inline_site;
+                const auto address = function.values[first.store.value].operands.front();
+                const auto vector_type = module.vector_of(first.type, lanes);
+                auto& before = insertions[last.value];
+                const auto append = [&](ValueKind kind, hir::TypeId type, std::vector<ValueId> operands,
+                                        std::uint64_t integer = 0) {
+                    const ValueId id{static_cast<std::uint32_t>(function.values.size())};
+                    ManagedValue value;
+                    value.id = id;
+                    value.kind = kind;
+                    value.type = type;
+                    value.location = location;
+                    value.inline_site = inline_site;
+                    value.operands = std::move(operands);
+                    value.integer = integer;
+                    function.values.push_back(std::move(value));
+                    before.push_back(id);
+                    return id;
+                };
+                auto vector = append(ValueKind::Splat, vector_type, {first.value});
+                for (unsigned lane = 1; lane < lanes; ++lane) {
+                    const auto value = run[start + lane].value;
+                    if (equivalent_slp_leaf(function.values[first.value.value], function.values[value.value]))
+                        continue;
+                    const auto index = append(ValueKind::ConstantInteger, *module.builtin(BuiltinType::Uptr),
+                                              {}, lane);
+                    vector = append(ValueKind::InsertElement, vector_type, {vector, index, value});
+                }
+                auto& store = function.values[last.value];
+                store.operands = {address, vector};
+                store.memory_alignment = function.values[first.store.value].memory_alignment;
+                store.type_classes = 0;
+                store.access_record.reset();
+                store.access_offset.reset();
+                for (unsigned lane = 0; lane + 1 < lanes; ++lane)
+                    removed.insert(run[start + lane].store.value);
+                start += lanes;
+            }
+        };
+
+        // Only consecutive effects can join a pack, so no intervening
+        // operation can observe the individual writes. Place the packed
+        // store at the last effect, after all of its inputs are defined.
+        for (const auto id : block.values) {
+            if (!is_effectful_value(function.values[id.value])) continue;
+            const auto store = describe(id);
+            if (!run.empty() && (!store || store->type != run.back().type ||
+                store->base != run.back().base ||
+                store->offset != mask_to(add(run.back().offset, UInt128{run.back().bits / 8}),
+                                         module.address_bits))) {
+                pack();
+                run.clear();
+            }
+            if (store) run.push_back(*store);
+        }
+        pack();
+        if (insertions.empty()) continue;
+        std::vector<ValueId> values;
+        for (const auto id : block.values) {
+            if (const auto it = insertions.find(id.value); it != insertions.end())
+                values.insert(values.end(), it->second.begin(), it->second.end());
+            values.push_back(id);
+        }
+        block.values = std::move(values);
+    }
+    if (removed.empty()) return false;
+    remove_effectful_values(function, removed);
+    return true;
+}
+
+bool vectorize_slp(ManagedFunction& function, hir::Module& hir_module,
+                   const Subtarget& subtarget, const LoopForest& forest,
+                   const CompilerOptions& options, bool native,
+                   std::optional<BlockId> only) {
+    if (options.optimize_for != OptimizationGoal::Speed) return false;
+    const auto* width_entry = slp_width(subtarget);
+    if (!width_entry) return false;
+    const auto vector_bits = width_entry->bits;
+    const bool native_pair = std::ranges::any_of(subtarget.vector_widths(),
+        [&](const auto& width) {
+            return width.bits == 64 && width.supports(subtarget, true, 32);
+        });
+    const auto extract_pair = native_pair ? subtarget.vector_operation(
+        {CostedVectorOperation::ExtractOrdered, 32, 64, true}) : std::nullopt;
+    const bool scalar_lane = extract_pair && extract_pair->size() == 1;
+
+    const auto definitions = value_definition_blocks(function);
+    std::vector<bool> seen(definitions.size());
+    std::vector<ValueId> pending;
+    std::unordered_set<std::uint32_t> claimed;
+    bool changed = false;
+    for (auto& block : function.blocks) {
+        if (only && block.id != *only) continue;
+        // Check each value once, even when a shared subexpression has
+        // exponentially many paths to it. Breadth-first order reaches
+        // each operand at its shallowest depth within the search limit.
+        const auto depends_on = [&](ValueId root, ValueId dependency) {
+            for (const auto id : pending) seen[id.value] = false;
+            pending.clear();
+            if (root == dependency) return true;
+            if (root.value >= definitions.size() || definitions[root.value] != block.id) return false;
+            pending.push_back(root);
+            seen[root.value] = true;
+            std::size_t begin = 0;
+            for (unsigned depth = 0; depth < 64 && begin < pending.size(); ++depth) {
+                const auto end = pending.size();
+                for (; begin < end; ++begin) {
+                    for (const auto operand : function.values[pending[begin].value].operands) {
+                        if (operand == dependency) return true;
+                        if (operand.value >= definitions.size() || seen[operand.value] ||
+                            definitions[operand.value] != block.id) continue;
+                        seen[operand.value] = true;
+                        pending.push_back(operand);
+                    }
+                }
+            }
+            return false;
+        };
+        const auto inner = forest.innermost_loop(block.id);
+        const auto* loop = scalar_lane && inner && options.move_loop_invariants &&
+                forest.loops()[*inner].preheader ? &forest.loops()[*inner] : nullptr;
+        // Keep reusable divides local to their selected block and lane width.
+        const bool share_divides = native && scalar_lane && loop && options.machine_combine &&
+            options.floating_environment.behavior == floating::ExceptionBehavior::Ignore;
+        std::unordered_map<std::string, ValueId> divides;
+        const auto original_values = block.values;
+        std::optional<UseLists> users;
+        SlpShapes shapes(function, hir_module, definitions, block.id, claimed);
+        // A partial tree can claim a wider common subtree before its other
+        // consumers are visited. In loops with cheap lane extraction, try
+        // the groups that fill more than half a register first.
+        const auto try_root = [&](auto cursor, bool wide) {
+            const auto root = *cursor;
+            if (claimed.contains(root.value) ||
+                !slp_operation(function.values[root.value], hir_module)) {
+                return;
+            }
+            const auto element_bits =
+                type_bits(hir_module, function.values[root.value].type);
+            if (element_bits == 0 || !width_entry->supports(subtarget, true, element_bits) ||
+                vector_bits % element_bits != 0) {
+                return;
+            }
+            const auto lanes = vector_bits / element_bits;
+            if (lanes < 2 || lanes > 8) return;
+            const auto shape = shapes.name(root);
+            if (!shape) return;
+
+            const auto collect = [&](bool distinct, std::vector<ValueId>& roots) {
+                std::vector<ValueId> divisors;
+                if (distinct) {
+                    const auto divide = slp_divide(function, hir_module, definitions, block.id, root, claimed);
+                    if (!divide) return;
+                    divisors.push_back(*divide);
+                }
+                roots.push_back(root);
+                unsigned matches = 1;
+                for (auto candidate = cursor + 1; candidate != original_values.rend() &&
+                     roots.size() < lanes && (!distinct || matches < 2U * lanes); ++candidate) {
+                    if (claimed.contains(candidate->value) ||
+                        function.values[candidate->value].type != function.values[root.value].type ||
+                        shapes.name(*candidate) != shape)
+                        continue;
+                    const bool dependent = std::ranges::any_of(roots, [&](ValueId prior) {
+                        return depends_on(prior, *candidate) || depends_on(*candidate, prior);
+                    });
+                    if (dependent) continue;
+                    ++matches;
+                    if (distinct) {
+                        const auto divide = slp_divide(function, hir_module, definitions, block.id, *candidate, claimed);
+                        if (!divide || std::ranges::find(divisors, *divide) != divisors.end()) continue;
+                        divisors.push_back(*divide);
+                    }
+                    roots.push_back(*candidate);
+                }
+            };
+            std::vector<ValueId> roots;
+            collect(false, roots);
+            if (share_divides && roots.size() == lanes) {
+                std::vector<ValueId> keys;
+                bool repeated = false;
+                for (const auto member : roots) {
+                    const auto key = slp_divide(function, hir_module, definitions, block.id, member, claimed);
+                    if (!key) break;
+                    repeated |= std::ranges::find(keys, *key) != keys.end();
+                    keys.push_back(*key);
+                }
+                if (keys.size() == lanes && repeated) {
+                    std::vector<ValueId> distinct;
+                    collect(true, distinct);
+                    if (distinct.size() == lanes) roots = std::move(distinct);
+                }
+            }
+            // A partial group fills the remaining lanes with copies of the
+            // first lane's operands; its packed operations still replace
+            // as many scalar ones as it has roots.
+            if (roots.size() < 2 || (wide && roots.size() * 2 <= lanes)) return;
+            std::reverse(roots.begin(), roots.end());
+
+            // Price same-width numeric conversions at the end of the
+            // tree, including the transfers to scalar integer registers.
+            std::vector<ValueId> conversions;
+            unsigned width = vector_bits;
+            SlpCost cost;
+            // The native selector folds the low-pair build. Serializers
+            // leave the lane widths of the conversions to their consumer.
+            if (native && scalar_lane && loop && options.machine_combine &&
+                options.floating_environment.behavior == floating::ExceptionBehavior::Ignore) {
+                if (!users) users.emplace(function);
+                for (const auto id : roots) {
+                    const auto& reads = users->uses(id);
+                    if (reads.size() != 1 || reads[0].block != block.id || reads[0].kind != UseKind::Operand) break;
+                    const auto& consumer = function.values[reads[0].user->value];
+                    if (consumer.kind != ValueKind::Cast || is_effectful_value(consumer) ||
+                        (consumer.cast != CastOperation::FloatToSignedInteger &&
+                         consumer.cast != CastOperation::FloatToUnsignedInteger) ||
+                        type_bits(hir_module, consumer.type) != element_bits ||
+                        (!conversions.empty() && (function.values[conversions.front().value].type != consumer.type ||
+                                                  function.values[conversions.front().value].cast != consumer.cast)))
+                        break;
+                    conversions.push_back(consumer.id);
+                }
+                if (conversions.size() == roots.size()) {
+                    const auto bits = static_cast<unsigned>(roots.size()) * element_bits;
+                    const auto op = function.values[conversions.front().value].cast == CastOperation::FloatToSignedInteger
+                        ? CostedVectorOperation::FloatToSignedInteger : CostedVectorOperation::FloatToUnsignedInteger;
+                    const auto packed = subtarget.vector_operation({op, element_bits, bits, true});
+                    const auto scalar = subtarget.vector_operation({op, element_bits, element_bits, true});
+                    if (packed && !packed->empty() && scalar && !scalar->empty()) {
+                        width = bits;
+                        cost.users = &*users;
+                        cost.scalar = static_cast<unsigned>(roots.size() * scalar->size());
+                        // Lane zero too moves into the integer bank.
+                        cost.vector = static_cast<unsigned>(packed->size()) + 1U;
+                    } else conversions.clear();
+                } else conversions.clear();
+            }
+            std::unordered_set<std::uint32_t> nodes;
+            if (subtarget.target().legalize_vector_arithmetic) cost.required_width = width;
+            const auto tree = build_slp_tree(
+                function, hir_module, definitions, block.id,
+                roots, claimed, cost, loop, subtarget, scalar_lane ? width : 0U, nodes, divides);
+            // Scalar users read each root from the packed result.
+            cost.vector += static_cast<unsigned>(roots.size()) - (scalar_lane ? 1U : 0U);
+            if (!cost.legal || !tree.operation || cost.operations < 2 ||
+                cost.scalar <= cost.vector + 1U ||
+                (scalar_lane && std::any_of(nodes.begin(), nodes.end(), [&](auto id) {
+                    return traps_where_speculated(function.values[id], function, hir_module,
+                                                  options.floating_environment);
+                }))) {
+                return;
+            }
+            if (!vectorize_slp_group(function, hir_module, block.id, tree,
+                                     width / element_bits, conversions, claimed,
+                                     share_divides ? &divides : nullptr)) {
+                return;
+            }
+            claimed.insert(nodes.begin(), nodes.end());
+            shapes.changed();
+            users.reset();
+            changed = true;
+        };
+        if (loop) {
+            for (auto cursor = original_values.rbegin(); cursor != original_values.rend(); ++cursor)
+                try_root(cursor, true);
+        }
+        for (auto cursor = original_values.rbegin(); cursor != original_values.rend(); ++cursor)
+            try_root(cursor, false);
+    }
     return changed;
 }
 

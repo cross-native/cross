@@ -4,11 +4,13 @@
 
 #include "middle/mir.hpp"
 #include "middle/abi_value.hpp"
+#include "middle/mir_analysis.hpp"
 #include "middle/mir_types.hpp"
 #include "target/subtarget.hpp"
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -220,5 +222,72 @@ private:
     std::array<std::vector<std::string_view>, 2> storage_{};
     mutable std::unordered_map<const AbiEntry*, std::unordered_set<std::string_view>> clobbered_;
 };
+
+std::vector<const AbiEntry*> loop_call_abis(const ManagedFunction& function,
+                                            const hir::Module& module,
+                                            const TargetInfo& target,
+                                            const std::unordered_set<std::uint32_t>& blocks);
+
+// The values that these blocks define or read.
+std::unordered_set<std::uint32_t> values_used_in(const ManagedFunction& function, const auto& blocks) {
+    std::unordered_set<std::uint32_t> used;
+    for (const auto id : blocks) {
+        const auto& block = function.blocks[BlockId{id}.value];
+        for (const auto at : block.values) {
+            const auto& value = function.values[at.value];
+            used.insert(at.value);
+            for (const auto operand : value.operands) used.insert(operand.value);
+            for (const auto& edge : value.incoming) used.insert(edge.value.value);
+            for (const auto& argument : value.call_arguments)
+                if (argument.value) used.insert(argument.value->value);
+        }
+        if (block.terminator.value) used.insert(block.terminator.value->value);
+    }
+    return used;
+}
+
+// The most values of each bank, as `budget` weighs them, live at once at a
+// point of `blocks`, and right after one of their calls, where only the
+// registers the calls preserve hold them.
+struct LoopPressure {
+    std::array<unsigned, 2> peak{};
+    std::array<unsigned, 2> across{};
+};
+
+// To price motion into predecessors, walk just the prospective join.
+// Results of the moved instructions are live at entry wherever the
+// remaining body uses them. Their inputs are read on the edges instead.
+struct PressureJoin {
+    std::optional<ValueId> first;
+    std::span<const ValueId> moved;
+    std::array<unsigned, 2> entry{};
+};
+
+LoopPressure loop_pressure(const ManagedFunction& function, const RegisterBudget& budget,
+                           const BlockLiveness& liveness,
+                           const std::unordered_set<std::uint32_t>& blocks,
+                           std::span<std::array<unsigned, 2>> block_peaks = {},
+                           bool count_register_units = false,
+                           PressureJoin* join = nullptr);
+
+bool loop_uses_integer_pairs(const ManagedFunction& function,
+                             const RegisterBudget& budget,
+                             const BlockLiveness& liveness,
+                             const std::unordered_set<std::uint32_t>& blocks);
+
+// Whether the values live in `blocks` and `extra_integer` more fit the
+// target's registers in each bank, by its register pressure model; with
+// `entries_only`, the values live into each block and its phis' results,
+// which in a loop's header are the values that stay live across the loop,
+// counting those that one register holds: a wider value is a pair that its
+// operations load and store, and holds no register across the loop.
+bool loop_pressure_fits(const ManagedFunction& function,
+                        const hir::Module& module, const Subtarget& subtarget,
+                        const CompilerOptions& options,
+                        std::span<const BlockId> blocks,
+                        unsigned extra_integer, bool entries_only,
+                        std::optional<unsigned> integer_bits = std::nullopt,
+                        unsigned packed_piece_bits = 0, unsigned invariant_vectors = 0,
+                        unsigned* saved_vectors = nullptr);
 
 } // namespace cross::mir
