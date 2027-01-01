@@ -458,9 +458,18 @@ static const struct pad pads[4] = { [0 ... 3] = { 1, 5 }, [2].level = 7 };
 $::static_assert(weights[5] == 4 && pads[2].mode == 1 && pads[2].level == 7, "defaults");
 ```
 
-Each record, union, or array member or element takes its own brace list or a
-value of its type: C's brace elision, which spreads one flat list over nested
-aggregates, is not supported.
+Each nested record, union or array takes its own brace list or a value
+of its type. Cross does not spread a flat list over nested aggregates
+(C brace elision). In the example below, `{0}` would give the array
+`cells` a scalar initializer. Use `{}` to zero the whole row or give
+`cells` its own braces.
+
+```x
+struct row { u32 cells[4]; };
+
+global struct row empty = {};
+global struct row pair = { {1, 2} };
+```
 
 A brace list fills a vector's lanes like the elements of an array, with the
 same designators and base:

@@ -70,9 +70,11 @@ std::optional<std::pair<SourceLocation, std::string>> initializer_elision_error(
                 child->element->kind == Type::Kind::Builtin && child->element->builtin == BuiltinType::U8;
             if (!value || !(is_scalar(value) || value->kind == Type::Kind::Function ||
                             (entry.value->kind == Expr::Kind::String && !byte_array))) continue;
+            const auto hint = child->kind == Type::Kind::Array
+                ? "enclose the elements in braces or use {} for an all-zero array"
+                : "C brace elision is not supported";
             issue.emplace(entry.value->location, "'" + type_name(child) +
-                "' needs its own brace list, not a value of type '" + type_name(value) +
-                "' (C brace elision is not supported)");
+                "' needs its own brace list, got '" + type_name(value) + "' (" + hint + ")");
             return;
         }
     });

@@ -119,7 +119,7 @@ elseif(TEST_ARCH STREQUAL "mips")
     reject(file_string_fit_mips 1:20 "${fit}" "global u8 s[3] = { \"abc\" };" -target mips-unknown-elf)
 endif()
 set(quad "struct quad { i32 left, top, width, height; };\n")
-set(elided "'struct quad' needs its own brace list, not a value of type 'i32' (C brace elision is not supported)")
+set(elided "'struct quad' needs its own brace list, got 'i32' (C brace elision is not supported)")
 if(TEST_ARCH STREQUAL "x86_64")
     reject(elided_file 2:29 "${elided}" "${quad}global struct quad q[2] = { 1, 2, 3, 4, 5, 6, 7, 8 };")
     reject(elided_automatic 2:39 "${elided}"
@@ -131,9 +131,11 @@ global struct frame fr = { .view = 1, .depth = 2 };")
     reject(elided_literal 2:44 "${elided}" "${quad}global i32 f() { return ((struct quad[1]){ 1, 2, 3, 4 })[0].width; }")
     reject(elided_nested_list 2:34 "${elided}"
         "${quad}global struct quad q[2][2] = { { 1, 2, 3, 4 }, { { 5, 6, 7, 8 } } };")
-    reject(elided_rows 1:27 "'i32[2]' needs its own brace list, not a value of type 'i32' (C brace elision is not supported)"
+    set(array_braces "'i32[2]' needs its own brace list, got 'i32' (enclose the elements in braces or use {} for an all-zero array)")
+    reject(elided_zero 2:25 "${array_braces}" "struct row { i32 col[2]; };\nglobal struct row r = { 0 };")
+    reject(elided_rows 1:27 "${array_braces}"
         "global i32 grid[2][2] = { 1, 2, 3, 4 };")
-    reject(elided_string 2:34 "'struct named' needs its own brace list, not a value of type 'const u8[3]'"
+    reject(elided_string 2:34 "'struct named' needs its own brace list, got 'const u8[3]'"
         "struct named { u8 text[4]; };\nglobal struct named names[2] = { \"ab\", \"cd\" };")
     compile(strings_for_rows "global u8 names[2][4] = { \"ab\", \"cd\" };")
     if(NOT status EQUAL 0)
