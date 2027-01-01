@@ -859,6 +859,8 @@ bool Link::read_inputs(const std::set<std::string_view>& scopes) {
             diagnostics_.command_error("i386pep requires AMD64 COFF input");
             return false;
         }
+        // A .def file may be the only reference to an archive member.
+        input_machine_ = coff_amd64;
         object_.machine = em_x86_64; // Target registry and ELF writer.
         dll_ = options_.shared;
         options_.shared = false; // ELF runtime linkage is independent of DLL exports.

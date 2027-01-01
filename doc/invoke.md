@@ -1753,6 +1753,7 @@ excluding startup code, runtime libraries, import symbols and linker
 internals. `--export-all-symbols` adds automatic exports even with an
 explicit list. `--exclude-symbols NAME,...` excludes names from automatic
 export. `--exclude-all-symbols` disables automatic export.
+An export in a `.def` file can pull its definition from an archive.
 `--output-def FILE` writes the resulting exports and ordinals.
 `--out-implib FILE` writes a short COFF import library. A client links the
 library and calls functions by their exported names. To read a data

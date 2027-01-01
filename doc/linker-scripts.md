@@ -21,7 +21,7 @@ Identifiers and macros can contain `$`. Only `ld` predefines
 source-only declarations in `#ifndef $::source::layout`.
 
 After preprocessing, any `image`, `fold`, `format`, `output`, `symbols`, `sections`,
-`fixups`, `relocations` or `link` declaration selects the image language.
+`exports`, `fixups`, `relocations` or `link` declaration selects the image language.
 The Windows default uses it too. All other scripts, including the ELF
 defaults, use the [GNU language](#gnu-linker-scripts).
 

@@ -146,12 +146,12 @@ struct Link::OutputState {
         if (expression.kind == Expr::Kind::Symbol && expression.name == "name") {
             if (const auto* row = cursor.row(); row && !row->fixup) return row->name;
         }
+        if (expression.kind == Expr::Kind::Symbol && expression.name == "forwarder") {
+            if (const auto* row = cursor.row(); row && row->exported)
+                return row->exported->symbol ? std::string_view{} : std::string_view(row->exported->target);
+        }
         if (expression.kind == Expr::Kind::Symbol && link.active_format_) {
             if (expression.name == "image.module") return link.module_name_;
-            if (expression.name == "forwarder") {
-                if (const auto* row = cursor.row(); row && row->exported)
-                    return row->exported->symbol ? std::string_view{} : std::string_view(row->exported->target);
-            }
             for (const auto& [name, value] : link.active_format_->arguments)
                 if (name == expression.name && value->kind == Expr::Kind::String) return value->name;
         }

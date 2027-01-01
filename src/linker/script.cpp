@@ -101,7 +101,8 @@ public:
                 const auto start = pos_;
                 const auto name = symbol_name();
                 if (braces == 0 && (name == "image" || name == "link" || name == "symbols" || name == "output" ||
-                                    name == "format" || name == "fold" || name == "sections" || name == "fixups" || name == "relocations")) {
+                                    name == "format" || name == "fold" || name == "sections" || name == "exports" ||
+                                    name == "fixups" || name == "relocations")) {
                     if (identifier_start(peek(), name == "format")) {
                         image_ = true;
                         if (!script_.images) script_.images = location(start);

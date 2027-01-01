@@ -130,6 +130,13 @@ bool Link::collect_coff_exports() {
     // Both explicit exports and include directives can fetch archive members
     // with further directives.
     std::size_t next = 0;
+    const auto require_exports = [&] {
+        while (next < exports_.size()) {
+            const auto& item = exports_[next++];
+            if (item.name == item.target || item.target.find('.') == std::string::npos) require(item.target, true);
+        }
+    };
+    require_exports();
     for (std::size_t i = 0; i < files_.size(); ++i) {
         const auto& file = *files_[i];
         for (const auto& option : file.directives) {
@@ -143,10 +150,7 @@ bool Link::collect_coff_exports() {
                 require(script_.externs.back(), true);
             }
         }
-        while (next < exports_.size()) {
-            const auto& item = exports_[next++];
-            if (item.name == item.target || item.target.find('.') == std::string::npos) require(item.target, true);
-        }
+        require_exports();
     }
     finish_coff_symbols();
     std::set<std::string> names;
@@ -300,7 +304,6 @@ Bytes short_import(const std::string& dll, const std::string& name, bool data, b
     return std::move(out.data());
 }
 } // namespace
-
 
 // Treat the DLL's named exports as lazy short imports. Only archive
 // extraction builds an IAT entry or a thunk.

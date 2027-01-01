@@ -461,6 +461,34 @@ EXPORTS
         ref = (root / 'ref.dll').read_bytes()
         at = struct.unpack_from('<I', ref, 60)[0] + 48
         assert opt[24:32] == ref[at:at + 8]
+    # No startup object or other reference to extract the archive member.
+    (root / 'api.a').unlink(missing_ok=True)
+    run(llvm_tool('llvm-ar'), 'rcs', 'api.a', 'start.o')
+    for tool, name in [(ld, 'mine.dll'), (reference, 'ref.dll')]:
+        run(tool, '-shared', '-e', '0', 'api.def', 'api.a', '-o', name)
+    assert public('mine.dll') == public('ref.dll')
+    (root / 'forward.ld').write_text('''
+exports redirects [[where(length(forwarder))]];
+image plain (.v = 0x400000) { code { *(.text) }; vars { *(.data) }; }
+output list { records(redirects) { text(name); u8(0); text(forwarder); } }
+''')
+    run(ld, '-T', 'forward.ld', 'api.def', 'start.o', '-o', 'list=forward.bin')
+    assert (root / 'forward.bin').read_bytes() == b'redirect\0KERNEL32.GetCurrentProcessId'
+    assemble('select', '.default beta\n.hidden alpha\n')
+    run(ld, '-shared', 'start.o', 'select.o', '-o', 'mine.dll')
+    assert public('mine.dll') == [(1, 'beta')]
+    run(ld, '-shared', 'start.o', 'select.o', '--export-all-symbols', '-o', 'mine.dll')
+    run(reference, '-shared', 'start.o', '--exclude-symbols=alpha', '-o', 'ref.dll')
+    assert public('mine.dll') == public('ref.dll')
+    for kind in ['protected', 'internal']:
+        (root / 'bad.s').write_text(f'.{kind} alpha\n')
+        run(assembler, '-target', target, 'bad.s', '-o', 'bad.o', fail='not supported')
+    # Check the same automatic exclusions with the MinGW startup and libraries.
+    (root / 'plain.c').write_text('int ordinary(void) { return 1; }\n')
+    run(gcc, '-c', 'plain.c')
+    for tool, name in [(ld, 'mine.dll'), (reference, 'ref.dll')]:
+        link_windows(gcc, tool, name, 'plain.o', dll=True)
+    assert public('mine.dll') == public('ref.dll'), (public('mine.dll'), public('ref.dll'))
     for flag in ['-dll', '--dll', '--shared']:
         run(ld, flag, 'api.def', 'start.o', '--out-implib', 'sample.lib', '--output-def=out.def',
             '-o', 'sample.dll')
@@ -480,6 +508,10 @@ int other(void) { return 2; }
     for tool, name in [(ld, 'mine.dll'), (reference, 'ref.dll')]:
         run(tool, '-shared', 'start.o', 'gcc.o', '-o', name)
     assert public('mine.dll') == public('ref.dll') == [(1, 'get'), (2, 'visible')]
+    if clang := shutil.which('clang'):
+        run(clang, '-target', target, '-c', 'api.c', '-o', 'clang.o')
+        run(ld, '-shared', 'start.o', 'clang.o', '-o', 'clang.dll')
+        assert public('clang.dll') == public('ref.dll')
 
 
 def runtime_files(gcc, dll=False):
@@ -546,7 +578,19 @@ int main(void) {
     puts("ok"); return 0;
 }
 ''')
-    run(gcc, '-c', 'main.c', 'load.c')
+    (root / 'pointer.x').write_text('''i32 *__imp_number;
+[[abi("ms_abi")]] global i32 read_number() { return *__imp_number; }
+''')
+    (root / 'ordinal.c').write_text('''#include <stdio.h>
+int by_number(void), read_number(void);
+int main(void) {
+    if (read_number() != 35 || by_number() != 42) return 1;
+    puts("ok"); return 0;
+}
+''')
+    run(cc, '-target', target, '-O2', '-c', 'pointer.x', '-o', 'pointer.o')
+    run(gcc, '-c', 'main.c', 'load.c', 'ordinal.c')
+    link_windows(gcc, ld, 'ordinal.exe', 'ordinal.o', 'pointer.o', 'libmath.dll.a')
     link_windows(gcc, ld, 'client.exe', 'main.o', 'libmath.dll.a')
     link_windows(gcc, reference, 'gnu.exe', 'main.o', 'libmath.dll.a')
     link_windows(gcc, ld, 'load.exe', 'load.o')
@@ -593,7 +637,7 @@ int main(void) {
     (root / 'broken.dll').write_bytes((root / 'math.dll').read_bytes()[:128])
     run(ld, 'broken.dll', 'main.o', fail='invalid AMD64 DLL')
     wine_programs(['client.exe', 'gnu.exe', 'load.exe', 'reverse.exe', 'cycle.exe',
-                   'direct.exe', 'direct-gnu.exe', 'direct-ref.exe', 'search.exe'])
+                   'direct.exe', 'direct-gnu.exe', 'direct-ref.exe', 'search.exe', 'ordinal.exe'])
 
 
 def auto_import():
