@@ -30820,7 +30820,7 @@ private:
         std::set<unsigned> lost;
         const auto add = [&](std::uint32_t storage) {
             const auto* view = canonical_storage_view({storage});
-            if (!view || view->storage_name == "rsp" ||
+            if (!view || view->storage_name == "rsp" || !register_feature_available(*view, processor()) ||
                 boundary_may_clobber(hir_, dynamic_plans_, function.source, *view))
                 return;
             if (const auto number = dwarf_register(
