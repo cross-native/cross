@@ -124,6 +124,8 @@ public:
             diagnostics.command_error("AArch64 -mcmodel=large is incompatible with -fpic/-fpie");
         }
         for (const auto& object : hir_module.objects) {
+            if (object.is_thread_local && !object.tls_model.empty() && subtarget.object_format() == ObjectFormat::MachO)
+                diagnostics.error(object.location, "explicit ELF TLS models are unavailable on Mach-O");
             if (object.is_thread_local && object.tls_model == "local-dynamic" &&
                 (!object.definition || object.alias_target) && object.visibility == hir::SymbolVisibility::Default)
                 diagnostics.error(object.location, "local-dynamic TLS needs a definition in this module or non-default visibility");
@@ -761,7 +763,8 @@ private:
                 };
                 (void)native::partition_cold_blocks(function, policy);
             }
-            select_final_words(function, options.debug_info.has_value(), diagnostics, options.code_model);
+            select_final_words(function, options.debug_info.has_value(), diagnostics, options.code_model,
+                               probe_interval(options), subtarget.object_format());
             if (diagnostics.errors()) return false;
             if (options.machine_combine) reuse_integer_flags(function);
             duplicate_dispatch(function, subtarget, options);

@@ -288,6 +288,10 @@ std::string aarch64_listing(const ModelRegistry& registry) {
     list.preserved("aapcs64");
     list.preserved("x");
     list.va_list("aapcs64");
+    list.note("Darwin: odd pairs, packed named arguments and stack-only varargs.");
+    list.signature("aapcs64_darwin", {i32, i128}, i128);
+    list.signature("aapcs64_darwin", join({repeat(i64, 8), {i8, i16, i8, i32}}));
+    list.signature("aapcs64_darwin", {ptr, i32, f64, i128, record({i64, i64, i64})}, i32, 1);
 
     list.note("AAPCS64 scalars: x0-x7 and v0-v7, then 8-byte stack slots.");
     list.signature("aapcs64", {i8, i16, i32, i64, ptr}, i32);

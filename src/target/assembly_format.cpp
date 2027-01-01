@@ -72,11 +72,6 @@ std::string_view elf_type(const AssemblySectionRequest& request) {
 std::optional<std::string> macho_directive(
     const AssemblySectionRequest& request, std::string& error,
     std::string* identity = nullptr) {
-    if (request.kind == AssemblySectionKind::ThreadData ||
-        request.kind == AssemblySectionKind::ThreadZeroFill) {
-        error = "runtime-free TLS sections are not implemented for Mach-O";
-        return std::nullopt;
-    }
     std::string_view segment;
     std::string_view section;
     std::string_view attributes;
@@ -100,7 +95,9 @@ std::optional<std::string> macho_directive(
         case AssemblySectionKind::NoInit:
             return ".section __DATA,__noinit,zerofill";
         case AssemblySectionKind::ThreadData:
-        case AssemblySectionKind::ThreadZeroFill: break;
+            return ".section __DATA,__thread_data,thread_local_regular";
+        case AssemblySectionKind::ThreadZeroFill:
+            return ".section __DATA,__thread_bss,thread_local_zerofill";
         }
     }
 
@@ -136,6 +133,10 @@ std::optional<std::string> macho_directive(
         result += ',' + std::string(attributes);
     } else if (request.kind == AssemblySectionKind::Code) {
         result += ",regular,pure_instructions";
+    } else if (request.kind == AssemblySectionKind::ThreadData) {
+        result += ",thread_local_regular";
+    } else if (request.kind == AssemblySectionKind::ThreadZeroFill) {
+        result += ",thread_local_zerofill";
     } else if (zero_fill(request.kind)) {
         result += ",zerofill";
     }

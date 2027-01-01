@@ -8901,6 +8901,9 @@ if(BUILD_TESTING)
         ARGS -DCC=$<TARGET_FILE:cross_cc>)
     if(Python3_Interpreter_FOUND)
         set(aarch64_darwin ${CMAKE_SOURCE_DIR}/test/target/aarch64/darwin)
+        cross_target_tests(cross_darwin_platform "${aarch64_darwin}/profile_check.py"
+            ARCHS aarch64 LABELS feature.abi feature.model feature.tls feature.frame feature.unwind feature.debug feature.macho check.codegen
+            ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as>)
         foreach(mode IN ITEMS objects llvm)
             cross_target_tests(cross_darwin_${mode} "${aarch64_darwin}/objects.py"
                 ARCHS aarch64 LABELS feature.assembler feature.macho feature.relocation check.compile

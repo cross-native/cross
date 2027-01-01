@@ -312,7 +312,7 @@ public:
                       std::to_string(wide ? dw::op_const8u : dw::op_const4u) + '\n';
         // The debugger adds the module's TLS block address. The code's
         // choice of TLS access model does not affect this offset.
-        result += target.dwarf_dtprel(address_bytes_, symbol);
+        result += format_ == ObjectFormat::MachO ? address(symbol) : target.dwarf_dtprel(address_bytes_, symbol);
         return result + "\t.byte " + std::to_string(dw::op_form_tls_address) + '\n';
     }
 
@@ -2325,7 +2325,7 @@ std::string DebugInfo::finish(std::string assembly) {
     }
     if (entry.variables) {
         for (const auto& object : module_.objects) {
-            if (!object.definition || (object.is_thread_local && format_ != ObjectFormat::Elf) ||
+            if (!object.definition || (object.is_thread_local && format_ == ObjectFormat::Coff) ||
                 object.alias_target || object.weakref_target)
                 continue;
             auto path = name_components(object.source_name);

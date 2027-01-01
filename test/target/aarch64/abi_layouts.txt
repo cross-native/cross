@@ -2,6 +2,35 @@ aapcs64 preserves: x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 sp d8 d9 d10 d11 
 x preserves: x19 x20 x21 x22 x23 x24 x25 x26 x27 x28 x29 sp d8 d9 d10 d11 d12 d13 d14 d15 fpcr
 aapcs64 va_list: 32 bytes, aligned 8: __stack@0 __gr_top@8 __vr_top@16 __gr_offs@24 __vr_offs@28
 
+# Darwin: odd pairs, packed named arguments and stack-only varargs.
+aapcs64_darwin: (i32, i128) -> i128
+  0: x0
+  1: x1[0:64] x2[64:128]
+  result: x0[0:64] x1[64:128]
+aapcs64_darwin: (i64, i64, i64, i64, i64, i64, i64, i64, i8, i16, i8, i32) -> void
+  0: x0
+  1: x1
+  2: x2
+  3: x3
+  4: x4
+  5: x5
+  6: x6
+  7: x7
+  8: sp+0
+  9: sp+2
+  10: sp+4
+  11: sp+8
+  stack: 16 bytes
+aapcs64_darwin: (ptr, ... i32, f64, i128, {i64, i64, i64}) -> i32
+  0: x0
+  1: sp+0
+  2: sp+8
+  3: sp+16[0:64] sp+24[64:128]
+  4: &sp+32
+  result: x0
+  stack: 48 bytes
+  va_list: arguments+0
+
 # AAPCS64 scalars: x0-x7 and v0-v7, then 8-byte stack slots.
 aapcs64: (i8, i16, i32, i64, ptr) -> i32
   0: x0

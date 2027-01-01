@@ -3489,7 +3489,8 @@ void FunctionSelector::lower_call(const mir::ManagedValue& item) {
             return;
         }
         for (const auto& [physical, piece] : results)
-            move(vector_parts_.at(item.id.value)[piece->value_bit_offset / facts_.vector_bits], physical);
+            move_vector_result(vector_parts_.at(item.id.value)[piece->value_bit_offset / facts_.vector_bits],
+                               physical, item.type, *piece, false);
         return;
     }
     if (result_slot) {
@@ -3888,7 +3889,7 @@ void FunctionSelector::lower_terminator(const mir::ManagedTerminator& terminator
                 for (const auto& piece : layout_->results.front().pieces) {
                     const auto part = vector_parts_.at(id.value)[piece.value_bit_offset / facts_.vector_bits];
                     const auto physical = hard_register(*facts_.unit(piece.location.reg), part.mode.bits);
-                    move(physical, part);
+                    move_vector_result(physical, part, value(id).type, piece, true);
                     result.uses.push_back(physical);
                 }
             } else if (!return_aggregate(terminator, result, Address::in_slot(vector_slot(id, true)))) return;

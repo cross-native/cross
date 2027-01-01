@@ -58,6 +58,7 @@ public:
             if (!slot.elided && slot.kind != machine::StackSlotKind::IncomingArgument)
                 alignment_ = std::max(alignment_, slot.alignment);
         }
+        const auto stack_probe_interval = probe_interval(options_);
         const bool realign = alignment_ > 16;
         auto saves = saved_registers();
         const bool calls = makes_calls(function_, true);
@@ -79,10 +80,14 @@ public:
                 function_.stack_slots.pop_back();
             }
         }
+        auto locals = place_slots();
+        const bool red_zone = !calls && !realign && !function_.frame.dynamic_stack &&
+            !function_.frame.cfa_anchor_register && saves.empty() && locals && locals <= 128 &&
+            resolved_bool(options_, "m.red-zone");
         // Without a frame record (-fomit-frame-pointer), a function that
         // calls saves the link register with the registers it preserves.
         const bool record = realign || function_.frame.cfa_anchor_register || function_.frame.dynamic_stack ||
-            (!options_.omit_frame_pointer && !function_.frame.elide_incoming_saves &&
+            (!red_zone && !options_.omit_frame_pointer && !function_.frame.elide_incoming_saves &&
              (calls || slots || !saves.empty()));
         if (!record && !function_.frame.elide_incoming_saves && non_tail_calls &&
             makes_calls(function_, false, machine::save_paths(function_))) {
@@ -96,7 +101,6 @@ public:
                 return order.rank(a.id) < order.rank(b.id);
             });
         }
-        auto locals = place_slots();
         std::uint32_t save_bytes = 0;
         for (auto reg : saves) {
             const auto bytes = (reg.mode.bits + 7U) / 8U;
@@ -117,7 +121,13 @@ public:
             diagnostics_.error(function_.location, "the AArch64 frame exceeds the signed 32-bit offset range");
             return false;
         }
-        const auto size = static_cast<std::uint32_t>(total);
+        if (red_zone) {
+            for (auto& slot : function_.stack_slots)
+                if (!slot.elided && slot.frame_offset && slot.kind != machine::StackSlotKind::IncomingArgument)
+                    *slot.frame_offset -= static_cast<std::int32_t>(locals);
+            locals = 0;
+        }
+        const auto size = red_zone ? 0U : static_cast<std::uint32_t>(total);
         // Dynamic frames use FP for fixed homes. A frame record below
         // them gives aligned loads and stores a scaled positive offset
         // instead of a signed nine-bit displacement. Leave outgoing
@@ -512,8 +522,10 @@ private:
 
     void allocate_locals(machine::FrameProgram& program, std::uint32_t locals,
                          bool touched_sp, bool extends_stack) const {
-        // Stay within 4 KiB of the last touch, and within the caller allowance before further growth.
-        constexpr auto first_step = stack_probe_interval - stack_probe_caller_allowance;
+        // Leave at most a quarter of a probe interval untouched before another allocation.
+        const auto stack_probe_interval = probe_interval(options_);
+        const auto stack_probe_caller_allowance = stack_probe_interval / 4;
+        const auto first_step = stack_probe_interval - stack_probe_caller_allowance;
         const auto tail_limit = extends_stack ? stack_probe_caller_allowance : stack_probe_interval;
         const auto gap = touched_sp ? 0U : stack_probe_caller_allowance;
         if (locals + gap <= tail_limit) {
@@ -720,6 +732,8 @@ void shrink_wrap_frame(machine::Function& function, const hir::Function& entity,
     if (!options.shrink_wrap_separate) return;
     // Retain the lowest save if removing it could exceed the probe bound.
     std::optional<std::uint32_t> anchor;
+    const auto stack_probe_interval = probe_interval(options);
+    const auto stack_probe_caller_allowance = stack_probe_interval / 4;
     if (program.stack_size > stack_probe_interval - stack_probe_caller_allowance ||
         (program.stack_size > stack_probe_caller_allowance && makes_calls(function, false))) {
         const auto save = std::ranges::find_if(program.prologue, [](const auto& instruction) {

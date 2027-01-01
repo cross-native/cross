@@ -684,8 +684,16 @@ private:
             const auto alias = local_tls_alias(entity);
             out_ << ".type " << alias << ",@tls_object\n" << alias << ":\n";
         }
-        out_ << name << ":\n";
-        emit_initializer(object);
+        if (format_ == ObjectFormat::MachO && object.is_thread_local) {
+            const auto initial = assembly_symbol(format_, entity.link_symbol + "$tlv$init");
+            out_ << initial << ":\n";
+            emit_initializer(object);
+            out_ << ".section __DATA,__thread_vars,thread_local_variables\n.p2align 3\n"
+                 << name << ":\n\t.quad __tlv_bootstrap\n\t.quad 0\n\t.quad " << initial << '\n';
+        } else {
+            out_ << name << ":\n";
+            emit_initializer(object);
+        }
         if (format_ == ObjectFormat::Elf) {
             out_ << ".size " << name << ", " << object.size << '\n';
         }

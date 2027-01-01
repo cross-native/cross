@@ -28,8 +28,10 @@ std::uint64_t imm(const Instruction& value, std::size_t index) {
 
 class WordSelection final : public native::WordSelector {
 public:
-    WordSelection(machine::Function& function, bool debug, Diagnostics& diagnostics, CodeModel model)
-        : WordSelector(function, target_facts(), debug, diagnostics), model_(model) {}
+    WordSelection(machine::Function& function, bool debug, Diagnostics& diagnostics, CodeModel model,
+                  unsigned probe_bytes, ObjectFormat format)
+        : WordSelector(function, target_facts(), debug, diagnostics), model_(model), probe_bytes_(probe_bytes),
+          format_(format) {}
 
 private:
     void materialize(Register to, std::uint64_t value) {
@@ -175,7 +177,9 @@ private:
             word(Opcode::Store64, {}, {sp}, {reg(zero), reg(sp), imm(0)});
             extra_.back().may_store = extra_.back().has_side_effects = true;
         };
-        constexpr auto first_step = stack_probe_interval - stack_probe_caller_allowance;
+        const auto stack_probe_interval = probe_bytes_;
+        const auto stack_probe_caller_allowance = stack_probe_interval / 4;
+        const auto first_step = stack_probe_interval - stack_probe_caller_allowance;
         const auto alignment = std::max<std::uint64_t>({16U, function_.frame.outgoing_argument_alignment, imm(instruction, 2)});
         // The outgoing argument area stays at sp, below the new object.
         const std::uint64_t outgoing = function_.frame.outgoing_argument_size;
@@ -219,10 +223,10 @@ private:
         const auto tail = imm(stack_probe_label_bit | next_probe_++);
         const auto touch_tail = imm(stack_probe_label_bit | next_probe_++);
         const auto adjust_tail = imm(stack_probe_label_bit | next_probe_++);
-        const auto step = [&](std::uint32_t bytes) {
-            word(Opcode::SubImmediate, {sp}, {sp}, {reg(sp), imm(bytes)});
+        const auto step = [&](std::uint32_t distance) {
+            word(Opcode::SubImmediate, {sp}, {sp}, {reg(sp), imm(distance)});
             touch();
-            word(Opcode::SubImmediate, {to}, {to}, {reg(to), imm(bytes)});
+            word(Opcode::SubImmediate, {to}, {to}, {reg(to), imm(distance)});
         };
         const auto fits = [&](std::uint32_t limit, Operand target) {
             word(Opcode::CmpImmediate, {nzcv}, {to}, {reg(to), imm(limit)});
@@ -333,8 +337,13 @@ private:
             const auto symbol = instruction.operands.front();
             debug_anchor();
             word(Opcode::AdrpTlsDescriptor, {x0}, {}, {symbol});
-            word(Opcode::LoadTlsDescriptor, {x1}, {x0}, {symbol});
-            word(Opcode::AddTlsDescriptor, {x0}, {x0}, {symbol});
+            if (format_ == ObjectFormat::MachO) {
+                word(Opcode::LoadTlsDescriptor, {x0}, {x0}, {symbol});
+                word(Opcode::Load64, {x1}, {x0}, {reg(x0), imm(0)});
+            } else {
+                word(Opcode::LoadTlsDescriptor, {x1}, {x0}, {symbol});
+                word(Opcode::AddTlsDescriptor, {x0}, {x0}, {symbol});
+            }
             instruction.opcode = Opcode::CallTlsDescriptor;
             instruction.uses = {x0, x1};
             instruction.debug_continuation = true;
@@ -580,6 +589,8 @@ private:
     }
 
     CodeModel model_;
+    unsigned probe_bytes_;
+    ObjectFormat format_;
     std::uint64_t next_vla_{};
     std::uint64_t next_probe_{1};
 };
@@ -609,8 +620,9 @@ unsigned scalar_access_bytes(Register value) {
          : value.mode.bits <= 32 ? 4U : value.mode.bits <= 64 ? 8U : 16U;
 }
 
-void select_final_words(machine::Function& function, bool debug, Diagnostics& diagnostics, CodeModel model) {
-    WordSelection(function, debug, diagnostics, model).run();
+void select_final_words(machine::Function& function, bool debug, Diagnostics& diagnostics, CodeModel model,
+                  unsigned probe_bytes, ObjectFormat format) {
+    WordSelection(function, debug, diagnostics, model, probe_bytes, format).run();
 }
 
 } // namespace cross::aarch64

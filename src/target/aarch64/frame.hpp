@@ -17,8 +17,10 @@ inline constexpr std::uint32_t frame_scratch = 16;
 inline unsigned access_scratch(const machine::Function& function) {
     return function.expansion_registers ? function.expansion_registers->front().value : frame_scratch;
 }
-inline constexpr std::uint32_t stack_probe_interval = 4096;
-inline constexpr std::uint32_t stack_probe_caller_allowance = 1024;
+inline unsigned probe_interval(const CompilerOptions& options) {
+    const auto bytes = resolved_text(options, "m.stack-probe-interval");
+    return bytes == "16384" ? 16384U : bytes == "65536" ? 65536U : 4096U;
+}
 // StackSlot and FrameAddressOperand use signed 32-bit byte displacements.
 inline constexpr std::uint32_t max_frame_offset = INT32_MAX;
 

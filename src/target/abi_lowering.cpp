@@ -569,7 +569,11 @@ std::optional<LoweredValue> lower_value(const AbiEntry& abi,
             }
             return result;
         }();
-        if (attempt) return attempt;
+        if (attempt) {
+            if (!depth && use == RuleUse::VariadicArgument && abi.variadic_stack_slot_bytes)
+                attempt->force_stack = true;
+            return attempt;
+        }
         // Recursive flattening is a tentative classification. If one of its
         // leaves cannot be represented by the rule's banks, later matching
         // rules remain authoritative (typically a model-declared memory
@@ -586,12 +590,12 @@ ValuePiece register_piece(std::string reg,
             request.callee_copies, request.promotion};
 }
 
-ValuePiece stack_piece(std::size_t offset,
+ValuePiece stack_piece(const AbiEntry& abi, std::size_t offset,
                        const PieceRequest& request) {
     return {{LocationKind::Stack, {}, offset},
             request.value_bit_offset, request.value_bits, request.carrier_bits,
             request.indirect_value_bits, AbiExtensionKind::None,
-            request.callee_copies, request.promotion};
+            request.callee_copies, abi.promote_stack ? request.promotion : AbiExtensionKind::None};
 }
 
 AbiRegisterFailure failure_policy(const AbiEntry& abi,
@@ -656,14 +660,14 @@ const AbiValue& stacked_value(const AbiValue& value, const LoweredValue& lowered
 bool allocate_stack_value(const AbiEntry& abi, const AbiValue& value,
                           const LoweredValue& lowered,
                           AllocationState& state,
-                          ArgumentAssignment& assignment) {
-    const auto alignment = stack_value_alignment(abi, value, lowered);
+                          ArgumentAssignment& assignment, unsigned variadic_slot) {
+    const auto alignment = std::max<std::size_t>(variadic_slot, stack_value_alignment(abi, value, lowered));
     std::size_t base{};
     if (!checked_align(state.stack_cursor, alignment, base)) return false;
     if (value_bytes(value, abi) == 0) {
         assignment.stack_alignment = alignment;
         PieceRequest request;
-        assignment.pieces.push_back(stack_piece(base, request));
+        assignment.pieces.push_back(stack_piece(abi, base, request));
         return true;
     }
     const auto size = std::max<std::size_t>(
@@ -671,21 +675,22 @@ bool allocate_stack_value(const AbiEntry& abi, const AbiValue& value,
          lowered.rule ? lowered.rule->stack_size : 0U});
     std::size_t end{};
     if (!checked_add(base, size, end)) return false;
+    if (variadic_slot && !checked_align(end, variadic_slot, end)) return false;
     state.stack_cursor = end;
     state.high_water = std::max(state.high_water, end);
-    assignment.stack_size = size;
+    assignment.stack_size = end - base;
     assignment.stack_alignment = alignment;
 
     if (lowered.pieces.empty()) {
         PieceRequest request;
         request.value_bits = value.mode.bits;
         request.carrier_bits = value.mode.bits;
-        assignment.pieces.push_back(stack_piece(base, request));
+        assignment.pieces.push_back(stack_piece(abi, base, request));
         return true;
     }
     for (const auto& request : lowered.pieces) {
         assignment.pieces.push_back(stack_piece(
-            base + request.value_bit_offset / 8U, request));
+            abi, base + request.value_bit_offset / 8U, request));
     }
     return true;
 }
@@ -727,7 +732,7 @@ bool allocate_partial_stack_piece(
         state.high_water =
             std::max(state.high_water, state.stack_cursor);
     }
-    assignment.pieces.push_back(stack_piece(offset, request));
+    assignment.pieces.push_back(stack_piece(abi, offset, request));
     assignment.stack_size += bytes;
     assignment.stack_alignment =
         std::max(assignment.stack_alignment, alignment);
@@ -744,7 +749,7 @@ bool allocate_result_stack_value(
     if (value_bytes(value, abi) == 0) {
         assignment.stack_alignment = alignment;
         PieceRequest request;
-        assignment.pieces.push_back(stack_piece(base, request));
+        assignment.pieces.push_back(stack_piece(abi, base, request));
         return true;
     }
     const auto size = std::max<std::size_t>(
@@ -761,12 +766,12 @@ bool allocate_result_stack_value(
         PieceRequest request;
         request.value_bits = value.mode.bits;
         request.carrier_bits = value.mode.bits;
-        assignment.pieces.push_back(stack_piece(base, request));
+        assignment.pieces.push_back(stack_piece(abi, base, request));
         return true;
     }
     for (const auto& request : lowered.pieces) {
         assignment.pieces.push_back(stack_piece(
-            base + request.value_bit_offset / 8U, request));
+            abi, base + request.value_bit_offset / 8U, request));
     }
     return true;
 }
@@ -1194,7 +1199,8 @@ SignatureClassificationResult classify_signature_values(
                 auto& assignment = layout.call.arguments[index];
                 if (work.whole_stack) {
                     if (!allocate_stack_value(
-                            abi, stacked_value(arguments[index], work.lowered), work.lowered, stack, assignment)) {
+                            abi, stacked_value(arguments[index], work.lowered), work.lowered, stack, assignment,
+                            fixed_argument_count && index >= *fixed_argument_count ? abi.variadic_stack_slot_bytes : 0)) {
                         return signature_fail(
                             std::move(layout),
                             ClassificationError::SizeOverflow, index,
@@ -1230,7 +1236,8 @@ SignatureClassificationResult classify_signature_values(
                 // The unnamed arguments start at the next slot.
                 if (fixed_argument_count &&
                     index + 1 == *fixed_argument_count &&
-                    !checked_align(stack.stack_cursor, abi.stack_slot_bytes, layout.call.variadic_stack_offset)) {
+                    !checked_align(stack.stack_cursor, std::max(abi.stack_slot_bytes, abi.variadic_stack_slot_bytes),
+                                   layout.call.variadic_stack_offset)) {
                     return signature_fail(std::move(layout), ClassificationError::SizeOverflow, index, false);
                 }
             }
@@ -1524,8 +1531,9 @@ std::optional<VariadicArgument> classify_variadic_read(
         (result.indirect || lowered->rule->stack_low_bytes ||
          value.mode.kind == ScalarKind::Integer || value.mode.kind == ScalarKind::Pointer ||
          value.mode.kind == ScalarKind::Floating);
-    const auto slot = abi.stack_slot_bytes;
-    result.stack_alignment = stack_value_alignment(abi, transport, *lowered);
+    const auto slot = std::max(abi.stack_slot_bytes, abi.variadic_stack_slot_bytes);
+    result.stack_alignment = std::max<std::size_t>(abi.variadic_stack_slot_bytes,
+                                                   stack_value_alignment(abi, transport, *lowered));
     result.partial_alignment = partial_value_alignment(abi, transport, *lowered);
     if (!checked_align(std::max<std::size_t>(bytes, lowered->rule->stack_size),
                        slot, result.stack_size)) return {};

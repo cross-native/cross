@@ -367,6 +367,7 @@ abi "example-regs" {
 | `address_bits` | integer | the triple's | no |
 | `stack_alignment` | integer | | yes |
 | `stack_slot_bytes` | integer | | yes |
+| `promote_stack` | boolean | `true` | no |
 | `aliases` | list | `[]` | no |
 | `compilation_selectable` | boolean | `true` | no |
 | `function_selectable` | boolean | `true` | no |
@@ -422,6 +423,10 @@ described in [Variadic functions](#variadic-functions).
   `stack_slot_bytes` is the size of one stack slot; both are powers of two.
   Every value on the stack starts on a slot boundary and fills at least one
   slot.
+- `promote_stack = false` limits the widening requested by a rule's
+  `promotion` to registers. A narrow value on the stack keeps its own
+  width. For example, use this with `stack_slot_bytes = 1` to pack
+  successive byte arguments while passing register arguments as words.
 - `stack_layout` is `"packed"` or `"slots"`. With `"packed"`, stack values
   follow one another. With `"slots"`, argument position `n` owns the slot at
   `n * stack_slot_bytes`, but not below `argument_stack_base`, and a value
@@ -886,6 +891,7 @@ stops the compilation.
 | Property | Type | Default | Required |
 | --- | --- | --- | --- |
 | `variadic_supported` | boolean | `false` | no |
+| `variadic_stack_slot_bytes` | integer | `0` | no |
 | `variadic_count_cursor` | text | none | no |
 | `variadic_count_register` | text | none | no |
 | `variadic_count_bits` | integer | `0` | no |
@@ -903,6 +909,14 @@ require it. The ordinary banks and rules place named and unnamed arguments
 alike, and `applies_to` can tell them apart. These properties add the rest
 of the convention:
 
+- A nonzero `variadic_stack_slot_bytes` places all unnamed arguments on
+  the stack. The rules still determine whether a value travels indirectly.
+  Both the call and `$::variadic_next` align each argument to at least
+  this many bytes and round its size up to a whole number of these slots.
+  The first slot follows the named stack arguments at the next slot
+  boundary. Use a power of two at least `stack_slot_bytes`, with
+  `variadic_supported = true`, `stack_layout = "packed"` and no home
+  bank. Zero keeps ordinary argument placement.
 - `variadic_count_cursor`, `variadic_count_register`, and
   `variadic_count_bits` go together. At each call to a variadic function,
   the number of positions of that cursor that all arguments use, named and
@@ -1066,7 +1080,11 @@ The shipped x86-64 model defines the default Cross ABI `x` and the C ABIs
 `sysv_abi` and `ms_abi`. The shipped MIPS model defines the Cross ABIs `x32`,
 with 32-bit registers and addresses, and `x64`, with 64-bit registers and the
 address width of the triple, and the C ABIs `o32`, `n64`, and `eabi32`.
-The shipped AArch64 model defines the Cross ABI `x` and the C ABI `aapcs64`.
+The shipped AArch64 model defines the Cross ABI `x` and the C ABIs `aapcs64`
+and `aapcs64_darwin`. The latter uses byte slots for named arguments,
+`promote_stack = false`, eight-byte variadic slots and one `stack_address`
+state. Profiles can set `m.red-zone` and `m.stack-probe-interval` as
+described under [AArch64 frames](targets.md#aarch64-frames-and-memory).
 [targets.md](targets.md) describes them.
 
 ## Mangling entries

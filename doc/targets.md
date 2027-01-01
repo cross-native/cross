@@ -472,7 +472,7 @@ use `thumbv6m-none-eabi` and `microbit`. Rebuild both objects each time.
 ## Object formats
 
 The triple selects the object format: `windows` or `mingw` triples produce
-COFF, `darwin` or `apple` triples Mach-O, and others ELF. Symbol attributes
+COFF, `darwin`, `macos` or `apple` triples Mach-O, and others ELF. Symbol attributes
 map to each format as follows:
 
 | Attribute | ELF | COFF | Mach-O |
@@ -504,6 +504,7 @@ The shipped profiles name these initializer tables for `[[constructor]]` and
 | `x86_64-windows` (COFF) | `.CRT$XCU`, `.CRT$XCTNNNNN` | `.dtors`, `.dtors.NNNNN` of 65535 - `P` | `ms_abi` |
 | `x86_64-darwin` (Mach-O) | `__DATA,__mod_init_func` | `__DATA,__mod_term_func` | `sysv_abi` |
 | MIPS profiles (ELF) | `.init_array`, `.init_array.NNNNN` | `.fini_array`, `.fini_array.NNNNN` | the compilation's |
+| `aarch64-darwin` (Mach-O) | `__DATA,__mod_init_func` | `__DATA,__mod_term_func` | `aapcs64_darwin` |
 | AArch64 profiles (ELF) | `.init_array`, `.init_array.NNNNN` | `.fini_array`, `.fini_array.NNNNN` | `aapcs64` |
 
 On x86-64 the table points directly to a function when the table's call
@@ -1881,6 +1882,8 @@ translation's features afterwards.
 | Option | Default | Effect |
 | --- | --- | --- |
 | `-mcmodel=MODEL` tiny, small, large | small | Use page-relative addresses (`small`), signed 1 MiB reach (`tiny`) or full addresses, indirect calls and absolute jump tables (`large`). Large rejects PIC and PIE. |
+| `-mred-zone` | off | Allow leaf functions to use 128 bytes below `sp`. On by default in `aarch64-darwin`. |
+| `-mstack-probe-interval=BYTES` 4096, 16384, 65536 | 4096 | Maximum distance between stack probes. The `aarch64-darwin` profile uses 16384. |
 | `-mstrict-align` | off | Split underaligned accesses. Otherwise memory must permit unaligned loads and stores. |
 | `-marmv8-a` | on | Select the Armv8-A base architecture. |
 | `-marmv8-r` | off | Select the Armv8-R architecture. |
@@ -1949,8 +1952,9 @@ the `generic`, Cortex-A57, A72, A73 and A75 tunes align functions to
 | --- | --- | --- |
 | `x` | | The Cross ABI: default for global, unresolved, and indirect calls. |
 | `aapcs64` | `lp64` | The AAPCS64 C ABI of GNU/Linux and ELF systems. |
+| `aapcs64_darwin` | `darwinpcs`, `apple` | C interfaces on Apple Silicon. |
 
-Under both ABIs, calls preserve `x19`–`x28`, `x29`, `sp`, the low 64 bits of
+Under all three ABIs, calls preserve `x19`–`x28`, `x29`, `sp`, the low 64 bits of
 `v8`–`v15` (`d8`–`d15`), and FPCR; every other register, NZCV, and FPSR may
 change. `x` passes arguments in `x0`–`x15` and then `x19`–`x28`, and in
 `v0`–`v7` and then `v16`–`v31`, and returns results in `x0`–`x7` and
@@ -1994,9 +1998,26 @@ integer and floating argument pointers. `gp_arg_area` and `fp_arg_area`
 point to saved unnamed argument registers and `overflow_arg_area` to
 unnamed stack arguments.
 
+On Apple Silicon, keep the default `x` for Cross and declare C functions
+with `[[abi("aapcs64_darwin")]]`, or select `-mabi=apple` for the
+compilation. This variant of AAPCS64 reserves `x18`. A 128-bit integer
+can start at an odd register. The caller extends 8- and 16-bit integers
+in registers to 32 bits according to signedness, and the callee extends
+such results. Named stack arguments use their natural alignment, so two
+bytes can occupy adjacent addresses. Ordinary small records first become
+one or two 64-bit words, and vectors under 64 bits become 32-bit words.
+All unnamed arguments go on the
+stack in eight-byte slots, retaining any greater required alignment.
+`va_list` is a pointer to the next slot. A vector smaller than 64 bits
+travels in a general register as an argument. As a result it uses the low
+64 bits of `v0` with evenly spaced lanes. The C type `long double` is
+`f64`, `char` is signed, `wchar_t` and `wint_t` are `i32`, and `long`
+and pointers are 64 bits. Natural and vector alignment are limited to
+16 bytes.
+
 ### AArch64 code generation
 
-`cc -S` writes GNU syntax. `cc -c` uses the integrated assembler.
+`cc -S` writes GNU syntax on ELF and Apple directives on Mach-O. `cc -c` uses the integrated assembler.
 
 - Integers through 128 bits, `bool`, pointers and labels support scalar
   operations and [bit intrinsics](#bit-intrinsics). A 128-bit integer
@@ -2024,7 +2045,11 @@ unnamed stack arguments.
   of this width needs writable memory. Floating compare-exchange on
   `f32` and `f64` compares bits.
 - ELF thread-local objects use `tpidr_el0`. See
-  [TLS models](invoke.md#elf-thread-local-storage).
+  [TLS models](invoke.md#elf-thread-local-storage). On Mach-O a thread-local
+  symbol names a three-word descriptor in `__DATA,__thread_vars`. Its
+  resolver takes the descriptor in `x0` and returns the thread's address
+  in `x0`. The template lives in `__thread_data` or `__thread_bss`.
+  Explicit ELF TLS models are unavailable there.
 
 #### AArch64 registers and tail calls
 
@@ -2124,15 +2149,22 @@ frame home there. With `-fno-omit-frame-pointer` (`-O0`), a
 function with frame storage or calls also keeps a frame record
 (`stp x29, x30` and `mov x29, sp`); with `-fomit-frame-pointer`, it keeps
 none and saves `x30` with the other registers where it makes a call other
-than a tail call. Stack allocation never moves `sp` more than 4 KiB below
-the last address the function or its callers wrote without writing to the
-new stack: fixed frames and dynamic storage are probed one 4 KiB step at a
-time, so that a guard page stops a stack overflow, and at a call `sp` is at
-most 1 KiB below the last write. A frame may be up to 2 GiB.
+than a tail call. The Apple profile keeps a frame record by default and
+reserves `x18` for the platform. With `-mred-zone`, the default there, a
+leaf can use up to 128 bytes below `sp` without allocating a frame.
+`-mno-red-zone` disables this.
+
+Fixed and dynamic stack growth touch memory at least once per probe
+interval. At a call the gap is at most a quarter of the interval.
+`-mstack-probe-interval=` accepts `4096` (default on ELF), `16384`
+(default on Apple Silicon) and `65536`. Use an interval no larger than
+the guard page. A frame may be up to 2 GiB.
 The default unwind entry and `-g` describe the frame with CFI. Debug
 information also gives line rows and the places of variables. `-ffunction-sections`, `-fdata-sections`,
 `[[section]]`, `[[weak]]`, and `[[visibility]]` apply as on the other ELF
-targets.
+targets. On Mach-O `[[weak]]` and mergeable generic instances use weak
+definitions and hidden visibility makes a private external symbol.
+Unwind tables use `__TEXT,__eh_frame` and DWARF uses `__DWARF`.
 
 A frame slot out of reach of `sp` normally uses `x16`. If a fixed
 operand occupies `x16`, the compiler uses a free temporary from

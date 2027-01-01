@@ -197,6 +197,9 @@ protected:
     // The piece of a vector register that an interface places apart, and a
     // vector register from such pieces.
     virtual std::optional<Register> vector_piece(Register vector, const ValuePiece& piece) = 0;
+    // Transfer a vector result to or from its ABI carrier.
+    virtual void move_vector_result(Register to, Register from, hir::TypeId,
+                                    const ValuePiece&, bool) { move(to, from); }
     // Targets with direct transfers between a packed register and a
     // sequence of core registers can avoid the ABI staging slot.
     virtual bool vector_core_words() const { return false; }

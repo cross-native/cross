@@ -317,6 +317,9 @@ struct AbiEntry {
     std::optional<unsigned> back_chain;
     unsigned stack_alignment{};
     unsigned stack_slot_bytes{};
+    bool promote_stack{true};
+    // A nonzero width gives unnamed arguments their own stack-only slots.
+    unsigned variadic_stack_slot_bytes{};
     unsigned return_address_bytes{};
     std::vector<AbiStackRegion> stack_order{AbiStackRegion::Arguments};
 

@@ -1842,7 +1842,7 @@ private:
                  "call_preserved_views", "reserved_registers", "argument_register_failure",
                  "result_register_failure", "stack_layout",
                  "argument_stack_base", "link_word", "back_chain", "stack_alignment",
-                 "stack_slot_bytes", "return_address_bytes",
+                 "stack_slot_bytes", "promote_stack", "variadic_stack_slot_bytes", "return_address_bytes",
                  "stack_order", "writable_stack_arguments", "variadic_supported",
                  "variadic_count_cursor", "variadic_count_register",
                  "variadic_count_bits", "variadic_save_banks",
@@ -2011,6 +2011,9 @@ private:
                 unsigned_property(properties, "stack_slot_bytes")) {
             result.stack_slot_bytes = *value;
         }
+        result.promote_stack = bool_property(properties, "promote_stack").value_or(true);
+        result.variadic_stack_slot_bytes =
+            unsigned_property(properties, "variadic_stack_slot_bytes").value_or(0);
         if (const auto value =
                 unsigned_property(properties, "return_address_bytes")) {
             result.return_address_bytes = *value;
@@ -2615,6 +2618,15 @@ private:
             !power_of_two(result.stack_slot_bytes)) {
             fail(line, "ABI stack_alignment and stack_slot_bytes must be "
                        "nonzero powers of two");
+            return std::nullopt;
+        }
+        if (result.variadic_stack_slot_bytes &&
+            (!power_of_two(result.variadic_stack_slot_bytes) ||
+             result.variadic_stack_slot_bytes < result.stack_slot_bytes ||
+             !result.variadic_supported || result.stack_layout != AbiStackLayout::Packed ||
+             !result.variadic_home_bank.empty())) {
+            fail(line, "variadic_stack_slot_bytes needs a power of two at least stack_slot_bytes, "
+                       "a packed variadic ABI and no home bank");
             return std::nullopt;
         }
         if (result.banks.empty() || result.rules.empty()) {

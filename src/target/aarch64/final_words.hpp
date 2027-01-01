@@ -5,13 +5,15 @@
 #include "backend/native/branch_relaxation.hpp"
 #include "common/options.hpp"
 #include "target/aarch64/machine.hpp"
+#include "target/subtarget.hpp"
 
 namespace cross { class Diagnostics; }
 
 namespace cross::aarch64 {
 
 void select_final_words(machine::Function& function, bool debug, Diagnostics& diagnostics,
-                        CodeModel model = CodeModel::Small);
+                        CodeModel model = CodeModel::Small, unsigned probe_bytes = 4096,
+                        ObjectFormat format = ObjectFormat::Elf);
 
 // Target-local code labels use immediate operands. VLA labels come in
 // trap/done pairs, while branch islands use a separate range of IDs.

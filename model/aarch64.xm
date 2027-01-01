@@ -3212,6 +3212,137 @@ profile "aarch64-linux" {
     f.vector-interleave = 4;
 }
 
+abi "aapcs64_darwin" {
+    inherits = "aapcs64";
+    aliases = ["darwinpcs", "apple"];
+    reserved_registers = ["x18"];
+    natural_alignment_limit = 16;
+    vector_alignment_limit = 16;
+    type.char = "i8";
+    type.short = "i16";
+    type.int = "i32";
+    type.long = "i64";
+    type.long_long = "i64";
+    type.size_t = "u64";
+    type.ptrdiff_t = "i64";
+    type.intmax_t = "i64";
+    type.wchar_t = "i32";
+    type.wint_t = "i32";
+    type.float = "f32";
+    type.double = "f64";
+    type.long_double = "f64";
+
+    stack_slot_bytes = 1;
+    promote_stack = false;
+    variadic_stack_slot_bytes = 8;
+
+    # Small vector arguments use a core register. Standalone results
+    # occupy the low 64 bits of v0 with evenly spaced lanes.
+    rule "small-vector-argument" {
+        match = ["vector"];
+        applies_to = ["arguments"];
+        action = "direct";
+        bank = "integer";
+        min_bits = 1;
+        max_bits = 32;
+        carrier_bits = 32;
+        stack_alignment = 4;
+        stack_size = 4;
+    }
+    rule "small-vector-result" {
+        match = ["vector"];
+        members = "none";
+        applies_to = ["results"];
+        action = "direct";
+        bank = "floating";
+        min_bits = 1;
+        max_bits = 32;
+        carrier_bits = 64;
+        requires_features = ["simd"];
+    }
+
+    remove variadic_save_banks;
+    remove variadic_save_alignment;
+    variadic_va_list_bytes = 8;
+    remove variadic_state "__stack";
+    remove variadic_state "__gr_top";
+    remove variadic_state "__vr_top";
+    remove variadic_state "__gr_offs";
+    remove variadic_state "__vr_offs";
+    variadic_state "va_list" {
+        type = "void*";
+        kind = "stack_address";
+        alignment = 8;
+        llvm_va_list_offset = 0;
+    }
+
+    rule "integer" {
+        match = ["integer", "pointer"];
+        action = "direct";
+        bank = "integer";
+        min_bits = 1;
+        max_bits = 64;
+        carrier_bits = 32;
+        promotion = "type";
+    }
+    rule "integer-wide" {
+        match = ["integer"];
+        action = "split";
+        bank = "integer";
+        min_bits = 65;
+        max_bits = 128;
+        unit_bits = 64;
+        carrier_bits = 64;
+    }
+    # C lowers an ordinary small record to one or two whole words
+    # before packing the arguments. Preserve double-word alignment.
+    rule "composite-aligned" {
+        after = "homogeneous";
+        match = ["aggregate", "array"];
+        action = "coerce";
+        bank = "integer";
+        min_alignment = 16;
+        min_bits = 1;
+        max_bits = 128;
+        unit_bits = 64;
+        carrier_bits = 64;
+        stack_alignment = 16;
+    }
+    rule "composite" {
+        match = ["aggregate", "array", "vector"];
+        action = "coerce";
+        bank = "integer";
+        min_bits = 1;
+        max_bits = 64;
+        unit_bits = 64;
+        carrier_bits = 64;
+        stack_alignment = 8;
+        stack_size = 8;
+    }
+    rule "composite-pair" {
+        before = "composite-reference";
+        match = ["aggregate", "array", "vector"];
+        action = "coerce";
+        bank = "integer";
+        min_bits = 65;
+        max_bits = 128;
+        unit_bits = 64;
+        carrier_bits = 64;
+        stack_alignment = 8;
+        stack_size = 16;
+    }
+}
+
+init_table "aarch64-darwin-init" {
+    section = "__DATA,__mod_init_func,mod_init_funcs";
+    abi = "aapcs64_darwin";
+}
+
+init_table "aarch64-darwin-fini" {
+    section = "__DATA,__mod_term_func,mod_term_funcs";
+    abi = "aapcs64_darwin";
+}
+
 profile "aarch64-darwin" {
     inherits = "aarch64-linux";
     default_for = [
@@ -3220,11 +3351,14 @@ profile "aarch64-darwin" {
     ];
     target = "aarch64-apple-darwin";
     reserved_registers = ["x18"];
-    tls_models = [];
+    minimum_protection_unit = 16384;
+    m.red-zone = true;
+    m.stack-probe-interval = "16384";
+    f.elide-noreturn-saves = false;
     f.pie = true;
     f.omit-frame-pointer = false;
-    remove constructors;
-    remove destructors;
+    constructors = "aarch64-darwin-init";
+    destructors = "aarch64-darwin-fini";
 }
 
 # Bare-metal AArch64 ELF.

@@ -245,6 +245,26 @@ private:
         define(Opcode::VectorExtract, high, {from}, {1, 64});
     }
 
+    void move_vector_result(Register to, Register from, hir::TypeId type,
+                            const ValuePiece& piece, bool outgoing) override {
+        const auto shape = full_vector_shape(type);
+        if (!shape || shape->lanes == 1 || shape->bits != piece.value_bits ||
+            piece.carrier_bits != 64 || shape->bits >= 64 || !std::has_single_bit(shape->bits) ||
+            !floating_register(to) || !floating_register(from)) {
+            move(to, from);
+            return;
+        }
+        // A wider SIMD carrier spaces the lanes evenly. Widen or
+        // narrow one power of two at a time, keeping only low lanes.
+        const unsigned steps = std::countr_zero(64U / shape->bits);
+        for (unsigned i = 0; i < steps; ++i) {
+            const auto view = shape->arrangement() + (outgoing ? 2 * i + 3 : 2 * (steps - i - 1));
+            const auto next = i + 1 == steps ? to : new_floating(128);
+            define(outgoing ? Opcode::VectorUxtl : Opcode::VectorXtn, next, {from}, {view});
+            from = next;
+        }
+    }
+
     std::optional<Register> vector_piece(Register vector, const ValuePiece& piece) override {
         const std::uint64_t bits = piece.value_bits;
         if ((bits != 8 && bits != 16 && bits != 32 && bits != 64) || piece.value_bit_offset % bits != 0) {
@@ -1705,6 +1725,15 @@ private:
             return;
         }
         const bool got = reaches_through_got(hir_, options_, symbol);
+        if (subtarget_.object_format() == ObjectFormat::MachO && symbol.addend &&
+            (got || symbol.addend < -0x800000 || symbol.addend >= 0x800000)) {
+            const auto offset = symbol.addend;
+            symbol.addend = 0;
+            const auto base = new_register(64);
+            symbol_address(base, std::move(symbol), {});
+            add_offset(to, base, offset);
+            return;
+        }
         if (options_.code_model != CodeModel::Small) {
             auto address = target(options_.code_model == CodeModel::Large ? Opcode::AbsoluteAddress :
                                   got ? Opcode::LoadGotLiteral : Opcode::Adr);
@@ -1732,6 +1761,17 @@ private:
         const auto& object = hir_.object(id);
         const auto model = native::elf_tls_model(object, options_);
         const machine::SymbolOperand symbol{object.link_symbol, 0, false, id};
+        if (subtarget_.object_format() == ObjectFormat::MachO) {
+            // The TLV thunk returns the address in x0 and preserves other
+            // argument registers. We use x1 for its entry address.
+            const auto result = gpr(0, 64);
+            auto& resolve = define(Opcode::TlsDescriptor, result, {}, {});
+            resolve.operands = {symbol};
+            resolve.clobbers = {gpr(1, 64), gpr(link_register, 64), flags_register()};
+            resolve.may_load = resolve.has_side_effects = true;
+            copy(to, result);
+            return;
+        }
         const auto tp = new_register(64);
         define(Opcode::ReadThreadPointer, tp, {}, {});
         if (native::uses_tls_descriptor(model)) {

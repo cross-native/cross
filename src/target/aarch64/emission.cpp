@@ -465,6 +465,13 @@ private:
         case Opcode::AddTlsDescriptor:
         case Opcode::CallTlsDescriptor: {
             auto reference = std::get<machine::SymbolOperand>(instruction.operands.front());
+            if (format_ == ObjectFormat::MachO) {
+                const auto target = symbol(reference);
+                if (opcode == Opcode::AdrpTlsDescriptor) line("adrp x0, " + target + "@TLVPPAGE");
+                else if (opcode == Opcode::LoadTlsDescriptor) line("ldr x0, [x0, " + target + "@TLVPPAGEOFF]");
+                else line("blr x1");
+                return;
+            }
             const auto& object = hir_.object(*reference.object);
             if (native::needs_local_tls_alias(object, options_)) reference.name = native::local_tls_alias(object);
             const auto target = symbol(reference);
