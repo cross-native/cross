@@ -1327,12 +1327,12 @@ bool frame_needs_scratch(const machine::Function& f, const Subtarget& cpu) {
 // outside of the body (between the low and high frame transfers).
 // Bound the branch walk including unshared literals, both exits of
 // a conditional, copies on PHI edges and the full return epilogue.
-bool thumb_body_needs_scratch(const machine::Function& f, bool selected) {
-    if (!f.jump_tables.empty()) return true;
+bool thumb_body_needs_scratch(const machine::Function& f, bool selected, bool saved_link = false) {
+    if (!saved_link && !f.jump_tables.empty()) return true;
     using K = machine::InstructionKind;
     unsigned bytes = 0;
     for (const auto& b : f.blocks) for (const auto& i : b.instructions) {
-        if (i.kind == K::Call || i.kind == K::IndirectBranch || i.local_program ||
+        if ((!saved_link && (i.kind == K::Call || i.kind == K::IndirectBranch)) || i.local_program ||
             i.opcode == Op::Builtin || i.opcode == Op::WordCopy || i.opcode == Op::Divide ||
             i.opcode == Op::Atomic || i.opcode == Op::AtomicPair || i.opcode == Op::Allocate ||
             (i.kind == K::Return && !i.operands.empty())) return true;
@@ -1349,18 +1349,20 @@ bool thumb_body_needs_scratch(const machine::Function& f, bool selected) {
                  i.opcode == Op::LongProduct || i.opcode == Op::Smull || i.opcode == Op::Umull ||
                  i.opcode == Op::StackAddress || i.opcode == Op::CmpEq) bytes += 32;
         else if (i.opcode == Op::Literal) bytes += 20;
+        else if (i.kind == K::Call) bytes += 8;
         else if (i.kind == K::Branch) bytes += 12;
         else bytes += 6;
-        if (bytes > 2000) return true;
+        // With LR saved a BL can reach four MiB in either direction.
+        if (bytes > (saved_link ? 4000000U : 2000U)) return true;
     }
     return false;
 }
 
-bool thumb_needs_scratch(const machine::Function& f, const Subtarget& cpu) {
+bool thumb_needs_scratch(const machine::Function& f, const Subtarget& cpu, const CompilerOptions& options) {
     if (frame_needs_scratch(f, cpu)) return true;
     for (const auto& slot : f.stack_slots)
         if (!slot.elided && slot.spill_for && (slot.size != 4 || *slot.frame_offset > 1020)) return true;
-    return thumb_body_needs_scratch(f, false);
+    return thumb_body_needs_scratch(f, false, thumb_link_branches(f, cpu, options));
 }
 
 // An interpreter whose handlers call.
@@ -1683,7 +1685,7 @@ private:
         }
         const auto temp = state.t16 ? thumb_scratch(lowering.subtarget, options) : ip;
         if (state.t16 && (speed || size) && options.register_allocation && !lowering.entity.naked &&
-            own.preserved_bits[temp] >= 32 && !options.position_independent && !link && !tail &&
+            own.preserved_bits[temp] >= 32 && !options.position_independent && (!link || size) && !tail &&
             !f.frame.dynamic_stack && !f.frame.cfa_anchor_register &&
             !register_reserved(lowering.subtarget.target(), options, lowering.abi, name(hard(temp))) &&
             (!speed || !thumb_body_needs_scratch(f, true)))
@@ -1702,7 +1704,7 @@ private:
             lowering.printer.print(native::MachinePoint::Allocation, f);
             if (!arm::frame(lowering)) return {};
             if (file.reserved.contains(temp)) break;
-            const bool needed = state.t16 ? thumb_needs_scratch(f, lowering.subtarget) :
+            const bool needed = state.t16 ? thumb_needs_scratch(f, lowering.subtarget, options) :
                                             frame_needs_scratch(f, lowering.subtarget);
             if (!needed) break;
             file.reserved.insert(temp);
@@ -1791,7 +1793,7 @@ private:
                 };
                 native::elide_redundant_physical_copies(f, {sp, word, barrier});
             }
-            if (compact && !Encoding(cpu).t16 && options.crossjumping)
+            if (compact && options.crossjumping)
                 share_tails(f, Encoding(cpu).thumb);
             assign_copy_registers(f, file, hir, cpu, options, Op::WordCopy, 0, ip + 1);
             final_words(f, cpu, options, diagnostics, hir.function(f.source).naked);

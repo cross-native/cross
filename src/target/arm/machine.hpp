@@ -52,7 +52,8 @@ void thumb_homes(machine::Function&, const native::RegisterFile&, OptimizationGo
 void thumb_transfers(machine::Function&, const std::vector<machine::Register>&);
 void thumb1_words(machine::Function&, unsigned& label, const Subtarget&, const CompilerOptions&, Diagnostics&);
 unsigned thumb1_max_bytes(const machine::Instruction&, bool pic);
-void thumb1_branches(machine::Function&, unsigned scratch, bool pic);
+bool thumb_link_branches(const machine::Function&, const Subtarget&, const CompilerOptions&);
+void thumb1_branches(machine::Function&, unsigned scratch, bool pic, bool saved_link);
 void verify_thumb1(const machine::Function&, Diagnostics&);
 // The form of an operation that sets N and Z for its result.
 std::optional<Op> flag_setting(const machine::Instruction&, Encoding);

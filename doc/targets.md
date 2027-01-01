@@ -146,6 +146,12 @@ between 16-bit and 32-bit forms. On ARMv4T, ARMv5TE and ARMv6K,
 default is `-marm` (A32) except on `gba` and Cortex-M. The [linker](invoke.md#arm)
 supports calls in both directions and keeps the state bit in function
 pointers and the entry point.
+
+At size goals T16 can use a normal call followed by a return through
+`pop` for a call in tail position. An explicit `[[musttail]]` still
+requires a tail transfer. When the frame saves the return address, the
+compiler can also use `bl` to reach distant blocks in the same function.
+
 The [3DSX format](consoles.md#nintendo-3ds) supports relocation at load time.
 
 | Profile | Triple | CPU | ABI |

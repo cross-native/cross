@@ -2386,7 +2386,7 @@ void FunctionSelector::lower_block(const mir::ManagedBlock& block) {
     function.layout.push_back({block.id.value});
     block_ = &function.blocks.back();
     tail_call_ = false;
-    sibling_candidate_ = options_.optimize_sibling_calls ? returned_call(block) : std::nullopt;
+    sibling_candidate_ = options_.optimize_sibling_calls && prefer_sibling_call() ? returned_call(block) : std::nullopt;
     block_cells_.clear();
     if (debug_selection_) debug_selection_->begin_block(block, *block_);
     // The instructions selected for a value, which the next value or

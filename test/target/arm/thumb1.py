@@ -165,6 +165,31 @@ target = ("-target", "thumbv6m-none-eabi")
 run(cc, *target, "-O2", "-c", startup, "-o", work / "start.o")
 indexed()
 streams()
+
+# A saved link permits a long backedge without a literal and a low
+# scratch. The final direct call can return with the saved link in PC.
+linked = work / "linked.x"
+linked.write_text("""global volatile u32 sum;
+[[noinline]] global u32 step(u32 n) { sum += n; return sum; }
+[[noinline]] global u32 long_loop(u32 n) {
+    while (n != 0) {
+        step(n);
+""" + "".join(f"        sum += {k}u32;\n" for k in range(1, 321)) + """
+        n -= 1;
+    }
+    return step(7);
+}
+global i32 test_main() {
+    if (long_loop(0) != 7) return 1;
+    return long_loop(2) != 102737;
+}
+""")
+plain = check(linked, "-Os")
+body = plain.split("\nlong_loop:")[1].split(".size")[0]
+assert re.search(r"\bbl [.]L.*[.]bb", body) and body.count("bl step") == 2 and "r15}" in body
+assert code_lines(plain.encode()) == code_lines(check(linked, "-Os", "-g").encode())
+check(linked, "-Os", "-ffixed-r7", "-fasynchronous-unwind-tables")
+
 values = [-2147483648, -2147418113, -65537, -1, 0, 65535, 65536, 2147483647]
 cases = "".join(f"if (product((i32){a}i64, (i32){b}i64) != {a*b}i64) return 1;\n"
                 for a in values for b in values)

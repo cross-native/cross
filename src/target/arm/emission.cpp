@@ -302,12 +302,13 @@ private:
             line(std::string(op == Op::Literal ? "ldr" : "vldr") + suffix + " " +
                  name(i.defs[0]) + "," + branch_target(i.operands[0]));
             return;
-        case Op::LongCc: case Op::FarCc: case Op::Far: {
+        case Op::LinkCc: case Op::LongCc: case Op::FarCc: case Op::Far: {
             const auto base = own_label("branch." + std::to_string(next_stub++));
             const bool cc = op != Op::Far;
             if (cc) line(std::string("b") + conditions[immediate_at(i, 0) ^ 1] + " " + base + ".end");
             const auto dest = branch_target(i.operands[cc]);
             if (op == Op::LongCc) line("b " + dest);
+            else if (op == Op::LinkCc) line("bl " + dest);
             else {
                 const auto reg = name(hard(thumb_scratch(subtarget_, options_)));
                 line("ldr " + reg + "," + base);

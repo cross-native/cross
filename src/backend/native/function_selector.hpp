@@ -266,6 +266,7 @@ protected:
                                 std::optional<std::uint64_t> fixed_address) = 0;
     virtual void thread_local_address(Register to, hir::ObjectId id) = 0;
     virtual void block_address(Register to, std::uint32_t block) = 0;
+    [[nodiscard]] virtual bool prefer_sibling_call() const { return true; }
     [[nodiscard]] virtual bool calls_through_register(const hir::Function& callee) const = 0;
     // Sets what a conditional branch tests: a condition, or whether
     // `destination` is the address of `block`.

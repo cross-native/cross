@@ -838,6 +838,12 @@ private:
         define(options_.position_independent ? Op::Relative : Op::Literal, to, {}).operands.push_back(
             native::block_operand(block));
     }
+    bool prefer_sibling_call() const override {
+        // T16 has no long jump to a symbol. A sibling transfer needs a
+        // literal, a move and BX, and prevents POP into PC at other exits.
+        return !encoding.t16 || (options_.optimize_for != OptimizationGoal::Size &&
+                                 options_.optimize_for != OptimizationGoal::MinimumSize);
+    }
     bool calls_through_register(const hir::Function& callee) const override {
         return options_.position_independent && encoding.t16 && native::preemptible(callee, options_);
     }

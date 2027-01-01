@@ -1583,12 +1583,13 @@ void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
          options.optimize_for == OptimizationGoal::MinimumSize))
         floating_transfers(f, encoding);
     if (cpu.has_feature("vfpv3")) group_lanes(f, cpu.has_feature("neon"));
+    const bool saved_link = encoding.t16 && thumb_link_branches(f, cpu, options);
     words.run();
     if (encoding.t16) {
         return_from_stack(f, true);
         thumb1_words(f, words.next_label, cpu, options, diagnostics);
         place_literals(f, words.next_label, true, encoding, options.position_independent);
-        thumb1_branches(f, temp, options.position_independent);
+        thumb1_branches(f, temp, options.position_independent, saved_link);
         return;
     }
     if (Encoding::v7(cpu) && options.machine_combine) constants(f, compact);

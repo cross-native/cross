@@ -728,7 +728,19 @@ unsigned thumb1_max_bytes(const Instruction& i, bool pic) {
     return 2;
 }
 
-void thumb1_branches(machine::Function& f, unsigned scratch, bool pic) {
+// A saved return address leaves LR free for BL within the function.
+// Check the body alone, since the prologue itself reads the link.
+bool thumb_link_branches(const machine::Function& f, const Subtarget& cpu, const CompilerOptions& options) {
+    if ((options.optimize_for != OptimizationGoal::Size && options.optimize_for != OptimizationGoal::MinimumSize) ||
+        f.frame.regional() || !f.frame.components.empty() ||
+        std::ranges::find(f.callee_saved_registers, machine::PhysicalRegisterId{lr}) == f.callee_saved_registers.end() ||
+        register_reserved(cpu.target(), options, cpu.abi_info(), "r14")) return false;
+    for (const auto& block : f.blocks) for (const auto& i : block.instructions)
+        if (std::ranges::find(i.uses, hard(lr)) != i.uses.end()) return false;
+    return true;
+}
+
+void thumb1_branches(machine::Function& f, unsigned scratch, bool pic, bool saved_link) {
     // Pools are fixed now. No branch, label or pool can split a visit.
     for (auto& block : f.blocks) {
         auto& code = block.instructions;
@@ -788,8 +800,13 @@ void thumb1_branches(machine::Function& f, unsigned scratch, bool pic) {
             if (!dest && !target) continue;
             const auto delta = (dest ? position[dest->target.value] : local.at(target->value)) - pc_at;
             if (delta < -2046 || delta > 2046) {
-                i.opcode = conditional ? Op::FarCc : Op::Far;
-                i.clobbers.push_back(hard(scratch));
+                if (saved_link && std::abs(delta) <= 4194300) {
+                    i.opcode = conditional ? Op::LinkCc : Op::Bl;
+                    i.clobbers.push_back(hard(lr));
+                } else {
+                    i.opcode = conditional ? Op::FarCc : Op::Far;
+                    i.clobbers.push_back(hard(scratch));
+                }
             } else if (conditional && (delta < -256 || delta > 254)) i.opcode = Op::LongCc;
         }
     }
