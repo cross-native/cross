@@ -4,6 +4,7 @@
 import os
 from pathlib import Path
 import random
+import re
 import struct
 import subprocess
 import sys
@@ -17,8 +18,8 @@ if mode == 'execute' and not runner:
     sys.exit(77)
 
 
-def build(source, allow_frame=False):
-    flags = ['-mprofile=n64-rsp', '-O2', '-Werror', '-fcheck-machine-writes']
+def build(source, allow_frame=False, defines=()):
+    flags = ['-mprofile=n64-rsp', '-O2', '-Werror', '-fcheck-machine-writes', *defines]
     if not allow_frame:
         flags.append('-Wframe-larger-than=0')
     images = []
@@ -27,7 +28,10 @@ def build(source, allow_frame=False):
         run(ld, '-T', layout, '-o', 'imem=imem', '-o', 'dmem=dmem', 'unit.o')
         images.append((Path('imem').read_bytes(), Path('dmem').read_bytes()))
     assert images[0] == images[1], source
-    assert 0 < len(images[0][0]) <= 4096 and not images[0][1]
+    assert 0 < len(images[0][0]) <= 4096 and len(images[0][1]) <= (16 if defines else 0)
+    if defines:
+        run(cc, *flags, '-S', source, '-o', 'sound.s')
+        return Path('sound.s').read_text()
 
 
 def check(name, data, case):
@@ -42,6 +46,8 @@ def check(name, data, case):
         raise AssertionError((name, case, i, actual[i:i+16].hex(), expect[i:i+16].hex()))
     if not case:
         print(name, len(Path('imem').read_bytes()), 'bytes', clocks.strip())
+        if match := re.search(r'(\d+) clocks', clocks):
+            return int(match[1])
 
 
 def stream(rng):
@@ -256,3 +262,31 @@ global void run() {
     $::_break();
 }
 ''')
+
+
+# Run both spellings on exactly the same inputs, including rounding ties
+# and products at the signed endpoints. Some runners also report clocks.
+for kernel in ('RESAMPLE', 'PREDICT', 'MIX'):
+    times = []
+    for raw in (False, True):
+        defines = ['-D' + kernel] + (['-DBUILTINS'] if raw else [])
+        asm = build(here / 'rsp_sound.x', defines=defines)
+        if kernel == 'RESAMPLE':
+            assert asm.count('\tldv\t') == 16 and '\tlsv\t' not in asm
+        if kernel == 'MIX':
+            assert asm.count('\tvmulf\t') == 4 and '\tmtc2\t' not in asm
+        if mode == 'compile':
+            continue
+        rng = random.Random(0x6403)
+        pool = Path('dmem').read_bytes()
+        for case in range(128):
+            data = bytearray(rng.randbytes(4096))
+            data[:len(pool)] = pool
+            if case < 4:
+                data[256:1536] = (b'\0\0', b'\x80\0', b'\x7f\xff', b'\0\x40')[case] * 640
+            struct.pack_into('>II', data, 16, rng.randrange(128 << 16), rng.randrange(32 << 16))
+            clocks = check(kernel, data, case)
+            if clocks is not None:
+                times.append(clocks)
+    if times:
+        assert times[0] <= times[1], (kernel, times)

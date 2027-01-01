@@ -178,6 +178,29 @@ row-major 4 by 4 matrix at 1024. It writes the four output vectors
 at 2048 and the far-plane mask at 2112. Both programs use the same
 build commands as `add.x`.
 
+[Three sound kernels](../test/target/mips/assembler/rsp_sound.x) process
+eight signed halfwords per call. Compile with one of the following
+definitions. Add `-DBUILTINS` to try the instruction forms of the same
+vector operations. Load the linked DMEM image before supplying inputs.
+
+| Definition | Inputs in DMEM | Result |
+| --- | --- | --- |
+| `-DRESAMPLE` | Same position, step, samples and weights as the four-tap example | Samples at 2048 and the next position at 16 |
+| `-DPREDICT` | Two previous samples at 268 and 270, residuals at 272, two rows of eight signed Q15 coefficients at 1024 | Reconstructed samples at 2048 |
+| `-DMIX` | Source at 256, gains at 272 and steps at 288, four destination vectors at 2048 | Updated destinations and gains |
+
+The resampler loads two four-tap neighborhoods and their weights into
+the two halves of a vector pair. It sums the high and low parts of the
+products in the accumulator and rounds once per output.
+
+In the predictor, lane `i` takes the dot product of the previous two
+samples with column `i` of the table. For each earlier residual `j` in
+this block, add its product with column `i-j-1` of the second row. Round
+the Q15 sum, saturate, then add residual `i` with signed saturation.
+The mixer uses gain lanes 0 through 3. It rounds and saturates each Q15
+product before the saturating add. All eight gain lanes advance by
+their corresponding steps with 16-bit wraparound.
+
 The optional execution test accepts `CROSS_RSP_RUNNER`, an executable
 called with IMEM, initial DMEM and output file names. Start at PC zero
 with `$sp` set to 4096, run to `break` and write all 4096 bytes of DMEM

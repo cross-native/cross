@@ -1,7 +1,7 @@
 // Copyright (C) 2027 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Scalar reference for the two kernels and the random instruction streams.
+// Scalar reference for the kernels and the random instruction streams.
 // Operate on the same big-endian bytes as the signal processor.
 #include <stdint.h>
 #include <stdio.h>
@@ -57,6 +57,29 @@ static void resample(void) {
         put(2048 + 2*i, rounded(dot));
     }
     store(16, pos);
+}
+
+static void predict(void) {
+    int first = sample(256, 6), last = sample(256, 7);
+    for (int i = 0; i < 8; i++) {
+        int64_t dot = (int64_t)first * sample(1024, i) + (int64_t)last * sample(1040, i);
+        for (int j = 0; j < i; j++)
+            dot += (int64_t)sample(272, j) * sample(1040, i-j-1);
+        put(2048 + 2*i, clip(rounded(dot) + sample(272, i)));
+    }
+}
+
+static void mix(void) {
+    for (int channel = 0; channel < 4; channel++) {
+        int gain = sample(272, channel);
+        unsigned base = 2048 + 16*channel;
+        for (int i = 0; i < 8; i++) {
+            int scaled = rounded(gain * sample(256, i));
+            put(base + 2*i, clip(scaled + sample(base, i)));
+        }
+    }
+    for (int i = 0; i < 8; i++)
+        put(272 + 2*i, sample(272, i) + sample(288, i));
 }
 
 static void matrix(void) {
@@ -217,7 +240,9 @@ static int stream(void) {
 
 int main(int argc, char **argv) {
     if (argc != 2 || fread(d, 1, sizeof d, stdin) != sizeof d) return 1;
-    if (!strcmp(argv[1], "resample")) resample();
+    if (!strcmp(argv[1], "resample") || !strcmp(argv[1], "RESAMPLE")) resample();
+    else if (!strcmp(argv[1], "PREDICT")) predict();
+    else if (!strcmp(argv[1], "MIX")) mix();
     else if (!strcmp(argv[1], "matrix")) matrix();
     else if (!strcmp(argv[1], "divider")) divider();
     else if (!strcmp(argv[1], "stream")) {
