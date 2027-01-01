@@ -616,28 +616,40 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
         };
         std::vector<AbiValue> arguments;
         for (auto type : op.arguments) arguments.push_back(value(type));
+        // The native four-word software format can also travel as
+        // one pointer to the whole object, in either direction.
+        const auto indirect_float = [&](const auto& assignment) {
+            const auto expansion = target.target().software_float_expansion;
+            return assignment.indirect && assignment.value.mode.kind == ScalarKind::Floating &&
+                   assignment.value.mode.bits == 128 &&
+                   assignment.pieces.size() == 1 && assignment.pieces.front().indirect_value_bits == 128 &&
+                   target.selected_integer_bits() == 32 && expansion && software_float_width(expansion(target, true), 128);
+        };
         // A catch-all stack rule can accept a wide scalar without
         // splitting it into pieces the selector can load.
         const auto unsupported = [&](const ArgumentAssignment& argument) {
-            return argument.indirect || std::ranges::any_of(argument.pieces, [&](const ValuePiece& piece) {
+            if (argument.indirect) return !indirect_float(argument);
+            return std::ranges::any_of(argument.pieces, [&](const ValuePiece& piece) {
                 return piece.location.kind == LocationKind::Stack && piece.value_bits > target.selected_integer_bits();
             });
         };
-        const auto direct = [&](std::uint32_t output) {
+        const auto supported = [&](std::uint32_t output) {
             const auto result = value(output);
             const auto layout = classify_signature(abi, arguments, {&result, 1}, target.enabled_features());
-            return layout && !layout.layout.results.front().indirect &&
+            if (!layout) return false;
+            const auto& out = layout.layout.results.front();
+            return (!out.indirect || indirect_float(out)) &&
                    std::ranges::none_of(layout.layout.call.arguments, unsupported);
         };
         // Pack both results when a double-width integer travels
         // directly. Otherwise return the remainder through a slot.
         const auto width = type_bits(hir, {op.result});
         const bool packed = op.both && (width == 32 || width == 64) &&
-                            direct(hir.builtin(width == 32 ? BuiltinType::U64 : BuiltinType::U128)->value);
+                            supported(hir.builtin(width == 32 ? BuiltinType::U64 : BuiltinType::U128)->value);
         const bool remainder_slot = op.both && !packed;
         if (remainder_slot) arguments.push_back(value(hir.pointer_to({op.result}).value));
         bool integer_quad = false;
-        if (!packed && !direct(op.result)) {
+        if (!packed && !supported(op.result)) {
             // A software format can have local arithmetic but no ABI
             // channel. Try transporting its bits in an integer pair.
             if (target.integer_register_bits() != 64 || op.both) continue;
@@ -646,7 +658,7 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
             if (op.result != quad && std::ranges::find(op.arguments, quad) == op.arguments.end()) continue;
             for (std::size_t n = 0; n < arguments.size(); ++n)
                 if (op.arguments[n] == quad) arguments[n] = value(bits);
-            if (!direct(op.result == quad ? bits : op.result)) continue;
+            if (!supported(op.result == quad ? bits : op.result)) continue;
             integer_quad = true;
         }
         const auto* processor = processors[op.processor];

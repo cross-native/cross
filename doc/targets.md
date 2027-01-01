@@ -2730,6 +2730,10 @@ to the loop preheader when register pressure permits. On RV64,
 `-Os` and `-Oz` use signed 32-bit offsets from the jump table to
 its destinations, as in position-independent code.
 
+On RV32, `-fshare-operations` can outline repeated software `f128`
+operations. Each indirect argument and result travels as a single
+pointer to all four words.
+
 Zicond enables branchless integer selections. With compressed
 instructions, `-Os` and `-Oz` prefer the short register encodings in
 `x8` through `x15` and `f8` through `f15`. Zcmp can combine eligible

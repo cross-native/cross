@@ -36,6 +36,10 @@ for isa, suffix in (("gc", "d"), ("imafc", "f"), ("gc", "f"), ("gc", "")):
         run(cc, *flags[:-1], "-O2", "-ffp-contract=off", "-S", root / "floating.x", "-o", "default.s")
         assert text == Path("default.s").read_text()
 
+if bits == "32":
+    run(cc, *target, "-march=rv32gc", "-O2", "-S", root / "soft.x", "-o", "soft.s")
+    assert "__cross_mul_f128:" in Path("soft.s").read_text()
+
 # A loop-carried swap with no free F register must use a stack slot.
 flags = [*target, f"-march=rv{bits}gc"]
 run(cc, *flags, "-O2", "-fcheck-machine-writes", *[f"-ffixed-f{i}" for i in range(32) if i not in (10, 11)],

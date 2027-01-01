@@ -11,7 +11,12 @@ global volatile f128 z = 0x1.0000000000000000000000000001p0f128;
     return (f128)a * (f128)b + c;
 }
 
+[[noinline]] global f128 product(f128 a, f128 b) { return a * b; }
+[[noinline]] global f128 square_plus(f128 a, f128 b) { return a * a + b; }
+
 global i32 test_main() {
+    if (product(z, 2.0f128) != 0x1.0000000000000000000000000001p1f128) return 5;
+    if (square_plus(2.0f128, (f128)y) != 6.5f128) return 6;
     if (mix(x, y, z) != 4.125f128) return 1;
     if (z - 1.0f128 != 0x1p-112f128) return 2;
     if (y / (f64)x != 2.0f64) return 3;
