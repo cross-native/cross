@@ -417,7 +417,9 @@ inside a loop or when several loads can share the same pool entry.
 
 In T16 at speed goals, `-fmachine-combine` can fold a single-use address
 sum into a load or store. The base and index must both fit in low
-registers. Scaling the index still takes a separate shift. Register
+registers. A table address can include a constant offset from the
+subscript. Scaling still needs a separate shift. Two shifts can mask
+the low bits and scale them together. Register
 offsets also let `ldrsb` and `ldrsh` sign-extend the value as they load it.
 For a single-bit branch the compiler can shift the bit into the sign
 flag. Byte and halfword stores discard the upper bits themselves.

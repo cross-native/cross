@@ -67,6 +67,10 @@ def streams():
 def indexed():
     path = source / "thumb_indexed.x"
     plain = check(path, "-O2")
+    biased = plain.split("biased:")[1].split(".size")[0]
+    masked = plain.split("masked:")[1].split(".size")[0]
+    assert biased.count("\tldr ") == 1 and "words-514" in biased, biased
+    assert "ands " not in masked and "\tldr " not in masked, masked
     body = plain.split("lookup:")[1].split(".size")[0]
     assert "ldrsh " in body and "ldrsb " in body
     assert re.search(r"str r[0-7], *\[r[0-7], *r[0-7]\]", body)

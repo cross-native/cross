@@ -690,6 +690,32 @@ bool fold_words(machine::Function& f, Encoding state, bool indexed) {
     const auto unique = [&](auto r) -> machine::Instruction* {
         return virt(r) && uses[r.id] == 1 ? defs[r.id] : nullptr;
     };
+    std::vector<bool> repurposed(state.t16 && indexed ? uses.size() : 0);
+    const auto literal = [&](machine::Register r) -> const machine::Operand* {
+        const auto* def = virt(r) ? defs[r.id] : nullptr;
+        if (!def || def->opcode != Op::Literal || def->patch || def->operands.size() != 1) return nullptr;
+        return &def->operands[0];
+    };
+    // Use the relocation for the bias in table[index + bias]. Keep
+    // the scaled index for the register-offset transfer.
+    const auto biased = [&](machine::Instruction& sum) -> const machine::Instruction* {
+        const auto* delta = literal(sum.uses[1]);
+        if (sum.patch || !delta || !std::holds_alternative<machine::ImmediateOperand>(*delta)) return nullptr;
+        const auto* addr = defs[sum.uses[0].id];
+        if (!addr || addr->opcode != Op::Add || addr->uses.size() != 2 || addr->operands.size() != 2 ||
+            !virt(addr->uses[1]) || addr->patch) return nullptr;
+        const auto* base = literal(addr->uses[0]);
+        if (!base || !std::holds_alternative<machine::SymbolOperand>(*base)) return nullptr;
+        auto symbol = std::get<machine::SymbolOperand>(*base);
+        if (!symbol.object || symbol.patch_cell || symbol.is_function || symbol.jump_table) return nullptr;
+        symbol.addend = static_cast<std::int32_t>(static_cast<unsigned>(symbol.addend) +
+            static_cast<unsigned>(std::get<machine::ImmediateOperand>(*delta).value));
+        repurposed[sum.defs[0].id] = true;
+        sum.opcode = Op::Literal;
+        sum.operands = {std::move(symbol)};
+        sum.uses.clear();
+        return addr;
+    };
     bool changed = false;
     for (auto& b : f.blocks) {
         machine::Instruction* prev = nullptr;
@@ -751,10 +777,15 @@ bool fold_words(machine::Function& f, Encoding state, bool indexed) {
                     auto* sum = unique(i.uses[base]);
                     if (off && !off->value && sum && sum->opcode == Op::Add && sum->uses.size() == 2 &&
                         virt(sum->uses[0]) && virt(sum->uses[1]) && sum->operands.size() == 2) {
-                        i.uses[base] = sum->uses[0];
-                        i.uses.push_back(sum->uses[1]);
-                        i.operands[base] = sum->operands[0];
-                        i.operands.back() = sum->operands[1];
+                        if (const auto* addr = biased(*sum)) {
+                            i.uses.push_back(addr->uses[1]);
+                            i.operands.back() = addr->operands[1];
+                        } else {
+                            i.uses[base] = sum->uses[0];
+                            i.uses.push_back(sum->uses[1]);
+                            i.operands[base] = sum->operands[0];
+                            i.operands.back() = sum->operands[1];
+                        }
                         changed = true;
                     }
                 }
@@ -763,6 +794,28 @@ bool fold_words(machine::Function& f, Encoding state, bool indexed) {
             if (i.defs.size() != 1 || !virt(i.defs[0])) continue;
             defs[i.defs[0].id] = &i;
             if (i.uses.size() != 1) continue;
+            // (x & (2^n - 1)) << k is two shifts when k < 32 - n.
+            // A literal mask would need a third instruction and a register.
+            if (state.t16 && indexed && op == Op::Lsl && !i.patch && i.operands.size() == 2 &&
+                std::holds_alternative<machine::ImmediateOperand>(i.operands.back())) {
+                auto* cut = unique(i.uses[0]);
+                if (cut && cut->opcode == Op::And && cut->uses.size() == 2 && cut->operands.size() == 2 && !cut->patch) {
+                    const auto* mask = literal(cut->uses[1]);
+                    const auto* bits = mask ? std::get_if<machine::ImmediateOperand>(mask) : nullptr;
+                    const auto n = bits ? static_cast<unsigned>(bits->value) : 0;
+                    const auto k = std::get<machine::ImmediateOperand>(i.operands.back()).value;
+                    const auto shift = static_cast<unsigned>(std::countl_zero(n));
+                    if (n && std::has_single_bit(n + 1) && k && k < shift) {
+                        repurposed[cut->defs[0].id] = true;
+                        cut->opcode = Op::Lsl;
+                        cut->uses.pop_back();
+                        cut->operands.back() = immediate_operand(shift);
+                        i.opcode = Op::Lsr;
+                        i.operands.back() = immediate_operand(shift - k);
+                        changed = true;
+                    }
+                }
+            }
             const bool extend = state.t16 && indexed && (op == Op::Sxtb || op == Op::Sxth);
             if (!extend && op != Op::Asr && op != Op::Lsr) continue;
             auto* left = extend ? nullptr : unique(i.uses[0]);
@@ -796,6 +849,7 @@ bool fold_words(machine::Function& f, Encoding state, bool indexed) {
             return i.kind == InstructionKind::Target && i.opcode.empty();
         });
     }
+    if (!repurposed.empty()) native::discard_debug_values(f, repurposed);
     return changed;
 }
 
