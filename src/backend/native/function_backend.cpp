@@ -118,6 +118,11 @@ std::vector<machine::PhysicalRegisterId> written_registers(const machine::Functi
             }
         }
     }
+    // A frame can pass what it restores through registers of its own.
+    if (returns && function.frame.program)
+        for (const auto* code : {&function.frame.program->prologue, &function.frame.program->epilogue})
+            for (const auto& instruction : *code) for (const auto& reg : instruction.clobbers)
+                file.each_unit(file.view(reg.id, reg.mode.bits), add);
     if (floating_phis) {
         for (std::uint32_t unit = 0; unit < file.units.size(); ++unit) {
             if (facts.floating(unit) && own.preserved_bits[unit] < file.units[unit].bits) add(unit);
