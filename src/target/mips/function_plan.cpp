@@ -897,7 +897,7 @@ struct IssuedOp {
     bool memory{}, store{}, ordered{}, multiply{}, ordinary_load{};
     IssueClass kind{};
     bool bus_load{}, bus_store{};
-    unsigned flag_reads{}, flag_writes{};
+    unsigned flag_reads{}, flag_writes{}, pair_selector{};
     unsigned width{1};
 };
 
@@ -988,7 +988,8 @@ public:
             }
         }
         const bool conflict = (previous_ & (op.itself.reads | op.itself.writes)).any() ||
-            (flags_ & (op.flag_reads | op.flag_writes));
+            (flags_ & (op.flag_reads | op.flag_writes)) ||
+            (op.pair_selector && previous_.test(op.pair_selector));
         return pipes_.start(op.kind, ready, conflict, op.bus_store);
     }
 
@@ -1066,6 +1067,11 @@ IssuedOp issued_op(const Subtarget& subtarget, const IssuedInstruction& word, bo
                 op.flag_writes &= selected;
             }
             if (op.kind == IssueClass::Cop2) {
+                // The pair decoder sees the 01ddd field of a VMOV
+                // or divider instruction as a vector register. The
+                // element selector is not an input to the scoreboard.
+                if (word.form->operands.size() > 1 && word.form->operands[1].name == "de")
+                    op.pair_selector = fpr_physical_base + 8 + (word.field(1).back() - '0');
                 // The compare/merge group tests both carry and compare
                 // ports, including the one a particular form preserves.
                 if (op.flag_reads & 2 || op.flag_writes & 2) op.flag_writes |= 3;
