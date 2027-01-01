@@ -73,40 +73,30 @@ bool exact(const Bounds& bounds) { return bounds.umin == bounds.umax; }
 // Tightens each interval by what the other implies; false when no value
 // remains.
 bool normalize(Bounds& bounds) {
+    if (bounds.umin > bounds.umax || bounds.smin > bounds.smax) return false;
     const auto top = static_cast<std::uint64_t>(signed_max(bounds.bits));
-    // If the unsigned interval already fixes the sign, both orders
-    // agree. Otherwise narrowing it can make a second pass useful.
-    const int rounds = bounds.umin <= top && bounds.umax > top &&
-                       (bounds.smin >= 0 || bounds.smax < 0) ? 2 : 1;
-    for (int round = 0; round < rounds; ++round) {
-        if (bounds.umin > bounds.umax || bounds.smin > bounds.smax) {
-            return false;
-        }
-        if (bounds.umax <= top) {
-            bounds.smin = std::max(bounds.smin,
-                                   static_cast<std::int64_t>(bounds.umin));
-            bounds.smax = std::min(bounds.smax,
-                                   static_cast<std::int64_t>(bounds.umax));
-        } else if (bounds.umin > top) {
-            bounds.smin = std::max(bounds.smin,
-                                   as_signed(bounds.umin, bounds.bits));
-            bounds.smax = std::min(bounds.smax,
-                                   as_signed(bounds.umax, bounds.bits));
-        }
-        if (bounds.smin > bounds.smax) return false;
-        if (bounds.smin >= 0) {
-            bounds.umin = std::max(bounds.umin,
-                                   static_cast<std::uint64_t>(bounds.smin));
-            bounds.umax = std::min(bounds.umax,
-                                   static_cast<std::uint64_t>(bounds.smax));
-        } else if (bounds.smax < 0) {
-            bounds.umin = std::max(bounds.umin,
-                                   as_unsigned(bounds.smin, bounds.bits));
-            bounds.umax = std::min(bounds.umax,
-                                   as_unsigned(bounds.smax, bounds.bits));
-        }
+    // Once either interval fixes the sign, both orders agree. Intersect
+    // in that half and project the resulting endpoints into the other order.
+    if (bounds.umax <= top) {
+        bounds.smin = std::max(bounds.smin, static_cast<std::int64_t>(bounds.umin));
+        bounds.smax = std::min(bounds.smax, static_cast<std::int64_t>(bounds.umax));
+        bounds.umin = static_cast<std::uint64_t>(bounds.smin);
+        bounds.umax = static_cast<std::uint64_t>(bounds.smax);
+    } else if (bounds.umin > top) {
+        bounds.smin = std::max(bounds.smin, as_signed(bounds.umin, bounds.bits));
+        bounds.smax = std::min(bounds.smax, as_signed(bounds.umax, bounds.bits));
+        bounds.umin = as_unsigned(bounds.smin, bounds.bits);
+        bounds.umax = as_unsigned(bounds.smax, bounds.bits);
+    } else if (bounds.smin >= 0) {
+        bounds.umin = std::max(bounds.umin, static_cast<std::uint64_t>(bounds.smin));
+        bounds.umax = static_cast<std::uint64_t>(bounds.smax);
+        bounds.smin = static_cast<std::int64_t>(bounds.umin);
+    } else if (bounds.smax < 0) {
+        bounds.umin = as_unsigned(bounds.smin, bounds.bits);
+        bounds.umax = std::min(bounds.umax, as_unsigned(bounds.smax, bounds.bits));
+        bounds.smax = as_signed(bounds.umax, bounds.bits);
     }
-    return bounds.umin <= bounds.umax && bounds.smin <= bounds.smax;
+    return bounds.smin <= bounds.smax && bounds.umin <= bounds.umax;
 }
 
 Bounds unsigned_bounds(unsigned bits, std::uint64_t low, std::uint64_t high) {
@@ -454,6 +444,9 @@ public:
         short_circuit_budget_ = 0;
         plain_.reset();
         infeasible_ = false;
+        // Several paths through one body revisit the same names. Keep
+        // short-lived single-edge contexts sparse.
+        if (indexed_.size() < function_.values.size()) indexed_.resize(function_.values.size());
         invalidate_bounds();
     }
 
@@ -788,8 +781,7 @@ private:
     }
 
     Bounds type_bounds(hir::TypeId type, unsigned bits) const {
-        return bool_type_ && type == *bool_type_ ? unsigned_bounds(bits, 0, 1)
-                                                 : full_bounds(bits);
+        return bool_type_ && type == *bool_type_ ? Bounds{bits, 0, 1, 0, 1} : full_bounds(bits);
     }
 
     // A path can refine several guards in sequence. Invalidate earlier
@@ -829,12 +821,11 @@ private:
             memo.generation = generation_;
             return memo.bounds;
         }
-        const auto type = type_bounds(value.type, bits);
-        auto result = depth < depth_limit ? compute(id, bits, depth, memo) : type;
+        auto result = depth < depth_limit ? compute(id, bits, depth, memo) : type_bounds(value.type, bits);
         // Arithmetic already returns normalized bounds of the operation's
         // width. Only bool occupies a strict subset of its storage type.
         if (result.bits != bits || (bool_type_ && value.type == *bool_type_)) {
-            if (const auto narrowed = meet(result, type)) result = *narrowed;
+            if (const auto narrowed = meet(result, type_bounds(value.type, bits))) result = *narrowed;
         }
         if (const auto known = known_.find(id.value); known != known_.end()) {
             if (const auto narrowed = meet(result, known->second)) {
@@ -958,7 +949,7 @@ private:
                 const auto source = operand(0);
                 if (source.umin > 0) return exact_bounds(0, bits);
                 if (source.umax == 0) return exact_bounds(1, bits);
-                return unsigned_bounds(bits, 0, 1);
+                return {bits, 0, 1, 0, 1};
             }
             const auto source = operand(0);
             if (source.bits != bits) return full;
@@ -979,7 +970,7 @@ private:
                 if (const auto truth = decide_at(id, depth + 1)) {
                     return exact_bounds(*truth ? 1U : 0U, bits);
                 }
-                return unsigned_bounds(bits, 0, 1);
+                return {bits, 0, 1, 0, 1};
             }
             const auto left = operand(0);
             const auto right = operand(1);
@@ -1694,9 +1685,6 @@ public:
 
     void seed(const EdgeFacts& path, std::vector<Prefix>& prefixes) {
         reset_path();
-        // A threader queries most of the function. Index by value,
-        // retaining the sparse table for short-lived edge contexts.
-        if (indexed_.size() < function_.values.size()) indexed_.resize(function_.values.size());
         if (path.count < 4) return path.assume(*this);
         const auto& facts = path.facts;
         const auto saved = std::ranges::find_if(prefixes, [&](const Prefix& prefix) {
@@ -4408,17 +4396,20 @@ bool fold_integer_ranges(ManagedFunction& function, const hir::Module& hir_modul
     ValueReplacements replacements;
     std::vector<std::pair<ValueId, bool>> constants;
     DominatingEdgeIndex edges;
+    RangeContext seeded(function, hir_module, dom, true);
+    RangeContext local(function, hir_module, dom, nullptr, true);
     for (const auto& block : function.blocks) {
         if (!dom.reachable(block.id)) continue;
-        std::optional<RangeContext> seeded, local;
+        bool entered = false, entered_local = false;
         const auto where = [&](bool use_seeds) -> RangeContext& {
             auto& context = use_seeds ? seeded : local;
-            if (!context) {
-                const auto* seeds = use_seeds ? function.private_call_ranges.get() : nullptr;
-                context.emplace(function, hir_module, dom, seeds, true);
-                assume_dominating_edges(*context, function, dom, block.id, &edges);
+            auto& ready = use_seeds ? entered : entered_local;
+            if (!ready) {
+                context.reset_path();
+                assume_dominating_edges(context, function, dom, block.id, &edges);
+                ready = true;
             }
-            return *context;
+            return context;
         };
         for (const auto id : block.values) {
             const auto& value = function.values[id.value];
