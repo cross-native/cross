@@ -2730,6 +2730,9 @@ to the loop preheader when register pressure permits. On RV64,
 `-Os` and `-Oz` use signed 32-bit offsets from the jump table to
 its destinations, as in position-independent code.
 
+With `-fcprop-registers`, a bitwise transfer between integer and
+floating registers can fold into a load or store of the same width.
+
 On RV32, `-fshare-operations` can outline repeated software `f128`
 operations. Each indirect argument and result travels as a single
 pointer to all four words.

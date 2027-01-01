@@ -35,6 +35,9 @@ for isa, suffix in (("gc", "d"), ("imafc", "f"), ("gc", "f"), ("gc", "")):
     if isa == "gc" and suffix == "d":
         run(cc, *flags[:-1], "-O2", "-ffp-contract=off", "-S", root / "floating.x", "-o", "default.s")
         assert text == Path("default.s").read_text()
+        for name, op in (("load_real", "flw"), ("store_real", "fsw")):
+            body = text.split("\n" + name + ":")[1].split(".size")[0]
+            assert op + " " in body and "fmv." not in body
 
 if bits == "32":
     run(cc, *target, "-march=rv32gc", "-O2", "-S", root / "soft.x", "-o", "soft.s")

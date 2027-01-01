@@ -39,3 +39,6 @@ global i32 test_main() {
     if (q.x != 6.25f32 || q.y != 7.0f32) return 6;
     return (u64)convert(large, a) != 4294967041u64;
 }
+union bits { u32 raw; f32 real; };
+global f32 load_real(u32 *p) { union bits b; b.raw = *p; return b.real; }
+global void store_real(u32 *p, f32 v) { union bits b; b.real = v; *p = b.raw; }

@@ -129,6 +129,60 @@ bool fold_offsets(machine::Function& f) {
     return changed;
 }
 
+bool fold_transfers(machine::Function& f) {
+    using Op = Opcode;
+    const auto virt = [](auto r) { return r.kind == machine::RegisterKind::Virtual; };
+    std::vector<machine::Instruction*> defs(f.virtual_registers.size());
+    std::vector<unsigned> uses(defs.size());
+    for (auto& b : f.blocks) for (auto& i : b.instructions) {
+        if (i.defs.size() == 1 && virt(i.defs.front())) defs[i.defs.front().id] = &i;
+        for (auto r : i.uses) if (virt(r)) ++uses[r.id];
+    }
+    bool changed = false;
+    std::vector<bool> removed(defs.size());
+    for (auto& b : f.blocks) for (auto& i : b.instructions) {
+        if (i.uses.empty() || !virt(i.uses.front())) continue;
+        const auto id = i.uses.front().id;
+        const auto* from = defs[id];
+        if (!from) continue;
+        const auto op = decode(i.opcode);
+        const auto source = decode(from->opcode);
+        if (i.may_store && from->uses.size() == 1 && virt(from->uses.front())) {
+            if (op == Op::Sw && source == Op::FmvXW) i.opcode = Op::Fsw;
+            else if (op == Op::Sd && source == Op::FmvXD) i.opcode = Op::Fsd;
+            else if (op == Op::Fsw && source == Op::FmvWX) i.opcode = Op::Sw;
+            else if (op == Op::Fsd && source == Op::FmvDX) i.opcode = Op::Sd;
+            else continue;
+            i.uses.front() = from->uses.front();
+            ++uses[i.uses.front().id];
+            i.operands.front() = native::register_operand(i.uses.front());
+            changed = true;
+            continue;
+        }
+        // Keep the load at its original point, including volatile accesses.
+        // FMV.X.W sign extends on RV64, just as LW does.
+        if (uses[id] != 1 || i.defs.size() != 1 || !virt(i.defs.front())) continue;
+        Op load;
+        if (op == Op::FmvWX && (source == Op::Lw || source == Op::Lwu)) load = Op::Flw;
+        else if (op == Op::FmvDX && source == Op::Ld) load = Op::Fld;
+        else if (op == Op::FmvXW && source == Op::Flw) load = Op::Lw;
+        else if (op == Op::FmvXD && source == Op::Fld) load = Op::Ld;
+        else continue;
+        defs[id]->opcode = load;
+        defs[id]->defs.front() = i.defs.front();
+        defs[i.defs.front().id] = defs[id];
+        removed[id] = true;
+        changed = true;
+    }
+    if (changed) {
+        native::discard_debug_values(f, removed);
+        for (auto& b : f.blocks) std::erase_if(b.instructions, [&](const auto& i) {
+            return i.uses.size() == 1 && virt(i.uses.front()) && removed[i.uses.front().id];
+        });
+    }
+    return changed;
+}
+
 bool hoist(native::FunctionLowering& lowering) {
     auto& f = lowering.selected.function;
     native::LoopConstantPolicy policy;
@@ -149,12 +203,13 @@ bool hoist(native::FunctionLowering& lowering) {
     return native::hoist_loop_constants(f, policy);
 }
 
-enum class Pass { Copies, Extensions, Offsets, Expressions, Loads, Dead, Constants };
+enum class Pass { Copies, Extensions, Offsets, Transfers, Expressions, Loads, Dead, Constants };
 using Stage = native::MachineStage;
 constexpr native::MachinePassInfo passes[] = {
     {Pass::Copies, Stage::Canonicalization, "propagate-copies"},
     {Pass::Extensions, Stage::Canonicalization, "simplify-extensions"},
     {Pass::Offsets, Stage::Canonicalization, "fold-address-offsets"},
+    {Pass::Transfers, Stage::Canonicalization, "fold-floating-transfers"},
     {Pass::Expressions, Stage::Canonicalization, "eliminate-redundant-expressions"},
     {Pass::Loads, Stage::Canonicalization, "eliminate-redundant-loads"},
     {Pass::Dead, Stage::Canonicalization, "eliminate-dead-machine-values"},
@@ -179,6 +234,9 @@ void optimize(native::FunctionLowering& lowering) {
             (bits == 64 ? fold_offsets<std::uint64_t>(f) : fold_offsets<std::uint32_t>(f));
     });
     manager.add(passes[3], [&](auto& f) {
+        return enabled && options.cprop_registers && lowering.subtarget.has_feature("f") && fold_transfers(f);
+    });
+    manager.add(passes[4], [&](auto& f) {
         return enabled && options.machine_cse && native::eliminate_redundant_expressions(f, [](const auto& i) {
             const auto op = decode(i.opcode);
             // Calls can return different words through the same register.
@@ -186,15 +244,15 @@ void optimize(native::FunctionLowering& lowering) {
                    virtual_inputs(i);
         });
     });
-    manager.add(passes[4], [&](auto& f) {
+    manager.add(passes[5], [&](auto& f) {
         return enabled && options.machine_load_cse && native::eliminate_redundant_loads(f, [](const auto& i) {
             return memory(decode(i.opcode)) && !i.is_volatile_access && virtual_inputs(i);
         });
     });
-    manager.add(passes[5], [&](auto& f) {
+    manager.add(passes[6], [&](auto& f) {
         return options.register_allocation && native::eliminate_dead_definitions(f, {}, true);
     });
-    manager.add(passes[6], [&](auto&) {
+    manager.add(passes[7], [&](auto&) {
         return enabled && options.move_loop_invariants && options.optimize_for == OptimizationGoal::Speed &&
                hoist(lowering);
     });
