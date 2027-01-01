@@ -9,6 +9,7 @@
 #include "target/subtarget.hpp"
 
 #include <bit>
+#include <iterator>
 #include <map>
 
 namespace cross::powerpc {
@@ -313,13 +314,19 @@ private:
 // before a restore or stack adjustment so relaxation sees its full size.
 void epilogue_prefixes(std::vector<machine::Instruction>& instructions) {
     using F = machine::FrameOperation;
-    if (std::ranges::none_of(instructions, [](const auto& i) { return i.frame_effect.has_value(); })) return;
     std::vector<machine::Instruction> code;
     const auto sp = hard(stack_pointer);
     const auto reg = native::register_operand;
     for (auto& i : instructions) {
         const auto add = [&](Opcode op, machine::Register to, std::initializer_list<machine::Register> uses,
                              std::initializer_list<machine::Operand> operands) -> machine::Instruction& {
+            // A frame effect often fits in its own word. Only rebuild
+            // the block when the first prefix is needed.
+            if (code.empty()) {
+                code.reserve(instructions.size() + 2);
+                code.insert(code.end(), std::make_move_iterator(instructions.data()),
+                            std::make_move_iterator(&i));
+            }
             auto& word = code.emplace_back();
             word.location = i.location;
             word.debug_continuation = true;
@@ -351,9 +358,9 @@ void epilogue_prefixes(std::vector<machine::Instruction>& instructions) {
                     add(Opcode::Lwz, i.clobbers.front(), {base}, {reg(base), imm(static_cast<std::int16_t>(offset))}).may_load = true;
             }
         }
-        code.push_back(std::move(i));
+        if (!code.empty()) code.push_back(std::move(i));
     }
-    instructions = std::move(code);
+    if (!code.empty()) instructions.swap(code);
 }
 
 } // namespace
