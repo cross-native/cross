@@ -4095,21 +4095,23 @@ private:
             auto values = list_property(properties, property);
             if (!values) continue;
             const bool names = property == "operand_names";
+            const unsigned limit = names ? 65535 : 255;
             auto& settings = names ? result.operand_names : result.hazard_stages;
             for (const auto& text : *values) {
                 const auto eq = text.find('=');
                 const auto key = text.substr(0, eq);
-                unsigned stage{};
+                unsigned value{};
                 const auto end = text.data() + text.size();
                 const auto [last, error] = std::from_chars(text.data() +
-                    (eq == text.npos ? text.size() : eq + 1), end, stage);
+                    (eq == text.npos ? text.size() : eq + 1), end, value);
                 if (key.empty() || !std::isalpha(static_cast<unsigned char>(key.front())) ||
                     !std::ranges::all_of(key, [](unsigned char c) {
                         return std::isalnum(c) || c == '_' || c == '-' || c == '.';
-                    }) || error != std::errc{} || last != end || stage > 255 ||
-                    !settings.emplace(key, stage).second) {
+                    }) || error != std::errc{} || last != end || value > limit ||
+                    !settings.emplace(key, value).second) {
                     fail(properties.at(property).line, std::string("expected a distinct ") +
-                         (names ? "operand name" : "hazard stage") + " 'NAME=0..255', got '" + text + "'");
+                         (names ? "operand name" : "hazard stage") + " 'NAME=0.." +
+                         std::to_string(limit) + "', got '" + text + "'");
                     return std::nullopt;
                 }
             }

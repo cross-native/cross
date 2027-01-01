@@ -144,6 +144,8 @@ cpu "nolikely" {
 cpu "nodoubleword" {
     architecture = "mips";
     inherits = "mips2";
+    operand_names = ["u16.all=65535"];
+    hazard_stages = ["coprocessor=255"];
     instruction "ldc1" { available = false; }
     instruction "sdc1" { available = false; }
 }
@@ -424,6 +426,18 @@ optimization "o" {
 }
 ]=])
 elseif(TEST_ARCH STREQUAL "mips")
+    expect_rejected(cpu-operand-limit 3 "expected a distinct operand name 'NAME=0[.][.]65535'" [=[
+cpu "c" {
+    architecture = "mips";
+    operand_names = ["u16.large=65536"];
+}
+]=])
+    expect_rejected(cpu-stage-limit 3 "expected a distinct hazard stage 'NAME=0[.][.]255'" [=[
+cpu "c" {
+    architecture = "mips";
+    hazard_stages = ["coprocessor=256"];
+}
+]=])
     expect_rejected(cpu-feature 3 "unknown mips feature 'avx2'" [=[
 cpu "c" {
     architecture = "mips";

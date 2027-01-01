@@ -2645,7 +2645,7 @@ cpu "vr4300" {
 | `architecture` | text | none | yes |
 | `inherits` | text or list | none | no |
 | `features` | list | `[]` | no |
-| `operand_names` | list of distinct `TYPE.name=0..255` settings, inherited by key | `[]` | no |
+| `operand_names` | list of distinct `TYPE.name=0..65535` settings, inherited by key | `[]` | no |
 | `hazard_stages` | list of distinct `NAME=0..255` settings | `[]` | no |
 | `issue_width` | integer | `1` | no |
 | `in_order` | bool | `false` | no |
