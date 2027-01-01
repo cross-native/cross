@@ -719,6 +719,11 @@ Array extents and signed overflow are separate assumptions here.
 GCC's aggressive loop optimizations combine them. Use `-fwrapv` to
 change only the signed overflow rule.
 
+For a power-of-two element size, `-ftree-slsr` can fold the scale into
+the shifts and masks of two fields combined by bitwise OR or XOR.
+Both scaled fields must fit below the sign bit, and the target must
+be able to extract each at no extra cost.
+
 At speed goals, `-fivopts` with `-ftree-slsr` can advance a scaled
 counter by addition. With `-ftree-reassoc` the step can include several
 factors that stay fixed in the loop. The offset wraps at the width of

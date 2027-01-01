@@ -293,38 +293,23 @@ bool widen_index_additions(ManagedFunction& function,
 
 namespace {
 
-// The bits that may be set in integer value ID, looking through masks,
-// constant shifts, and same-width or widening casts up to DEPTH levels.
-// The byte offset of an element of 2^POWER bytes whose index is a shift of
-// SOURCE under a mask that nothing else reads: SOURCE moved LEFT places up,
-// or down where that is negative, under MASK, in the index's extension if it
-// has one. None where the target takes as many instructions for that as for
-// the index and its scale.
+// A scaled bit field can absorb the stride if moving its mask and
+// combining its shifts costs no more than extracting the field.
 struct MaskedOffset {
     ValueId source;
     int left{};
     std::uint64_t mask{};
-    std::optional<ValueId> extension;
 };
 
-std::optional<MaskedOffset> shifted_and_masked_index(const ManagedFunction& function, const hir::Module& hir_module,
-                                                     const Subtarget& subtarget, const UseLists& uses,
-                                                     ValueId index, unsigned power) {
+std::optional<MaskedOffset> scaled_field(const ManagedFunction& function, const hir::Module& hir_module,
+                                         const Subtarget& subtarget, const UseLists& uses,
+                                         ValueId masked, unsigned power) {
     const auto instructions = subtarget.target().cost_model.shifted_mask;
-    if (!instructions || uses.uses(index).size() != 1) return std::nullopt;
     const auto constant = [&](ValueId id) -> std::optional<std::uint64_t> {
         const auto& value = function.values[id.value];
         if (value.kind != ValueKind::ConstantInteger || value.integer_high || value.rare->patch_sink) return std::nullopt;
         return value.integer;
     };
-    std::optional<ValueId> extension;
-    auto masked = index;
-    if (const auto& cast = function.values[index.value]; cast.kind == ValueKind::Cast && !cast.rare->patch_sink &&
-        (cast.cast == CastOperation::ZeroExtend || cast.cast == CastOperation::SignExtend ||
-         cast.cast == CastOperation::Reinterpret)) {
-        extension = index;
-        masked = cast.operands.front();
-    }
     const auto& mask = function.values[masked.value];
     const auto bits = type_bits(hir_module, mask.type);
     if (mask.kind != ValueKind::Binary || mask.binary != BinaryOperation::BitAnd || mask.rare->patch_sink ||
@@ -345,10 +330,45 @@ std::optional<MaskedOffset> shifted_and_masked_index(const ManagedFunction& func
     const auto by = up ? static_cast<int>(*count) : -static_cast<int>(*count);
     // A shift down that brings copies of the sign under the mask stays one.
     if (shift.binary == BinaryOperation::ShiftRightArithmetic && *kept >> (bits - *count)) return std::nullopt;
-    const MaskedOffset result{shift.operands[0], by + static_cast<int>(power), *kept << power, extension};
+    const MaskedOffset result{shift.operands[0], by + static_cast<int>(power), *kept << power};
     if (instructions(subtarget, bits, result.left, result.mask) > instructions(subtarget, bits, by, *kept))
         return std::nullopt;
     return result;
+}
+
+struct MaskedIndex {
+    MaskedOffset first;
+    std::optional<MaskedOffset> second;
+    BinaryOperation operation{};
+    std::optional<ValueId> extension;
+};
+
+std::optional<MaskedIndex> shifted_and_masked_index(const ManagedFunction& function, const hir::Module& hir_module,
+                                                   const Subtarget& subtarget, const UseLists& uses,
+                                                   ValueId index, unsigned power) {
+    if (!subtarget.target().cost_model.shifted_mask || uses.uses(index).size() != 1) return std::nullopt;
+    std::optional<ValueId> extension;
+    if (const auto& cast = function.values[index.value]; cast.kind == ValueKind::Cast && !cast.rare->patch_sink &&
+        (cast.cast == CastOperation::ZeroExtend || cast.cast == CastOperation::SignExtend ||
+         cast.cast == CastOperation::Reinterpret)) {
+        extension = index;
+        index = cast.operands.front();
+    }
+    const auto field = [&](ValueId id) { return scaled_field(function, hir_module, subtarget, uses, id, power); };
+    const auto& value = function.values[index.value];
+    // Scaling distributes over bitwise joins. Both offsets keep their
+    // sign bit clear, so the extension can still follow the join.
+    if (value.kind == ValueKind::Binary &&
+        (value.binary == BinaryOperation::BitOr || value.binary == BinaryOperation::BitXor)) {
+        if (value.rare->patch_sink || uses.uses(index).size() != 1) return std::nullopt;
+        const auto first = field(value.operands[0]);
+        if (!first) return std::nullopt;
+        const auto second = field(value.operands[1]);
+        if (!second) return std::nullopt;
+        return MaskedIndex{*first, second, value.binary, extension};
+    }
+    if (const auto single = field(index)) return MaskedIndex{*single, std::nullopt, {}, extension};
+    return std::nullopt;
 }
 
 } // namespace
@@ -428,7 +448,7 @@ bool fold_shifted_index_scales(ManagedFunction& function, const hir::Module& hir
             };
             const auto power = static_cast<unsigned>(std::countr_zero(size));
             if (const auto masked = shifted_and_masked_index(function, hir_module, subtarget, uses, index_id, power)) {
-                const auto type = function.values[masked->source.value].type;
+                const auto type = function.values[masked->first.source.value].type;
                 const auto apply = [&](BinaryOperation operation, ValueId value, std::uint64_t number) {
                     ManagedValue literal;
                     literal.kind = ValueKind::ConstantInteger;
@@ -441,12 +461,24 @@ bool fold_shifted_index_scales(ManagedFunction& function, const hir::Module& hir
                     result.operands = {value, append(std::move(literal))};
                     return append(std::move(result));
                 };
-                auto offset = masked->source;
-                if (masked->left > 0)
-                    offset = apply(BinaryOperation::ShiftLeft, offset, static_cast<unsigned>(masked->left));
-                else if (masked->left < 0)
-                    offset = apply(BinaryOperation::ShiftRightLogical, offset, static_cast<unsigned>(-masked->left));
-                offset = apply(BinaryOperation::BitAnd, offset, masked->mask);
+                const auto scale = [&](const MaskedOffset& field) {
+                    auto offset = field.source;
+                    if (field.left > 0)
+                        offset = apply(BinaryOperation::ShiftLeft, offset, static_cast<unsigned>(field.left));
+                    else if (field.left < 0)
+                        offset = apply(BinaryOperation::ShiftRightLogical, offset, static_cast<unsigned>(-field.left));
+                    return apply(BinaryOperation::BitAnd, offset, field.mask);
+                };
+                auto offset = scale(masked->first);
+                if (masked->second) {
+                    const auto other = scale(*masked->second);
+                    ManagedValue join;
+                    join.kind = ValueKind::Binary;
+                    join.binary = masked->operation;
+                    join.type = type;
+                    join.operands = {offset, other};
+                    offset = append(std::move(join));
+                }
                 if (masked->extension) {
                     auto extension = function.values[masked->extension->value];
                     extension.operands = {offset};

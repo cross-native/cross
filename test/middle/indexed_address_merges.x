@@ -68,6 +68,14 @@ typedef struct Bin { u32 value; u32 rest[3]; } Bin;
     return p[(word >> 9u32) & 7u32].value;
 }
 
+[[noinline]] global u32 joined_index(in const u32 *p, in u32 word) {
+    return p[((word >> 12) & 6) | ((word >> 5) & 1)];
+}
+
+[[noinline]] global u32 xor_index(in const u32 *p, in u32 x, in u32 y) {
+    return p[((x >> 2) & 7) ^ ((y >> 8) & 3)];
+}
+
 [[noinline]] global u32 shared_index(in const Bin *p, in u32 word) {
     u32 field = (word >> 9u32) & 7u32;
     return p[field].value + field;
@@ -92,11 +100,16 @@ global u32 test_entry() {
     if (choose_bin(0, bins, other, 27, 56) != &other[7]) return 14;
     if (choose_word(1, words, more, 27, 56) != &words[5]) return 15;
     if (choose_word(0, words, more, 27, 56) != &more[7]) return 16;
-    for (u32 i = 0u32; i < 8u32; ++i) bins[i].value = i * 3u32;
+    for (u32 i = 0u32; i < 8u32; ++i) {
+        bins[i].value = i * 3u32;
+        words[i] = 5u32 + i;
+    }
     for (u32 i = 0u32; i < 8u32; ++i) {
         u32 word = 0xfffff1ffu32 | (i << 9u32);
         if (extract_index(bins, word) != i * 3u32) return 11;
         if (shared_index(bins, word) != i * 4u32) return 12;
+        if (joined_index(words, (i << 12) | (i << 5) | 0xffff800fu32) != 5u32 + i) return 17;
+        if (xor_index(words, (i << 2) | 3, 0x2ff) != 5u32 + (i ^ 2)) return 18;
     }
     Log p = { .large = { { 0, 0 }, { { 10, 0 }, { 20, 0 }, { 30, 0 } } } };
     Log q = { .large = { { 0, 0 }, { { 90, 0 } } } };
