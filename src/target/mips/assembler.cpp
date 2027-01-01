@@ -2607,10 +2607,10 @@ std::optional<std::vector<OperandValue>> MipsTarget::vu_operands(
             if (parsed.ec != std::errc{} || number < entry.operands[i].type.minimum ||
                 number > entry.operands[i].type.maximum) return invalid();
             value.value = number;
-            reg.remove_prefix(parsed.ptr - reg.data());
+            reg.remove_prefix(static_cast<std::size_t>(parsed.ptr - reg.data()));
             if (i + 1 < values.size() && entry.operands[i + 1].type_name == "vlane") {
                 if (reg.size() != 1 || lanes.find(reg) == lanes.npos) return invalid();
-                values[++i].value = lanes.find(reg);
+                values[++i].value = static_cast<std::int64_t>(lanes.find(reg));
             } else if (!reg.empty()) {
                 const auto expected = i + 1 == values.size() && lanes.find(op.back()) != lanes.npos
                     ? std::string_view(op).substr(op.size() - 1) : suffix;
