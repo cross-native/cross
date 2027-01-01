@@ -499,6 +499,44 @@ add_library(cross_native_backend
     src/target/x86_64/manual_abi_plan.cpp
     src/target/x86_64/register_extensions.cpp
     src/target/x86_64/native_backend.cpp
+    src/target/x86_64/abi.cpp
+    src/target/x86_64/addresses.cpp
+    src/target/x86_64/allocation.cpp
+    src/target/x86_64/assembly_operands.cpp
+    src/target/x86_64/block_layout.cpp
+    src/target/x86_64/call_selection.cpp
+    src/target/x86_64/comparisons.cpp
+    src/target/x86_64/copies.cpp
+    src/target/x86_64/edge_copies.cpp
+    src/target/x86_64/emission.cpp
+    src/target/x86_64/entry.cpp
+    src/target/x86_64/expansion_audit.cpp
+    src/target/x86_64/final_words.cpp
+    src/target/x86_64/floating_forms.cpp
+    src/target/x86_64/frame.cpp
+    src/target/x86_64/integer_forms.cpp
+    src/target/x86_64/integer_passes.cpp
+    src/target/x86_64/jump_tables.cpp
+    src/target/x86_64/literals.cpp
+    src/target/x86_64/machine.cpp
+    src/target/x86_64/manual_calls.cpp
+    src/target/x86_64/memory_operands.cpp
+    src/target/x86_64/memory_selection.cpp
+    src/target/x86_64/operand_selection.cpp
+    src/target/x86_64/passes.cpp
+    src/target/x86_64/registers.cpp
+    src/target/x86_64/scalar_selection.cpp
+    src/target/x86_64/schedule.cpp
+    src/target/x86_64/selection.cpp
+    src/target/x86_64/spills.cpp
+    src/target/x86_64/storage.cpp
+    src/target/x86_64/symbols.cpp
+    src/target/x86_64/tail_calls.cpp
+    src/target/x86_64/vector_forms.cpp
+    src/target/x86_64/vector_lowering.cpp
+    src/target/x86_64/vector_passes.cpp
+    src/target/x86_64/vector_selection.cpp
+    src/target/x86_64/wide_selection.cpp
     src/target/x86_64/x87_stack.cpp
 )
 target_link_libraries(cross_native_backend PUBLIC cross_middle cross_targets
