@@ -40,7 +40,13 @@
     return n + y;
 }
 
+[[noinline]] global f32 dot(const f32 *x, const f32 *y) {
+    return x[0]*y[0] + x[1]*y[1] + x[2]*y[2] + x[3]*y[3];
+}
+
 global i32 test() {
+    f32 x[4] = {1.0f32, 2.0f32, 3.0f32, 4.0f32};
+    if (dot(x, x) != 30.0f32) return 5;
     u32 answers[8] = { 13, 17, 52, 4, 9, 3, 169, 2 };
     for (u32 i = 0; i < 8; ++i) {
         if (step(4, &i) != answers[i]) return 1;

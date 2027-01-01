@@ -137,6 +137,12 @@ if abi == "x":
         centered = text.split("\ncentered:\n")[1].split(".size")[0]
         assert bool(re.search(r"mullw %r[0-9]+,%r4,", centered)) == (tune == "broadway"), centered
 
+    # Keep at most one partial sum and two inputs live at a time.
+    text = subprocess.check_output([cc, *target, "-mabi=x", "-O2", "-fno-schedule-insns2",
+                                    "-S", root / "dispatch_order.x", "-o", "-"], text=True)
+    dot = text.split("\ndot:\n")[1].split(".size")[0]
+    assert dot.count("\tfmuls ") == 4 and len(set(re.findall(r"%f[0-9]+", dot))) <= 3, dot
+
     # Starting the load before the independent add can hide a cycle
     # when the first dispatch group has just one slot available.
     for flag in ("-fschedule-insns2", "-fno-schedule-insns2"):

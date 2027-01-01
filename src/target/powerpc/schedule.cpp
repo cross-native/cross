@@ -297,7 +297,9 @@ bool schedule_values(native::FunctionLowering& lowering) {
         return reorder(ops.first(code.size()), [&](unsigned n) -> const Word& { return code[n]; },
                        cpu, end, order, &f, &out, scratch);
     };
-    return sched::values<Op>(f, lowering.file, lowering.own, {2, Graph::capacity, 0, 0}, phi, select,
+    sched::Limits limits{2, Graph::capacity, 0, 0};
+    limits.preserve_peak = true;
+    return sched::values<Op>(f, lowering.file, lowering.own, limits, phi, select,
                              [](const auto&) { return false; }, schedule);
 }
 

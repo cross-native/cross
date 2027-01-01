@@ -2408,6 +2408,11 @@ cc -target powerpc-none-eabi -mabi=eabi_ppc -O2 -S scale.x -o scale.s
 `604e`, `740`, `750`, `g3`, `750cl`, `gekko` (Nintendo GameCube), `broadway`
 (Wii), or `espresso` (Wii U).
 
+When optimizing for speed, `-fschedule-insns` uses the original peak
+number of live values in each register class as its limit. This lets
+the scheduler overlap operations in code that already needs preserved
+registers without increasing the number of simultaneous values.
+
 With `-mno-hard-float` the compiler expands `f32`, `f64` and `f128`
 arithmetic into integer instructions.
 
