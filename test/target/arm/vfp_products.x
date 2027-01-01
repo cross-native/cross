@@ -50,7 +50,18 @@ static void diffuse(f32 *a, f32 *b, f32 *c, f32 *d, f32 *e, f32 *f) {
         diffuse(&p[i+5], &p[i+4], &p[i+3], &p[i+2], &p[i+1], &p[i]);
 }
 
+[[noinline]] global void colors(const u8 *p, const u8 *q, const u8 *r, f32 *d, i32 n) {
+    for (i32 i = 0; i < n; ++i) {
+        f32 x = p[i], y = q[i], z = r[i];
+        d[i] = x*3 + y*4 + z*5;
+    }
+}
+
 global i32 test_main() {
+    u8 p[4] = {1,2,3,4};
+    f32 result[2];
+    colors(p, p+1, p+2, result, 2);
+    if (result[0] != 26 || result[1] != 38) return 9;
     f32 data[6] = {1,2,3,4,5,6};
     sweep(data, 1);
     if (data[0] != -23 || data[1] != 35 || data[2] != 30 ||

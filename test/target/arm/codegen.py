@@ -258,6 +258,9 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
                 check(target, cpu, source / "vfp_products.x", level, ("-mabi=aapcs_vfp", "-ffp-contract=off"))
                 text = (work / "plain.s").read_text()
                 assert "diffuse" not in text
+                if target == "armv7":
+                    names = re.findall(r"\bvmov (s\d+),r", body_of("colors"))
+                    assert len(set(names)) >= 2
                 assert "vmla.f32" in text and "vmls.f64" in text and "vnmls.f32" in text
                 assert "vmov" not in text.split("\nround_trip:\n")[1].split(".size")[0]
                 check(target, cpu, source / "vfp_products.x", level, ("-ffp-exception-behavior=strict",))

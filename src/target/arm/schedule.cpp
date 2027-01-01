@@ -238,8 +238,14 @@ void schedule_values(machine::Function& f, const Subtarget& cpu, const native::R
         if ((!store && (word.may_store || word.defs.size() != 1 || !virt(word.defs.front()))) ||
             !std::ranges::all_of(word.uses, virt) || !word.constraints.empty() || word.spill_value || !word.allocation_operands.empty() ||
             !word.register_reservations.empty() || !word.home_register_effects.empty() || !word.required_homes.empty() ||
-            !model.describe(word, e) || e.pipe == Pipe::Transfer ||
-            (!word.ties.empty() && e.pipe != Pipe::Float)) return sched::Member{};
+            !model.describe(word, e) || (!word.ties.empty() && e.pipe != Pipe::Float)) return sched::Member{};
+        if (e.pipe == Pipe::Transfer) {
+            // Before allocation the register number does not identify
+            // the bank. Only schedule single-word transfers into VFP.
+            if (!sched::bank(f, word.defs.front().id) || word.defs.front().mode.bits != 32 ||
+                word.uses.size() != 1 || sched::bank(f, word.uses.front().id)) return sched::Member{};
+            e.delay = model.cost[ToVfp];
+        }
         const bool arithmetic = e.pipe == Pipe::Float || e.pipe == Pipe::Vector;
         return sched::Member{true, arithmetic || byte_load(word), arithmetic, false};
     };
@@ -300,6 +306,11 @@ void schedule_words(machine::Function& f, const Subtarget& cpu, bool rename) {
         const auto eligible = [](const Effect& a, const Effect& b, const Word& load, const Word& user) {
             // No writeback, implicit destinations, flags or shifted input
             // whose forwarding information would refer to the old name.
+            if (load.opcode == Op::Vmov && (user.opcode == Op::Vsigned || user.opcode == Op::Vunsigned))
+                return load.defs.size() == 1 && load.defs[0].mode.bits == 32 &&
+                       user.defs.size() == 1 && user.defs[0].mode.bits == 32 &&
+                       user.uses.size() == 1 && user.ties.empty() &&
+                       floating(load.defs[0].id) && floating(user.defs[0].id);
             return a.load && !a.wide && !a.multiple && load.defs.size() == 1 &&
                    b.pipe == Pipe::Integer && user.opcode != Op::Mov && user.ties.empty() &&
                    !((a.writes | b.writes) >> sp) && !(a.writes & b.shifted);
