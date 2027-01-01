@@ -31,9 +31,15 @@ global void raw_unbalanced_stack() {
 global void worker() {}
 
 [[naked]]
+global void raw_labeled() {
+global label inside:
+    goto worker;
+}
+
+[[naked]]
 global void raw_unbalanced_jump() {
     $::_push(0);
-    goto worker;
+    goto raw_labeled::inside;
 }
 
 [[naked]]

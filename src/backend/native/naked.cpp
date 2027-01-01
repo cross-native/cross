@@ -160,8 +160,15 @@ mir::StackUsage verify_naked(const mir::ManagedFunction& body, const hir::Module
                 usage.dynamic = true;
                 state.bytes.reset();
             } else if (*delta > 0 && static_cast<std::uint64_t>(*delta) > *state.bytes) {
-                pending.emplace_back(id, value.location, "raw stack instruction reads above the entry stack baseline");
-                state.bytes = 0;
+                if (form && form->stack_delta) {
+                    pending.emplace_back(id, value.location,
+                                         "raw stack instruction reads above the entry stack baseline");
+                    state.bytes = 0;
+                } else {
+                    // The program takes over what another function left.
+                    usage.dynamic = true;
+                    state.bytes.reset();
+                }
             } else {
                 *state.bytes -= static_cast<std::uint64_t>(*delta);
                 peaks[id.value] = std::max(peaks[id.value], *state.bytes);
@@ -233,7 +240,9 @@ mir::StackUsage verify_naked(const mir::ManagedFunction& body, const hir::Module
             (state.bytes.value_or(0) || state.depth != entry.depth)) {
             const auto& address = body.values[term.value->value];
             if (address.kind == mir::ValueKind::FunctionAddress || address.kind == mir::ValueKind::LabelAddress) {
-                if (state.bytes.value_or(0))
+                // A function gets the stack as it is: a return address
+                // pushed by hand, a frame. A label expects the entry depth.
+                if (address.kind == mir::ValueKind::LabelAddress && state.bytes.value_or(0))
                     pending.emplace_back(id, term.location, "restore the entry stack depth before a cross-function goto (" +
                                          std::to_string(*state.bytes) + " bytes still pushed)");
                 if (state.depth != entry.depth)

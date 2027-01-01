@@ -61,8 +61,35 @@ static void worker() {
     $::trap();
 }
 
+// A jump to a function passes on what was pushed: here one word, and
+// in by_hand the return address of a call.
+[[naked, abi(SWITCH_ABI), clobber("flags")]]
+static uptr take_word() {
+    register uptr *sp "rsp";
+    register uptr result "rax";
+    result = *sp;
+    sp += 1;
+    $::_ret();
+}
+
+[[naked, abi(SWITCH_ABI), clobber("flags")]]
+static uptr leave_word(uptr word) {
+    $::_push(word);
+    goto take_word;
+}
+
+[[naked, abi(SWITCH_ABI), clobber("flags")]]
+static uptr by_hand(uptr word) {
+    register label back "rax" = by_hand::resume;
+    $::_push(back);
+    goto leave_word;
+resume:
+    $::_ret();
+}
+
 [[abi(HOST_ABI), link_name("switch_entry")]]
 global i32 switch_entry() {
+    if (by_hand(77) != 77) return 5;
     // Six saved words (eight on Win64), a return target, then space
     // for a return address and Win64's four home slots.
     space[8186] = (uptr)worker;

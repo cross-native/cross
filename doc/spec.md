@@ -4379,7 +4379,11 @@ from the current stack pointer adjusts the tracked depth by that many
 bytes, including when an instruction forms the new address. Any other
 write makes the depth unknown on that path and at subsequent joins, so
 the compiler stops checking that depth and reports the known peak with
-the dynamic stack usage flag.
+the dynamic stack usage flag. An addition that passes the entry depth does
+the same: it takes over bytes that another function left on the stack. An
+instruction that only pops is an error there. A `goto` to another function
+passes the stack on at any depth. A `goto` to a label of another function
+requires the entry depth.
 
 In a naked function, `[[musttail]] return callee(arguments);` jumps to
 `callee`'s entry and moves no value. `callee` is named directly, its

@@ -1384,10 +1384,13 @@ global void swap_stack(uptr *save, uptr next) {
 ```
 
 A naked function cannot make an ordinary call. A `goto` to another
-function pushes no return address. Restore the entry stack depth before
-the jump, just as for `$::_ret()`. The compiler tracks constant adjustments
-to the stack pointer. After a switch, you are responsible for the contents
-and alignment of the new stack.
+function pushes no return address and leaves the stack as it is. The other
+function gets what you pushed, such as an interrupt frame or a return
+address of your own. Restore the entry stack depth before `$::_ret()`. The
+compiler tracks constant adjustments to the stack pointer. To take over
+what another function left on the stack, add its size to the stack pointer:
+`$::_pop` stops at the entry depth. After a switch, you are responsible for
+the contents and alignment of the new stack.
 
 A parameter or result without a location, or with `"auto"`, uses the
 function's registered ABI. An input that fits one register in a mode of

@@ -1076,7 +1076,8 @@ machine::Instruction MachineLowerer::lower_value(const mir::ManagedValue& value)
             hard_slots_.at(value.slot->value), data.mode);
         copy.defs = {load ? data : physical};
         copy.uses = {load ? physical : data};
-        copy.has_side_effects = !load || value.is_volatile_access;
+        // No call or frame changes a register behind a naked body's back.
+        copy.has_side_effects = !load || (value.is_volatile_access && !naked_);
         return copy;
     }
     if (value.kind == ValueKind::Load && cell_loads_.contains(value.id.value)) {

@@ -54,13 +54,38 @@ entry_bytes = 8 if arch == "x86_64" else 0
 usage = stack_usage("replace")
 assert usage["replace"] == [str(entry_bytes), "dynamic"], usage
 assert usage["balanced"] == [str(entry_bytes + 16), "static"], usage
-compile_case("excess", f"""
+# A function that a jump enters gets the stack as it is and can take
+# over what it finds there. A label expects the entry depth.
+compile_case("passed", f"""
 [[noinline]] static void finish() {{}}
+[[naked, clobber("{scratch}")]]
+global void taken() {{
+    register uptr cursor "{sp}";
+    cursor += 16;
+    goto finish;
+}}
+[[naked, clobber("{scratch}")]]
+global void passed() {{
+    register uptr cursor "{sp}";
+    cursor -= 16;
+    goto taken;
+}}
+""")
+usage = stack_usage("passed")
+assert usage["passed"] == [str(entry_bytes + 16), "static"], usage
+assert usage["taken"] == [str(entry_bytes), "dynamic"], usage
+compile_case("label", f"""
+[[noinline]] static void finish() {{}}
+[[naked, clobber("{scratch}")]]
+global void other() {{
+global label inside:
+    goto finish;
+}}
 [[naked, clobber("{scratch}")]]
 global void excess() {{
     register uptr cursor "{sp}";
     cursor -= 16;
-    goto finish;
+    goto other::inside;
 }}
 """, "16 bytes still pushed")
 compile_case("managed", f"""
@@ -76,7 +101,26 @@ if arch in ("riscv", "mips"):
     $::{add}(cursor, cursor, -16);
     goto finish;
 }}
-""", "16 bytes still pushed")
+""")
+    assert stack_usage("offset")["offset"] == ["16", "static"]
+
+if arch == "mips":
+    # Only writes of the register order its reads, so the adjustment
+    # behind a branch fills its delay slot.
+    Path("slot.x").write_text("""
+[[noinline]] static void fault() {}
+[[naked, clobber("k1")]] global void slot(u32 cause "k0") {
+    register uptr sp "sp";
+    register u32 code "k1" = cause & 124;
+    if (code != 0) goto fault;
+    sp -= 16;
+    *(u32 *)sp = cause;
+    sp += 16;
+    $::_eret();
+}
+""")
+    code = subprocess.check_output([cc, "-mprofile=vr4300-o32", "-O2", "-S", "slot.x", "-o", "-"], text=True)
+    assert re.search(r"beql\s.*\n\s+addiu\s+\$sp,\$sp,-16", code), code
 
 if arch == "aarch64":
     code = compile_case("instruction", """
@@ -158,7 +202,7 @@ for name, decl, change in (
 """, "raw stack depth is 8 bytes at $::_ret")
 
 compile_case("above", """
-[[naked]] global void above() { register uptr sp "rsp"; sp += 8; $::_ret(); }
+[[naked]] global void above() { register uptr word "rax"; $::_pop(word); $::_ret(); }
 """, "reads above the entry stack baseline")
 compile_case("mismatch", """
 [[naked, clobber("flags")]] global void mismatch(uptr test "rdi") {
