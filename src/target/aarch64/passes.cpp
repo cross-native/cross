@@ -3262,7 +3262,12 @@ static void bypass_word_copies(machine::Function& fn, const Units& units, bool s
                 continue;
             const bool address = speed && op.opcode == Opcode::AddShifted && op.defs.size() == 1 &&
                 op.defs[0].mode.bits == 64 && copy.defs[0].mode.bits == 64;
-            if (!address && !reads_word_operands(op)) continue;
+            // Comparisons encode their width from the input, not the
+            // flags result. A truncating copy must keep the W view.
+            const bool compare = (op.opcode == Opcode::CmpImmediate || op.opcode == Opcode::CmnImmediate ||
+                                  op.opcode == Opcode::TstImmediate) &&
+                op.uses.size() == 1 && op.uses[0].mode == machine::i32 && op.defs.size() == 1;
+            if (!address && !compare && !reads_word_operands(op)) continue;
             const auto dest = units(copy.defs[0]), source = units(copy.uses[0]);
             if (!dest || !source || *dest >= stack_pointer || *source >= stack_pointer ||
                 dest == source) continue;
@@ -3284,12 +3289,19 @@ static void bypass_word_copies(machine::Function& fn, const Units& units, bool s
                     if (live->blocks[live->index(block.id)].out.contains(*dest)) continue;
                 }
             }
+            auto replacement = copy.uses[0];
+            if (compare) replacement.mode = machine::i32;
             for (auto& use : op.uses)
-                if (units(use) == dest) use = copy.uses[0];
+                if (units(use) == dest) use = replacement;
             for (auto& operand : op.operands)
                 if (auto* reg = std::get_if<machine::RegisterOperand>(&operand); reg && units(reg->value) == dest)
-                    reg->value = copy.uses[0];
+                    reg->value = replacement;
             code.erase(code.begin() + static_cast<std::ptrdiff_t>(at - 1));
+            if (compare && !fn.debug_states.empty()) {
+                if (!live) live = native::unit_liveness(fn, zero_register + 1,
+                    [](const Instruction&) { return false; }, true);
+                native::end_register_locations(fn, block.id, at - 1, *dest, &*live);
+            }
             --at;
         }
     }

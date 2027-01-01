@@ -37,6 +37,11 @@ volatile u64 zero = 0u64;
     return bits;
 }
 
+[[noinline]] static u64 test_low_word(in u64 value, in u32 *p) {
+    if ((i32)value == -1) *p += 1u32;
+    return value;
+}
+
 [[noinline]] static u32 power_limit(in u32 x, in u64 y, in u32 n, in u32 m) {
     u32 bits = 0;
     if (x >= (1u32 << n)) bits = mark(bits, 1u32);
@@ -237,6 +242,10 @@ global u32 test_main() {
         inside(4u32 + z32, 5u32 + z32, 9u32 + z32) != 0u32) {
         return 20u32;
     }
+    u32 hits = 0;
+    if (test_low_word(0x12345678ffffffffu64 + z, &hits) != 0x12345678ffffffffu64 ||
+        test_low_word(0xffffffff00000000u64 + z, &hits) != 0xffffffff00000000u64 ||
+        hits != 1u32) return 24u32;
     if (power_limit(z32, z, 0, 0) != 2u32 ||
         power_limit(z32 + 1u32, z + 1u64, 0, 0) != 1u32 ||
         power_limit(0x80000000u32, 0x7fffffffffffffffu64, z32 + 31, z32 + 63) != 3u32 ||
