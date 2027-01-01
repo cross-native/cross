@@ -36,6 +36,15 @@ for isa, suffix in (("gc", "d"), ("imafc", "f"), ("gc", "f"), ("gc", "")):
         run(cc, *flags[:-1], "-O2", "-ffp-contract=off", "-S", root / "floating.x", "-o", "default.s")
         assert text == Path("default.s").read_text()
 
+# A loop-carried swap with no free F register must use a stack slot.
+flags = [*target, f"-march=rv{bits}gc"]
+run(cc, *flags, "-O2", "-fcheck-machine-writes", *[f"-ffixed-f{i}" for i in range(32) if i not in (10, 11)],
+    "-c", root / "exchange.x", "-o", "exchange.o")
+run(assembler, *flags, "start.s", "-o", "start.o")
+run(ld, "-e", "_start", "start.o", "exchange.o", "-o", "exchange")
+if qemu:
+    run(qemu, "./exchange")
+
 run(cc, *target, f"-march=rv{bits}gc_zfa", "-O2", "-ffp-contract=fast", "-S", root / "floating.x", "-o", "fast.s")
 fast = Path("fast.s").read_text()
 assert "fmadd.s " in fast and "fli.s " in fast

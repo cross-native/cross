@@ -2607,7 +2607,9 @@ usual. A naked function cannot require storage on the stack.
 
 F enables hardware `f32` arithmetic and D adds `f64`. Other formats,
 including `f128`, use software. F registers hold NaN-boxed single
-values when D is present. Arithmetic rounds to nearest, ties to even.
+values when D is present. A floating-point register exchange uses
+another floating-point register or a stack slot. Arithmetic rounds
+to nearest, ties to even.
 Conversions to integers truncate toward zero. As elsewhere, a finite
 result outside the integer range is undefined. The compiler can fuse
 multiply-add operations when contraction is enabled and use Zfa to

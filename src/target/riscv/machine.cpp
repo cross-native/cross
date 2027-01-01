@@ -47,10 +47,12 @@ native::RegisterFile registers(const Subtarget& cpu, const CompilerOptions& opti
             if (auto id = unit(name)) return machine::PhysicalRegisterId{*id};
             return {};
         });
+    file.copies_between_classes = false;
     const auto bits = static_cast<std::uint16_t>(cpu.target().selected_integer_bits(cpu));
     const unsigned limit = cpu.has_feature("e") ? 16 : 32;
     for (unsigned i = 0; i < 32; ++i) {
-        file.units[i].bits = bits;
+        file.units[i].bits = i < limit ? bits : 0;
+        if (!cpu.has_feature("f")) file.units[32 + i].bits = 0;
         if (i < 5 || i >= limit) file.reserved.insert(i);
     }
     auto& gprs = file.classes.emplace_back();
