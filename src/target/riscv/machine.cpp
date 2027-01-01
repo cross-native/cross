@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/riscv/machine.hpp"
+#include "target/riscv/registers.hpp"
 
 #include <charconv>
 
@@ -17,17 +18,18 @@ std::string_view mnemonic(machine::TargetOpcodeId op) noexcept {
 }
 
 std::string reg_name(unsigned id) {
-    return (id < 32 ? "x" : "f") + std::to_string(id % 32);
+    return std::string(id < 32 ? integer_names[id] : floating_names[id - 32]);
 }
 
 std::optional<unsigned> unit(std::string_view name) {
-    const bool single = name.starts_with("single");
-    if (!single && !name.starts_with('x') && !name.starts_with('f')) return {};
+    if (const auto id = register_index(name); id >= 0) return id;
+    if (const auto id = register_index(name, true); id >= 0) return id + 32;
+    if (!name.starts_with("single")) return {};
     unsigned n{};
     const auto end = name.data() + name.size();
-    const auto [last, error] = std::from_chars(name.data() + (single ? 6 : 1), end, n);
+    const auto [last, error] = std::from_chars(name.data() + 6, end, n);
     if (error != std::errc{} || last != end || n >= 32) return {};
-    return name.starts_with('x') ? n : n + 32;
+    return n + 32;
 }
 
 Opcode access(bool load, unsigned bytes, bool sign) {

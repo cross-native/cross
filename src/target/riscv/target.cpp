@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/riscv/target.hpp"
+#include "target/riscv/registers.hpp"
 #include "target/riscv/elf.hpp"
 
 #include "target/riscv/assembler.hpp"
@@ -49,12 +50,9 @@ const SubtargetTable extensions{
 };
 
 std::optional<unsigned> reg_number(std::string_view name) {
-    if (name.size() < 2 || (name.front() != 'x' && name.front() != 'f')) return {};
-    unsigned value{};
-    const auto end = name.data() + name.size();
-    const auto [last, error] = std::from_chars(name.data() + 1, end, value);
-    if (error != std::errc{} || last != end || value > 31) return {};
-    return value;
+    if (const auto id = riscv::register_index(name); id >= 0) return id;
+    if (const auto id = riscv::register_index(name, true); id >= 0) return id;
+    return {};
 }
 
 std::optional<OperandType> operand_type(std::string_view name) {
@@ -123,10 +121,22 @@ TargetInfo make_target() {
                                    fp ? "floating" : "integer", fp ? "f" : "riscv", !fp, {}});
             if (!fp) {
                 auto& reg = t.registers.back();
-                reg.hard_scalar_modes = {{8,false}, {16,false}, {32,false}, {64,false}};
-                reg.compiler_owned = i >= 1 && i <= 4;
+                if (i != 1) reg.hard_scalar_modes = {{8,false}, {16,false}, {32,false}, {64,false}};
+                reg.compiler_owned = i >= 2 && i <= 4;
                 reg.reads_zero = i == 0;
                 reg.instruction_scalar_modes = {{32,false}, {64,false}};
+            } else if (*prefix == 'f') {
+                auto& reg = t.registers.back();
+                reg.hard_scalar_modes = {{32,true}, {64,true}};
+                reg.instruction_scalar_modes = reg.hard_scalar_modes;
+            }
+            if (*prefix == 's') continue;
+            auto alias = t.registers.back();
+            alias.name = fp ? riscv::floating_names[i] : riscv::integer_names[i];
+            t.registers.push_back(alias);
+            if (!fp && i == 8) {
+                alias.name = "fp";
+                t.registers.push_back(alias);
             }
         }
     }

@@ -45,6 +45,16 @@ for model, system in (("medlow", "elf"), ("medany", "linux-gnu")):
                 assert ".cfi_startproc" in text and ".loc " in text
 Path("start.s").write_text(".text\n.globl _start\n_start:\n call test_main\n li a7,93\n ecall\n")
 run(assembler, *target, "start.s", "-o", "start.o")
+run(cc, *target, "-O2", "-fcheck-machine-writes", "-S", root / "names.x", "-o", "names.s")
+assert "addi t0,a0,1" in Path("names.s").read_text()
+run(assembler, *target, "names.s", "-o", "names.o")
+run(ld, "-e", "_start", "start.o", "names.o", "-o", "names")
+if qemu:
+    run(qemu, "./names")
+for spelling in (["t0", "t1", "t2"], ["x5", "x6", "x7"]):
+    run(cc, *target, "-O2", *["-ffixed-" + name for name in spelling], "-S",
+        root / "frame_scratch.x", "-o", spelling[0] + ".s")
+assert Path("x5.s").read_text() == Path("t0.s").read_text()
 # Force an alternate frame temporary, then leave no preserved color for
 # the indirect function pointer live across the calls that use it.
 preserved = [8, 9, *range(18, 28)]

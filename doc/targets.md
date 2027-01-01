@@ -2579,6 +2579,12 @@ need no external support library. A enables lock-free atomic access
 through the register width. The compiler uses word reservations for
 bytes and halfwords, preserving the other bytes in the word.
 
+Registers accept their numbered and ABI names in parameter locations,
+`register`, `clobber`, model register lists and `-ffixed-` options.
+For example, `a0` is `x10`, `fa0` is `f10`, and `fp` and `s0` are
+both `x8`. Assembly output uses ABI names. A function may declare
+`clobber("ra")` or `clobber("x1")`.
+
 Machine built-ins such as `$::_add(d, a, b)` operate on integer
 registers of the selected width. In a naked function `$::_ret()`
 returns through x1. Declare any scratch registers with `clobber` as

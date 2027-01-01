@@ -77,7 +77,7 @@ private:
             line("mv " + n + "," + y);
             place(loop);
             line("andi " + bit + "," + n + ",1");
-            line("beq " + bit + ",x0," + skip);
+            line("beq " + bit + ",zero," + skip);
             line("add " + q + "," + q + "," + r);
             place(skip);
             line("slli " + r + "," + r + ",1");
@@ -98,7 +98,7 @@ private:
             place(skip);
             line("addi " + n + "," + n + ",-1");
         }
-        line("bne " + n + ",x0," + loop);
+        line("bne " + n + ",zero," + loop);
     }
     void allocation(const Instruction& i) {
         const auto& frame = function_->frame;
@@ -115,8 +115,8 @@ private:
         };
         // The outgoing area moves with SP. Give the new object the
         // requested alignment above it and check both subtractions.
-        line("sub " + a + ",x2," + amount);
-        guard("x2", a);
+        line("sub " + a + ",sp," + amount);
+        guard("sp", a);
         const auto shift = std::to_string(std::countr_zero(alignment));
         line("srli " + a + "," + a + "," + shift);
         line("slli " + a + "," + a + "," + shift);
@@ -124,8 +124,8 @@ private:
         if (outgoing) {
             line("li " + b + "," + std::to_string((outgoing + alignment - 1) & -alignment));
             guard(a, b);
-            line("sub x2," + a + "," + b);
-        } else line("mv x2," + a);
+            line("sub sp," + a + "," + b);
+        } else line("mv sp," + a);
         line("mv " + to + "," + a);
     }
     void atomic(const Instruction& i) {
@@ -199,7 +199,7 @@ private:
         line("lr" + width + ".aq " + status + "," + address);
         line("bne " + status + "," + old + "," + loop);
         line("sc" + width + ".rl " + status + "," + next + "," + address);
-        line("bne " + status + ",x0," + loop);
+        line("bne " + status + ",zero," + loop);
         if (bits == 32 && facts_.word_bits == 64 && op == A::FetchUpdate)
             line("addiw " + dest + "," + dest + ",0");
         if (cas) {
@@ -250,7 +250,7 @@ private:
         case Opcode::Address: address(dest(), arg(0)); return;
         case Opcode::LocalTLS:
             line("lui " + dest() + ",%tprel_hi(" + arg(0) + ")");
-            line("add " + dest() + "," + dest() + ",x4,%tprel_add(" + arg(0) + ")");
+            line("add " + dest() + "," + dest() + ",tp,%tprel_add(" + arg(0) + ")");
             line("addi " + dest() + "," + dest() + ",%tprel_lo(" + arg(0) + ")");
             return;
         case Opcode::InitialTLS: {
@@ -258,7 +258,7 @@ private:
             place(anchor);
             line("auipc " + dest() + ",%tls_ie_pcrel_hi(" + arg(0) + ")");
             line((facts_.word_bits == 64 ? "ld " : "lw ") + dest() + ",%pcrel_lo(" + anchor + ")(" + dest() + ")");
-            line("add " + dest() + "," + dest() + ",x4");
+            line("add " + dest() + "," + dest() + ",tp");
             return;
         }
         case Opcode::Branch: {
