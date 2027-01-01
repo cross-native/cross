@@ -463,6 +463,8 @@ TargetInfo with_target_properties(TargetInfo info) {
     info.cost_model.immediate_store = [](unsigned bits, std::uint64_t value) {
         return bits <= 32 || (bits == 64 && std::in_range<std::int32_t>(static_cast<std::int64_t>(value)));
     };
+    info.cost_model.carry_flag = true;
+    info.cost_model.long_product = [](const Subtarget&) { return true; };
     info.cost_model.integer_spill_operand = true;
     info.cost_model.scalar_select_mask = true;
     info.cost_model.packed_mask_bits = [](const Subtarget& target, unsigned width) {

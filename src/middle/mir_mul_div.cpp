@@ -363,6 +363,8 @@ bool reduce_constant_multiplications(ManagedFunction& function,
                                      const UseLists& uses) {
     const bool speed = options.optimize_for == OptimizationGoal::Speed;
     const auto operation_budget = multiply_operation_budget(options);
+    const auto& model = subtarget.target().cost_model;
+    const bool joint = model.long_product && model.long_product(subtarget);
     std::unordered_set<std::uint32_t> carried;
     if (speed) {
         for (const auto& loop : loops) {
@@ -478,6 +480,20 @@ bool reduce_constant_multiplications(ManagedFunction& function,
                 subtarget, options, bits,
                 !unsigned_integer_type(hir_module, source.type), multiplier,
                 speed && carried.contains(id.value));
+            // The instruction that forms the upper word of this product
+            // gives the lower one too.
+            if (expansion && joint && std::ranges::any_of(uses.uses(variable), [&](const auto& use) {
+                    if (!use.user || use.block != block.id) return false;
+                    const auto& other = function.values[use.user->value];
+                    return other.kind == ValueKind::Binary && use.index < 2 &&
+                           (other.binary == BinaryOperation::UnsignedMultiplyHigh ||
+                            other.binary == BinaryOperation::SignedMultiplyHigh) &&
+                           type_bits(hir_module, other.type) == bits &&
+                           folded_integer_constant(function, hir_module, other.operands[1 - use.index]) == constant;
+                })) {
+                rewritten.push_back(id);
+                continue;
+            }
             // A loop can reuse the multiplier in a register. MADD or MSUB
             // replaces the product and its only consuming addition/subtraction.
             const auto& users = uses.uses(id);

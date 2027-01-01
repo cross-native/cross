@@ -148,52 +148,9 @@ bool floating_arguments(const AbiEntry& abi) {
     });
 }
 
-// Two set bits need just a shift and a pair sum, with an optional
-// final doubling. Keep carry edges explicit through allocation.
-void scaled_pair(machine::Function& f, std::vector<machine::Instruction>& out,
-                 const machine::Instruction& product, machine::Register x,
-                 machine::Register high, unsigned n) {
-    using machine::Register;
-    const auto temp = [&] { return native::clone_register(f, x); };
-    const auto put = [&](Op op, Register dest, Register src, machine::Operand rhs) -> machine::Instruction& {
-        auto& i = out.emplace_back();
-        i.location = product.location;
-        i.inline_site = product.inline_site;
-        i.take_debug_place(product);
-        i.opcode = op;
-        i.defs = {dest};
-        i.uses = {src};
-        if (const auto* r = std::get_if<machine::RegisterOperand>(&rhs)) i.uses.push_back(r->value);
-        i.operands = {register_operand(src), rhs};
-        return i;
-    };
-    const auto sum = [&](Register lo, Register hi, Register a, Register b, Register c, Register d) {
-        put(Op::Adds, lo, a, register_operand(c)).defs.push_back(hard(apsr));
-        put(Op::Adc, hi, b, register_operand(d)).uses.push_back(hard(apsr));
-    };
-    const bool twice = !(n & 1);
-    const auto shift = static_cast<unsigned>(std::countr_zero((n >> twice) - 1));
-    const auto l = temp(), h = temp();
-    if (shift == 1) sum(l, h, x, high, x, high);
-    else {
-        const auto upper = temp(), carry = temp();
-        put(Op::Lsl, l, x, immediate_operand(shift));
-        put(Op::Lsl, upper, high, immediate_operand(shift));
-        put(Op::Lsr, carry, x, immediate_operand(32 - shift));
-        put(Op::Orr, h, upper, register_operand(carry));
-    }
-    const auto lo = product.defs[0], hi = product.defs[1];
-    if (twice) {
-        const auto a = temp(), b = temp();
-        sum(a, b, l, h, x, high);
-        sum(lo, hi, a, b, a, b);
-    } else sum(lo, hi, l, h, x, high);
-}
-
 // The wide legalizer adds up to two partial products to the high
-// word. In T16, do all of them in the same visit to ARM state.
-bool extend_products(machine::Function& f, machine::Block& block, const std::vector<unsigned>& uses,
-                     bool t16, const std::vector<unsigned>& constants) {
+// word. Do all of them in the same visit from T16 to ARM state.
+bool extend_products(machine::Block& block, const std::vector<unsigned>& uses) {
     auto& code = block.instructions;
     if (std::ranges::none_of(code, [](const auto& i) { return i.opcode == Op::Umull; })) return false;
     std::vector<machine::Instruction> out;
@@ -212,11 +169,6 @@ bool extend_products(machine::Function& f, machine::Block& block, const std::vec
                     std::ranges::any_of(mul.uses, [&](auto r) {
                         return r.kind != machine::RegisterKind::Virtual || r == i.defs[0] || r == i.defs[1];
                     })) break;
-                if (!t16) {
-                    if (i.uses[1] != mul.uses[1] || i.uses.size() != 2) break;
-                    const auto n = constants[i.uses[1].id];
-                    if (std::popcount(n) != 2 || !(n & 3)) break;
-                }
                 i.defs[1] = add.defs[0];
                 for (auto r : mul.uses) {
                     i.uses.push_back(r);
@@ -224,13 +176,6 @@ bool extend_products(machine::Function& f, machine::Block& block, const std::vec
                 }
                 j += 2;
                 changed = true;
-            }
-            if (i.uses.size() == 4 && i.uses[1] == i.uses[3]) {
-                const auto n = constants[i.uses[1].id];
-                if (std::popcount(n) == 2 && (n & 3)) {
-                    scaled_pair(f, out, i, i.uses[0], i.uses[2], n);
-                    continue;
-                }
             }
             if (i.uses.size() > 2) i.opcode = Op::LongProduct;
         }
@@ -410,7 +355,7 @@ bool combine_products(machine::Function& f, const Subtarget& cpu, OptimizationGo
         std::erase_if(block.instructions, [](const auto& i) {
             return i.kind == InstructionKind::Target && i.opcode.empty();
         });
-        changed |= extend_products(f, block, uses, state.t16, constants);
+        if (state.t16) changed |= extend_products(block, uses);
         changed |= scale_words(f, block, cpu, goal, constants, uses, depths);
         if (state.t16) continue;
         changed |= accumulate_products(block, uses, low_products, zero, Encoding::dsp(cpu));

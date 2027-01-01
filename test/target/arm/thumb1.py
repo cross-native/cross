@@ -299,7 +299,8 @@ assert code_lines(check(division, "-O2").encode()) == code_lines(check(division,
 check(division, "-O2", "-ffixed-r4", "-ffixed-r8", "-ffixed-r9")
 check(division, "-O2", "-fno-wide-digit-division")
 
-# Two products for the low word including carry, one for the high word.
+# Two products for the low word including carry, one for the high word,
+# and none for a factor next to a power of two.
 products = check(source / "long_products.x", "-O2")
-for name in ("triple", "halfword"):
-    assert products.split(name + ":")[1].split(".size")[0].count("muls") == 3
+for name, count in {"thousand": 3, "triple": 0, "halfword": 0}.items():
+    assert products.split(name + ":")[1].split(".size")[0].count("muls") == count

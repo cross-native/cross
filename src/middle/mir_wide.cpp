@@ -1,10 +1,12 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "middle/mir_mul_div.hpp"
 #include "middle/mir_transform.hpp"
 #include "middle/mir_share.hpp"
 
 #include "common/diagnostic.hpp"
+#include "common/integer_semantics.hpp"
 #include "common/options.hpp"
 #include "target/subtarget.hpp"
 #include "target/target.hpp"
@@ -525,7 +527,7 @@ private:
         // Join a pair at insertion and split it again at extraction.
         if (value.kind == ValueKind::Splat || value.kind == ValueKind::InsertElement ||
             value.kind == ValueKind::ExtractElement)
-            return subtarget_.target().select_pair_arithmetic && half_bits_ == subtarget_.selected_integer_bits();
+            return pairs();
         if (value.kind != ValueKind::Cast) return false;
         const auto selected = subtarget_.selected_integer_bits();
         switch (value.cast) {
@@ -854,19 +856,24 @@ private:
     ValueId join(ValueId id) {
         if (kept_.contains(id.value)) return id;
         const auto original = function_.values[id.value].type;
-        const auto type = representation(original);
-        const auto pair = halves(id);
+        return cast(CastOperation::Reinterpret, original, join(representation(original), halves(id)));
+    }
+
+    ValueId join(hir::TypeId type, Pair pair) {
         const auto low = constant_of(pair.low);
         const auto high = constant_of(pair.high);
-        if (low && high)
-            return cast(CastOperation::Reinterpret, original,
-                        constant(type, bit_or(*low, shift_left(*high, half_bits_))));
+        if (low && high) return constant(type, bit_or(*low, shift_left(*high, half_bits_)));
         const auto low_value = cast(CastOperation::ZeroExtend, type, pair.low);
         const auto high_value = cast(CastOperation::ZeroExtend, type, pair.high);
         const auto shift = constant(type, UInt128{half_bits_});
         const auto upper = binary(BinaryOperation::ShiftLeft, type, high_value, shift);
-        const auto bits = binary(BinaryOperation::BitOr, type, low_value, upper);
-        return cast(CastOperation::Reinterpret, original, bits);
+        return binary(BinaryOperation::BitOr, type, low_value, upper);
+    }
+
+    // Whether the selector computes pairs of the register width whole,
+    // through its carry flag.
+    bool pairs() const {
+        return subtarget_.target().select_pair_arithmetic && half_bits_ == subtarget_.selected_integer_bits();
     }
 
     hir::TypeId representation(hir::TypeId type) const {
@@ -1012,12 +1019,64 @@ private:
         return high;
     }
 
+    // x * 2^s (2^k + 1) or x * 2^s (2^k - 1) as shifts and one sum or
+    // difference, where the two words of the product take longer.
+    std::optional<Pair> scaled(Pair x, Pair factor) {
+        const auto low = constant_of(factor.low), high = constant_of(factor.high);
+        if (!options_.tree_slsr || !low || !high || *low == UInt128{}) return std::nullopt;
+        const auto value = bit_or(*low, shift_left(*high, half_bits_));
+        const auto zeros = count_trailing_zeros(value, 2 * half_bits_);
+        const auto odd = shift_right(value, zeros);
+        const auto exponent = [&](UInt128 n) -> std::optional<unsigned> {
+            if (bit_and(n, subtract(n, UInt128{1})) != UInt128{}) return std::nullopt;
+            return count_trailing_zeros(n, 2 * half_bits_);
+        };
+        const auto above = exponent(subtract(odd, UInt128{1}));
+        const auto shift = above ? above : exponent(cross::add(odd, UInt128{1}));
+        if (!shift || *shift >= 2 * half_bits_) return std::nullopt;
+
+        using O = CostedIntegerOperation;
+        const bool speed = options_.optimize_for == OptimizationGoal::Speed;
+        const auto price = [&](O op, const IntegerOperationCostQuery& query) {
+            return speed ? subtarget_.integer_operation_cost(op, query)
+                         : subtarget_.integer_operation_instructions(op, query);
+        };
+        const auto& model = subtarget_.target().cost_model;
+        const unsigned carried = model.carry_flag ? 2 : 4;
+        const unsigned shifts = model.shifted_operand && model.shifted_operand(subtarget_) ? 3 : 4;
+        const auto moved = [&](unsigned n) { return !n ? 0U : n == 1 ? carried : shifts; };
+        if (const auto wide = price(O::MultiplyHigh, {half_bits_, false})) {
+            // The upper word of x needs a product and an addition of its own,
+            // unless it only repeats a sign. The factor must be formed.
+            const auto plan = plan_constant_multiplication(subtarget_, options_, half_bits_, false, low->low, false);
+            const auto word = plan ? plan->operations : price(O::Multiply, {half_bits_, false, low->low}).value_or(1);
+            const bool joint = model.long_product && model.long_product(subtarget_);
+            const auto words = sign_extended(x) || is_constant(x.high, {}) ? 1U : 2U;
+            if (moved(*shift) + carried + moved(zeros) >= *wide + words + (words - joint) * word) return std::nullopt;
+        }
+        const auto combine = [&](BinaryOperation op, Pair a, Pair b) {
+            if (!pairs()) return op == BinaryOperation::Add ? sum(a, b) : difference(a, b);
+            const auto type = *module_.builtin(half_bits_ == 64 ? BuiltinType::U128 : BuiltinType::U64);
+            const auto left = join(type, a);
+            const auto whole = binary(op, type, left, join(type, b));
+            split(whole);
+            return halves_.at(whole.value);
+        };
+        const auto move = [&](Pair y, unsigned n) {
+            return n == 1 ? combine(BinaryOperation::Add, y, y) : shift_constant(BinaryOperation::ShiftLeft, y, n);
+        };
+        const auto top = move(x, *shift);
+        return move(combine(above ? BinaryOperation::Add : BinaryOperation::Subtract, top, x), zeros);
+    }
+
     Pair product(Pair a, Pair b) {
         // Once split, the high product hides a shift spanning both words.
         if (const auto bit = power_of_two(b))
             return shift_constant(BinaryOperation::ShiftLeft, a, *bit);
         if (const auto bit = power_of_two(a))
             return shift_constant(BinaryOperation::ShiftLeft, b, *bit);
+        if (const auto pair = scaled(a, b)) return *pair;
+        if (const auto pair = scaled(b, a)) return *pair;
         // A halfword times a word needs two low products. The carry
         // from the lower one fits above the second product.
         if (half_bits_ == 32 && !subtarget_.integer_operation_cost(
@@ -1390,7 +1449,7 @@ private:
         // Pair targets can keep the compact restoring loop at size goals
         // and still use a native divide for two word-sized magnitudes.
         const bool narrow = options_.optimize_for == OptimizationGoal::Size &&
-            subtarget_.target().select_pair_arithmetic && half_bits_ == subtarget_.selected_integer_bits() &&
+            pairs() &&
             subtarget_.integer_operation_cost(CostedIntegerOperation::Divide, half_divide);
         // The restoring loop produces both results too. Reuse them before
         // its control flow separates a quotient from a following remainder.
@@ -2545,11 +2604,9 @@ private:
     }
 
     void process(ValueId id) {
-        const bool pairs = subtarget_.target().select_pair_arithmetic &&
-            half_bits_ == subtarget_.selected_integer_bits();
         auto value = function_.values[id.value];
         // The carry of an addition takes the top bit of the low half along.
-        if (pairs && value.kind == ValueKind::Binary && value.binary == BinaryOperation::ShiftLeft &&
+        if (pairs() && value.kind == ValueKind::Binary && value.binary == BinaryOperation::ShiftLeft &&
             wide(value.type) && is_constant(halves(value.operands[1]).low, UInt128{1})) {
             value.binary = BinaryOperation::Add;
             value.operands[1] = value.operands[0];
@@ -2600,7 +2657,7 @@ private:
         const auto larger = [&](hir::TypeId type) {
             return integer_bits(type) > 2 * half_bits_;
         };
-        const bool pair_arithmetic = pairs &&
+        const bool pair_arithmetic = pairs() &&
             ((value.kind == ValueKind::Binary &&
               (value.binary == BinaryOperation::Add || value.binary == BinaryOperation::Subtract ||
                is_comparison(value.binary))) ||

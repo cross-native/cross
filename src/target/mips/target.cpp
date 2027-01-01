@@ -1041,6 +1041,7 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
     // The models give the instruction table.
     result.instruction_model = &instruction_model;
     result.cost_model.equality_branch = true;
+    result.cost_model.long_product = [](const Subtarget& cpu) { return !mips::release6(cpu); };
     result.cost_model.register_pressure = register_pressure;
     result.native_vector_widths = {{128, "mmi-vectors", "", 32, true, 0}};
     result.native_vectors_available = mmi_vectors;

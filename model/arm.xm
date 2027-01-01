@@ -341,6 +341,7 @@ cpu "generic" {
     architecture = "arm";
     features = ["a32"];
     issue_width = 1;
+    instruction "bx" { latency = 3; }
     schedule = ["alu=1", "load=3", "multiply=5", "branch-penalty=3", "multiple-setup=2"];
 }
 cpu "armv4t" { architecture = "arm"; inherits = "generic"; }

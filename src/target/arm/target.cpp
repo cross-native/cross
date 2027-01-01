@@ -381,6 +381,8 @@ TargetInfo make_target() {
                 model.floating.registers.push_back(reg.name);
         return model;
     };
+    result.cost_model.carry_flag = true;
+    result.cost_model.long_product = [](const Subtarget& cpu) { return !arm::Encoding(cpu).t16; };
     result.cost_model.cheaper_zero_branch = true;
     result.cost_model.shifted_operand = [](const Subtarget& cpu) {
         return arm::Encoding(cpu).shift_operand(false);

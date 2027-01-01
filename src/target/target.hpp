@@ -1182,6 +1182,11 @@ struct TargetCostModel {
     bool indexed_double_literal_select{};
     // A register-zero branch saves the comparison needed for an arbitrary bound.
     bool cheaper_zero_branch{};
+    // The second instruction of a sum of two registers each reads the carry
+    // of the first. Otherwise a comparison computes it.
+    bool carry_flag{};
+    // One multiplication gives both words of a product.
+    bool (*long_product)(const Subtarget&){};
     // Branches on the equality of two registers without a comparison.
     bool equality_branch{};
     // A register of its own counts the passes of a loop without calls.
