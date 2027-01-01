@@ -876,6 +876,8 @@ struct IssuedOp {
     unsigned latency{}, issue{};
     bool memory{}, store{}, ordered{}, multiply{}, ordinary_load{};
     IssueClass kind{};
+    bool bus_load{}, bus_store{};
+    unsigned flag_reads{}, flag_writes{};
     unsigned width{1};
 };
 
@@ -912,7 +914,7 @@ private:
 IssueClass issue_class(const IssuedInstruction& word, const IssuedOp& op) {
     using enum IssueClass;
     if (word.mnemonic == "eret") return Eret;
-    if (word.flow != WordFlow::Next) return Branch;
+    if (word.flow != WordFlow::Next || word.mnemonic == "break") return Branch;
     if (word.opcode == Instruction::Sync) return Sync;
     if (!word.form) return Alu;
     const auto& form = *word.form;
@@ -923,7 +925,9 @@ IssueClass issue_class(const IssuedInstruction& word, const IssuedOp& op) {
         });
     };
     if (std::ranges::find(form.features, "rsp") != form.features.end()) {
-        if (has_register(OperandTypeId::Cp0)) return Cop0;
+        if (std::ranges::any_of(form.operands, [](const auto& field) {
+                return field.type.id == static_cast<unsigned>(OperandTypeId::Cp0);
+            })) return Cop0;
         return op.memory ? Memory : has_register(OperandTypeId::Gpr) ? Move2 : Cop2;
     }
     if (std::ranges::find(form.features, "vu0") != form.features.end()) {
@@ -953,28 +957,42 @@ class PairClock {
 public:
     explicit PairClock(const Subtarget& cpu) : pipes_(cpu) {}
 
-    unsigned start(const IssuedOp& op) const {
-        auto at = (previous_ & op.itself.writes).any() ? cycle() : 0U;
+    IssueTime probe(const IssuedOp& op) const {
+        unsigned ready = 0;
         for (std::size_t i = 0; i < ready_.size(); ++i)
-            if (op.itself.reads.test(i)) at = std::max(at, ready_[i]);
-        return pipes_.start(op.kind, at);
+            if (op.itself.reads.test(i)) ready = std::max(ready, ready_[i]);
+        const bool conflict = (previous_ & (op.itself.reads | op.itself.writes)).any() ||
+            (flags_ & (op.flag_reads | op.flag_writes));
+        return pipes_.start(op.kind, ready, conflict, op.bus_store);
     }
 
-    void issue(const IssuedOp& op) {
-        auto at = start(op);
-        pipes_.issue(op.kind, at, op.issue - op.width + 1);
+    unsigned start(const IssuedOp& op) const { return probe(op).at; }
+
+    IssueTime issue(const IssuedOp& op) {
+        const auto time = probe(op);
+        const auto shift = time.paired ? time.at + 1 - cycle() : 0;
+        pipes_.issue(op.kind, time, op.issue - op.width + 1, op.bus_load, op.bus_store);
         // A two-word LI builds its result in place.
-        if (op.width > 1) pipes_.issue(op.kind, at + 1, 1);
+        if (op.width > 1) pipes_.issue(op.kind, {time.at + 1}, 1, false, false);
+        for (std::size_t i = 0; i < ready_.size(); ++i) {
+            if (shift && previous_.test(i)) ready_[i] += shift;
+            if (op.itself.writes.test(i)) {
+                const auto ready = time.at + op.latency;
+                ready_[i] = pipes_.cost(IssueClass::Lockstep) ? std::max(ready_[i], ready) : ready;
+            }
+        }
         previous_ = op.itself.writes;
-        for (std::size_t i = 0; i < ready_.size(); ++i)
-            if (previous_.test(i)) ready_[i] = at + op.latency;
+        flags_ = op.flag_writes;
+        return time;
     }
 
+    void taken(unsigned pc) { pipes_.taken(pc); }
     unsigned cycle() const { return pipes_.cycle(); }
 
 private:
     PairIssue pipes_;
     IssuedUnits previous_;
+    unsigned flags_{};
     std::array<unsigned, IssuedUnits{}.size()> ready_{};
 };
 
@@ -999,6 +1017,41 @@ IssuedOp issued_op(const Subtarget& subtarget, const IssuedInstruction& word, bo
     if constexpr (Pairs) {
         op.kind = issue_class(word, op);
         op.width = word.width;
+        const bool move = (op.kind == IssueClass::Cop0 || op.kind == IssueClass::Move2) &&
+            PairIssue(subtarget).cost(IssueClass::MoveAccess);
+        op.bus_load = move || (op.kind == IssueClass::Memory && !op.store);
+        op.bus_store = move || (op.kind == IssueClass::Memory && op.store);
+        if (subtarget.has_feature(Feature::Rsp)) {
+            // The allocator orders all implicit state. Only flag ports
+            // interlock a pair, and control transfers select a single flag.
+            const auto flags = [](IssuedUnits units) {
+                return static_cast<unsigned>((units >> (rsp_storage + 3)).to_ulong()) & 7;
+            };
+            op.flag_reads = flags(op.all.reads);
+            op.flag_writes = flags(op.all.writes);
+            if (op.kind == IssueClass::Move2 && (op.flag_reads || op.flag_writes)) {
+                const auto selected = 1U << (word.field(1).back() - '0');
+                op.flag_reads &= selected;
+                op.flag_writes &= selected;
+            }
+            if (op.kind == IssueClass::Cop2) {
+                // The compare/merge group tests both carry and compare
+                // ports, including the one a particular form preserves.
+                if (op.flag_reads & 2 || op.flag_writes & 2) op.flag_writes |= 3;
+                if (word.mnemonic == "vabs") op.flag_writes |= 1;
+                op.flag_reads |= op.flag_writes;
+            }
+            if (word.form && !word.form->operands.empty() &&
+                word.form->operands.front().type.memory_bits == 128 &&
+                word.form->operands.front().type.id == static_cast<unsigned>(OperandTypeId::RspVector)) {
+                auto& units = op.store ? op.itself.reads : op.itself.writes;
+                for (unsigned base = fpr_physical_base; base < fcc0.value; base += 8)
+                    if (units.test(base))
+                        for (unsigned i = 1; i < 8; ++i) units.set(base + i);
+                op.all.reads |= op.itself.reads;
+                op.all.writes |= op.itself.writes;
+            }
+        }
         op.ordinary_load = op.memory && !op.store && word.effects.ordinary_load;
     }
     op.multiply = word.effects.fp_multiply;
@@ -1006,6 +1059,34 @@ IssuedOp issued_op(const Subtarget& subtarget, const IssuedInstruction& word, bo
     op.issue = std::max(1U, cost.issue) + word.width - 1;
     return op;
 }
+
+// Word addresses survive reordering within a region. A backward edge
+// describes the next iteration, including the branch and its actual slot.
+struct IssueLayout {
+    std::vector<unsigned> pc;
+    std::unordered_map<std::string_view, std::size_t> labels;
+
+    explicit IssueLayout(std::span<const PlannedCode> code) {
+        unsigned offset = 0;
+        for (const auto& record : code) {
+            if (const auto* label = std::get_if<PlannedLabel>(&record))
+                labels[label->name] = pc.size();
+            pc.push_back(offset);
+            if (const auto* word = std::get_if<IssuedInstruction>(&record)) offset += 4 * word->width;
+            if (const auto* data = std::get_if<LayoutDirective>(&record)) {
+                if (data->new_part) offset = 0;
+                offset = ((offset + data->alignment - 1) & -data->alignment) + data->bytes;
+            }
+        }
+    }
+
+    std::optional<std::size_t> target(const IssuedInstruction& word) const {
+        if (word.targets.size() != 1) return {};
+        const auto it = labels.find(word.targets.front());
+        if (it == labels.end()) return {};
+        return it->second;
+    }
+};
 
 bool has_slot(WordFlow flow) {
     return flow == WordFlow::Conditional || flow == WordFlow::Annulled ||
@@ -1038,6 +1119,12 @@ static void schedule_words(HazardPass& hazards, const Subtarget& subtarget, bool
             word.form->control == InstructionControlEffect::None &&
             word.operands.find("%pcrel") == word.operands.npos && word.operands.find("$fcc") == word.operands.npos;
     };
+    std::optional<IssueLayout> layout;
+    if constexpr (Pairs) {
+        const PairIssue pipes(subtarget);
+        if (pipes.cost(IssueClass::TargetAlign) || pipes.cost(IssueClass::TakenDelay))
+            layout.emplace(words);
+    }
     std::vector<bool> movable(words.size()), slot(words.size());
     std::vector<PlannedCode> kept;
     // Without the interlock, a word that may follow a coprocessor transfer
@@ -1074,7 +1161,7 @@ static void schedule_words(HazardPass& hazards, const Subtarget& subtarget, bool
         // The words that run right before and after these.
         auto entry = initial;
         auto first = begin;
-        while (first > 0 && begin - first < 3) {
+        while (first > 0 && begin - first < (layout ? 8U : 3U)) {
             const auto* word = get(first - 1);
             if (!word || (word->flow != WordFlow::Next && word->flow != WordFlow::Conditional) ||
                 (slot[first - 1] && get(first - 2) && get(first - 2)->flow != WordFlow::Conditional)) break;
@@ -1083,12 +1170,17 @@ static void schedule_words(HazardPass& hazards, const Subtarget& subtarget, bool
         if (first != begin && guarded(*get(begin - 1))) continue;
         for (; first < begin; ++first) entry.issue(issued_op<Pairs>(subtarget, *get(first), ordered_traps));
         std::vector<IssuedOp> after;
-        for (auto i = end; i < words.size() && after.size() < 3; ++i) {
+        std::optional<std::size_t> taken;
+        for (auto i = end; i < words.size() && (after.size() < 3 || (layout && slot[i])); ++i) {
             if (std::holds_alternative<LayoutDirective>(words[i])) break;
             const auto* word = get(i);
             if (!word) continue;
             after.push_back(issued_op<Pairs>(subtarget, *word, ordered_traps));
             if (word->flow == WordFlow::Next && !slot[i]) continue;
+            if (layout && has_slot(word->flow)) {
+                auto target = layout->target(*word);
+                if (target && (*target < i || word->flow == WordFlow::Jump)) taken = target;
+            }
             if (slot[i] || word->flow == WordFlow::Annulled || !has_slot(word->flow)) break;
         }
         if (end < words.size() && get(end) && guarded(*get(end))) continue;
@@ -1100,6 +1192,22 @@ static void schedule_words(HazardPass& hazards, const Subtarget& subtarget, bool
             auto clock = entry;
             for (const auto i : order) clock.issue(ops[i]);
             for (const auto& op : after) clock.issue(op);
+            if constexpr (Pairs) {
+                if (taken) {
+                    clock.taken(layout->pc[*taken]);
+                    // Include enough of the successor for a late result
+                    // in the slot and a missed first pair to matter.
+                    unsigned issued = 0;
+                    for (auto i = *taken; i < words.size() && issued < 8; ++i) {
+                        if (std::holds_alternative<LayoutDirective>(words[i])) break;
+                        if (!get(i)) continue;
+                        if (i >= begin && i < end) clock.issue(ops[order[i - begin]]);
+                        else clock.issue(issued_op<true>(subtarget, *get(i), ordered_traps));
+                        ++issued;
+                        if (slot[i]) break;
+                    }
+                }
+            }
             return clock.cycle();
         };
         std::vector<unsigned> best(count);

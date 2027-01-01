@@ -801,7 +801,10 @@ IssuedRegisters issued_registers(const Subtarget& subtarget, const IssuedInstruc
     };
     collect(form.writes, "condition-write", result.writes);
     collect(form.reads, "condition-read", result.reads);
-    for (const auto index : form.keeps) add_operand(index, result.reads);
+    // A partial vector write leaves the other lanes untouched. It
+    // orders with earlier writes but does not wait for their results.
+    if (!subtarget.has_feature(Feature::Rsp))
+        for (const auto index : form.keeps) add_operand(index, result.reads);
     for (std::size_t i = 0; i < word.field_ends.size(); ++i) {
         if (form.operands[i].type.kind != OperandKind::Memory) continue;
         const auto text = word.field(i);

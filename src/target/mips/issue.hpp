@@ -13,7 +13,9 @@ namespace cross::mips::detail {
 enum class IssueClass : unsigned {
 #define PIPE(id, name) id,
 #define PAIR(first, second, name) first##second,
+#define RULE(id, name, max) id,
 #include "target/mips/schedule.def"
+#undef RULE
 #undef PAIR
 #undef PIPE
 };
@@ -22,47 +24,90 @@ inline bool pair_schedule(const Subtarget& cpu) {
     return cpu.issue_width() == 2 && !cpu.schedule().empty();
 }
 
-// The second word can use either free pipe. If it must wait, it
-// becomes the first word of the next cycle.
+struct IssueTime {
+    unsigned at{}, memory_wait{};
+    bool paired{};
+};
+
+// A second word either fits the open cycle or starts a new one. In
+// lockstep mode a legal pair waits together for both sets of inputs.
 class PairIssue {
 public:
     explicit PairIssue(const Subtarget& cpu) : costs_(cpu.schedule()) {}
 
-    unsigned start(IssueClass kind, unsigned ready) const {
+    unsigned cost(IssueClass key) const { return costs_[index(key)]; }
+
+    IssueTime start(IssueClass kind, unsigned ready, bool conflict, bool store) const {
         ready = std::max(ready, available_[index(kind)]);
-        if (open_ && ready < next_ && pair(first_, kind)) return next_ - 1;
-        return std::max(next_, ready);
+        const auto join = open_ && !conflict && pair(first_, kind);
+        const auto probe = [&](bool paired) {
+            const auto start = std::max(paired ? last_ : next_, ready);
+            auto at = start;
+            if (store || (paired && store_)) {
+                const auto blocked = paired ? blocked_ : blocked_ | load_;
+                while (at - last_ < 32 && (blocked & (1U << (at - last_)))) ++at;
+            }
+            return IssueTime{at, at - start, paired};
+        };
+        if (join) {
+            const auto together = probe(true);
+            if (together.at == last_ || cost(IssueClass::Lockstep)) return together;
+        }
+        return probe(false);
     }
 
-    void issue(IssueClass kind, unsigned at, unsigned interval) {
+    void issue(IssueClass kind, IssueTime time, unsigned interval, bool load, bool store) {
+        const auto [at, wait, paired] = time;
+        if (paired && interval_ > 1) available_[index(first_)] = at + interval_;
         if (interval > 1) available_[index(kind)] = at + interval;
-        open_ = at >= next_;
-        next_ = at + (open_ ? 1U : pair(first_, kind));
+        if (const auto distance = cost(IssueClass::LoadDistance)) {
+            // Bit i blocks a store i cycles after last_. Keep the open
+            // load separate until the pair's actual issue time is known.
+            if (!paired) blocked_ |= load_;
+            blocked_ = at - last_ >= 32 ? 0 : blocked_ >> (at - last_);
+            load_ = load || (paired && load_) ? 1U << distance : 0;
+            store_ = store;
+        }
+        next_ = at + (paired ? pair(first_, kind) : 1U);
+        last_ = at;
+        interval_ = interval;
+        const auto branch = kind == IssueClass::Branch && cost(IssueClass::BranchLast);
+        open_ = !paired && !branch && !slot_ && !single_;
+        slot_ = branch;
+        single_ = false;
         first_ = kind;
+    }
+
+    void taken(unsigned pc) {
+        next_ += cost(IssueClass::TakenDelay);
+        open_ = false;
+        single_ = pc & ((1U << cost(IssueClass::TargetAlign)) - 1);
     }
 
     unsigned cycle() const { return next_; }
 
-private:
-    static constexpr unsigned index(IssueClass kind) { return static_cast<unsigned>(kind); }
-
     unsigned pair(IssueClass a, IssueClass b) const {
-        if ((costs_[index(a)] | costs_[index(b)]) != 3) return 0;
+        if ((cost(a) | cost(b)) != 3) return 0;
         using enum IssueClass;
 #define PIPE(id, name)
 #define PAIR(first, second, name)                                                       \
         if ((a == first && b == second) || (a == second && b == first))                \
-            return costs_[index(first##second)];
+            return cost(first##second);
+#define RULE(id, name, max)
 #include "target/mips/schedule.def"
+#undef RULE
 #undef PAIR
 #undef PIPE
         return 1;
     }
 
+private:
+    static constexpr unsigned index(IssueClass kind) { return static_cast<unsigned>(kind); }
+
     std::span<const unsigned> costs_;
     std::array<unsigned, static_cast<unsigned>(IssueClass::Wide) + 1> available_{};
-    unsigned next_{};
-    bool open_{};
+    unsigned next_{}, last_{}, interval_{}, blocked_{}, load_{};
+    bool open_{}, store_{}, slot_{}, single_{};
     IssueClass first_{};
 };
 

@@ -2822,6 +2822,26 @@ of the instructions makes no difference. All other combinations that
 fit the pipes have cost 1. These costs describe timing only. Restrictions
 on the contents of a delay slot still apply.
 
+The following MIPS settings are optional and default to zero.
+
+* With `pair.lockstep=1` a pair waits together for either input. Otherwise
+  the first instruction can issue while the second waits. With
+  `pair.branch-last=1` a branch closes the cycle and its slot issues alone.
+* `store.load-distance` (0 to 31) blocks a store exactly that many cycles
+  after a load. Zero disables the restriction. With `store.cop-moves=1`
+  moves in the `cop0` and `move2` classes count as both loads and stores.
+* `taken.delay` (0 to 31) counts extra cycles after a taken branch's slot.
+  The first instruction at its destination must issue alone unless the
+  address is a multiple of 2 to the power `taken.pair-align` (0 to 6)
+  bytes. A value of 3 requires eight-byte alignment.
+
+On the RSP only vector computations use pipe 1. Vector loads and stores
+use `memory`, and vector register and flag transfers use `move2`. The
+first word of a pair cannot write a vector or flag register that the
+second reads or writes. A partial vector write preserves the other lanes
+without waiting for them. Accumulator and flag dependencies constrain
+motion independently of the latency of a vector result.
+
 PowerPC defines the following settings, from 1 to 255 unless stated
 otherwise.
 

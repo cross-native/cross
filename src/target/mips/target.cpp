@@ -681,7 +681,9 @@ const SubtargetTable subtargets{
     {
 #define PIPE(id, name) {"pipe." name, 1, 3},
 #define PAIR(first, second, name) {"pair." name, 0, 2},
+#define RULE(id, name, max) {name, 0, max, true},
 #include "target/mips/schedule.def"
+#undef RULE
 #undef PAIR
 #undef PIPE
     },

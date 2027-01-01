@@ -1667,6 +1667,22 @@ cpu "rsp" {
     architecture = "mips";
     features = ["mips1", "soft-float", "rsp", "load-interlocks",
                 "fpu-transfer-interlocks", "unaligned-access"];
+    issue_width = 2;
+    in_order = true;
+    schedule = ["pipe.alu=1", "pipe.branch=1", "pipe.memory=1", "pipe.sync=1",
+                "pipe.lzc=1", "pipe.eret=1", "pipe.sa=1", "pipe.cop0=1",
+                "pipe.cop1=1", "pipe.cop2=2", "pipe.move1=1", "pipe.move2=1",
+                "pipe.mac0=1", "pipe.mac1=1", "pipe.wide=1",
+                "pair.branch.branch=0", "pair.branch.eret=0",
+                "pair.cop1.move1=1", "pair.cop2.move2=1", "pair.wide.alu=1",
+                "pair.wide.lzc=1", "pair.wide.mac1=1",
+                "pair.lockstep=1", "pair.branch-last=1", "store.load-distance=2",
+                "store.cop-moves=1", "taken.delay=1", "taken.pair-align=3"];
+    instruction "lb" { latency = 3; }
+    instruction "lbu" { latency = 3; }
+    instruction "lh" { latency = 3; }
+    instruction "lhu" { latency = 3; }
+    instruction "lw" { latency = 3; }
     memory "imem" { size = 4096; holds = ["code"]; }
     memory "dmem" { size = 4096; holds = ["data"]; }
     operand_names = [
