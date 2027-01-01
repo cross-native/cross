@@ -101,6 +101,14 @@ bool MachineLowerer::atomic_hilo_operation(const machine::Instruction& instructi
 // among its clobbers.
 void MachineLowerer::preserve_hilo(machine::Function& function, std::size_t entry_copies) {
     if (release6(subtarget_)) return;
+    if (subtarget_.has_feature(Feature::Rsp)) {
+        fold_pointer_offsets(function);
+        machine::for_each_instruction(function, [&](const machine::Instruction& op) {
+            if (atomic_hilo_operation(op))
+                diagnostics_.error(op.location, "the RSP has no scalar multiply, divide or remainder instruction");
+        });
+        return;
+    }
     static constexpr std::array<std::string_view, 5> resources{"hi", "lo", "hi1", "lo1", "sa"};
     const auto count = subtarget_.has_feature(Feature::Mmi) ? resources.size() : 2U;
     const auto mask = [&](auto test) {

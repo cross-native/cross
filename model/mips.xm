@@ -3204,6 +3204,16 @@ profile "vr4300-o32" {
 
 # Threads of the N64 operating system run with FCSR.FS and the
 # invalid-operation enable set; the VR4300 traps on denormal operands.
+profile "n64-rsp" {
+    inherits = "mips-elf";
+    default_for = [];
+    mangling = "plain";
+    m.arch = "rsp";
+    m.tune = "rsp";
+    m.soft-float = true;
+    m.cmodel = "tiny";
+}
+
 profile "n64" {
     inherits = "vr4300-o32";
     minimum_protection_unit = 4096;

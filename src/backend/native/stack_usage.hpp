@@ -18,6 +18,6 @@ namespace cross::native {
 [[nodiscard]] std::string stack_usage_report(
     const hir::Module& module, const CompilerOptions& options,
     std::span<const mir::FunctionAssembly> functions,
-    const std::unordered_map<std::uint32_t, mir::StackUsage>& naked_stack);
+    const std::unordered_map<std::uint32_t, mir::StackUsage>& naked_stack, Diagnostics& diagnostics);
 
 } // namespace cross::native

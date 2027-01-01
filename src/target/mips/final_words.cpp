@@ -936,6 +936,8 @@ bool MachineLowerer::split_materialization(const machine::Function& function,
                 append_immediate(wide ? Opcode::Daddiu : Opcode::Addiu,
                                  target, {target}, symbol->addend);
             }
+        } else if (subtarget_.has_feature(Feature::Rsp) && options_.code_model == CodeModel::Tiny) {
+            append(Opcode::AddLo, target, {fixed(0, target.mode)}, {operand});
         } else {
             if (wide && options_.code_model == CodeModel::Large) {
                 append(Opcode::LuiHighest, target, {}, {operand});

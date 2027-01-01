@@ -811,6 +811,14 @@ if(BUILD_TESTING)
             LABELS feature.vectors feature.calls feature.frame feature.codegen isa.r5900 check.runtime
             SKIP_RETURN_CODE 77
             ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as>)
+        cross_target_tests(cross_frame_warning "${CMAKE_SOURCE_DIR}/test/backend/native/frame_warning.py"
+            ARCHS x86_64 aarch64 arm powerpc mips riscv
+            LABELS check.compile backend.native feature.driver feature.frame feature.warnings
+            ARGS $<TARGET_FILE:cross_cc>)
+        cross_target_tests(cross_rsp_programs "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/rsp_programs.py"
+            ARCHS mips
+            LABELS feature.codegen feature.linker feature.frame isa.rsp check.compile
+            ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_SOURCE_DIR}/model/rsp.ld")
         cross_target_tests(cross_rsp_assembler "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/rsp.py"
             ARCHS mips
             LABELS feature.assembler feature.model feature.vectors isa.rsp check.compile

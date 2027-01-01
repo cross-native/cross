@@ -136,6 +136,52 @@ version = 1)` sets a space-padded 20-byte title, four-byte game code
 (the PI bus word), `clock` and `release`. The two checksum words cover
 the full 1 MiB copied by IPL3.
 
+### Reality Signal Processor
+
+The [RSP](targets.md#nintendo-64-signal-processor) runs a separate program
+in IMEM. Profile `n64-rsp` selects big-endian MIPS, plain symbol names and
+`-mcmodel=tiny`. Code starts at 0x1000 and data at zero, so one signed
+low half suffices for an address. There is no startup code. For example,
+save this program as `add.x`.
+
+```text
+global u32 item = 123;
+[[section(".text.start")]]
+global void run() {
+    item += 3;
+    $::_break();
+}
+```
+
+```sh
+cc -mprofile=n64-rsp -O2 -Wframe-larger-than=0 -Werror -c add.x -o add.o
+ld -T model/rsp.ld -o imem=code.bin -o dmem=data.bin add.o
+```
+
+Load each file at byte zero of its memory, clear the rest of DMEM and
+start at PC zero. At the break the first word in DMEM is 126. The
+layout checks each 4096-byte bound including uninitialized objects.
+Set `$sp` to the top of reserved DMEM space before calling a function
+with a frame. A scalar product, quotient or remainder that still needs
+a multiply or divide instruction after optimization is an error.
+
+Overlays can share an IMEM address. In a copy of the layout, select the
+resident text explicitly and add these images for sections `.filter`
+and `.transform`. Check that the resident code ends by 0x1800. Write
+the alternatives with `-o filter=filter.bin -o transform=transform.bin`
+and load one at IMEM byte 0x800 before calling it.
+
+```text
+image filter (.v = 0x1800, .p = 0) {
+    text { *(.filter) };
+    assert(.v <= 0x2000, "filter exceeds the overlay slot");
+}
+image transform (.v = 0x1800, .p = 0) {
+    text { *(.transform) };
+    assert(.v <= 0x2000, "transform exceeds the overlay slot");
+}
+```
+
 ## PlayStation
 
 A replacement exception vector can jump to a function declared

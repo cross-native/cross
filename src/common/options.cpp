@@ -120,6 +120,17 @@ bool parse_warning_spelling(std::string_view argument, CompilerOptions& options,
         value = false;
         body.remove_prefix(3);
     }
+    constexpr std::string_view frame = "frame-larger-than=";
+    if (body.starts_with(frame) && value) {
+        add_command_option(options, "w.frame-larger-than", std::string(body.substr(frame.size())),
+                           std::string(argument));
+        return true;
+    }
+    if (body == "frame-larger-than" && !value) {
+        add_command_option(options, "w.frame-larger-than", std::uint64_t{UINT32_MAX},
+                           std::string(argument));
+        return true;
+    }
     if (body.starts_with("error=")) {
         const auto name = body.substr(6);
         if (name.empty()) {
@@ -1086,6 +1097,9 @@ std::span<const OptionDefinition> common_option_definitions() {
          OptionCategory::CodeGeneration, false,
          OptionImplementation::Implemented,
          "place zero-valued static objects with the initialized data"},
+        {"w.frame-larger-than", {}, OptionValueKind::Unsigned,
+         std::uint64_t{UINT32_MAX}, {}, 0, UINT32_MAX, OptionCategory::Warning, false,
+         OptionImplementation::Implemented, "warn when a function frame exceeds this byte count"},
         {"f.stack-usage", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::CodeGeneration, false,
          OptionImplementation::Implemented,

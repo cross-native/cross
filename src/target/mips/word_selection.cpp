@@ -673,6 +673,8 @@ private:
     // Forms all of the address of `expression` in `result` except its low
     // part, which the returned address adds.
     Address absolute(R result, const Reference& expression) {
+        if (feature(Feature::Rsp) && options_.code_model == CodeModel::Tiny)
+            return {zero(), 0, with_relocation(expression, MipsRelocation::Lo)};
         const auto field = [&](O op, MipsRelocation kind, bool first) {
             auto& w = first ? word(op, {result}) : word(op, {result, result});
             reference(w, with_relocation(expression, kind));
@@ -801,7 +803,8 @@ private:
             // The access adds the low part where addresses combine, as in
             // naked code, outside the large model; a low part cannot always
             // reach both words of a pair.
-            const bool combine = (options_.combine_addresses || hir_.function(function_.source).naked) &&
+            const bool combine = (options_.combine_addresses || hir_.function(function_.source).naked ||
+                                  (feature(Feature::Rsp) && options_.code_model == CodeModel::Tiny)) &&
                 !large_model();
             if (!address_only && (!combine || (fp(data) && data.mode.bits > 32 && split_fp_access(load)))) {
                 add(result, address);

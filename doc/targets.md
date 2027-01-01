@@ -1210,7 +1210,7 @@ MIPS16 and microMIPS remain available only in assembly.
 | --- | --- | --- |
 | `-mabicalls` | off | Use [SVR4 abicalls](#mips-position-independent-code). PIC and PIE imply it unless explicitly disabled. |
 | `-mbranch-likely`, `-mcond-move`, `-mrotate` | off | Allow branch-likely, conditional move or rotate instructions on CPUs that have them. |
-| `-mcmodel=MODEL` small, large, tiny | small | Choose symbol reach. `large` requires a 64-bit address ABI and calls through registers. `tiny` requires Release 6. |
+| `-mcmodel=MODEL` small, large, tiny | small | Choose symbol reach. `large` requires a 64-bit address ABI and calls through registers. `tiny` uses a signed absolute low half on the RSP and requires Release 6 elsewhere. |
 | `-mfp32` | on | Pair 32-bit FPU registers for double precision. |
 | `-mfp64` | off | Use 64-bit FPU registers. Requires MIPS III or MIPS32 Release 2 or later. |
 | `-mfpxx` | off | Use the floating register convention common to both widths. Keep doubles in even registers. |

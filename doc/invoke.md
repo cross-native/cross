@@ -64,6 +64,7 @@ Use `-emit-gimple=rtl` for optimized GIMPLE input to GCC's RTL passes.
 
 | Option | Default | Effect |
 | --- | --- | --- |
+| `-Wframe-larger-than=N` | off | Warn for a stack use above N bytes in the stack report described below, or a dynamic allocation. Use `-Wno-frame-larger-than` to turn it off and `-Werror` to reject such functions. |
 | `-fstack-usage` | off | With `-S` or `-c` write a GCC-style stack report beside the output with suffix `.su`. |
 
 `-fstack-usage` writes one line per emitted function, in output order:

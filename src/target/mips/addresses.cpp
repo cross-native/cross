@@ -1138,6 +1138,7 @@ bool MachineLowerer::fold_pcrel_word_extensions(machine::Function& function) con
 }
 
 bool MachineLowerer::split_global_addresses(machine::Function& function) {
+    if (subtarget_.has_feature(Feature::Rsp) && options_.code_model == CodeModel::Tiny) return false;
     if (!options_.combine_addresses && !naked_) return false;
     bool changed = fold_data_base_addresses(function);
     if (!naked_) changed = fold_pcrel_word_extensions(function) || changed;

@@ -295,8 +295,8 @@ public:
                     "the large code model applies only to 64-bit address MIPS ABIs such as n64");
             }
         } else if (options.code_model == CodeModel::Tiny) {
-            if (!release6(subtarget))
-                diagnostics.command_error("the MIPS tiny code model needs Release 6 PC-relative instructions");
+            if (!release6(subtarget) && !subtarget.has_feature(Feature::Rsp))
+                diagnostics.command_error("the MIPS tiny code model needs Release 6 PC-relative instructions or the RSP");
         } else if (options.code_model != CodeModel::Small) {
             diagnostics.command_error("MIPS supports the small, large, and tiny code models");
         }
@@ -317,8 +317,8 @@ public:
                     diagnostics.error(function.location, "target disables the 64-bit register file required by the ABI");
                 else if (cpu.has_feature(Feature::FixR10000) && !cpu.has_feature(Feature::BranchLikely))
                     diagnostics.error(function.location, "-mfix-r10000 requires branch-likely instructions");
-                else if (options.code_model == CodeModel::Tiny && !release6(cpu))
-                    diagnostics.error(function.location, "the MIPS tiny code model needs Release 6 PC-relative instructions");
+                else if (options.code_model == CodeModel::Tiny && !release6(cpu) && !cpu.has_feature(Feature::Rsp))
+                    diagnostics.error(function.location, "the MIPS tiny code model needs Release 6 PC-relative instructions or the RSP");
                 if (diagnostics.errors()) return false;
             }
             // A per-function [[abi(...)]] selects transport, never the data

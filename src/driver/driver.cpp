@@ -2389,7 +2389,8 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 if (!entity.naked) continue;
                 const auto stack = native::verify_naked(body, hir_module, *target,
                     mir::naked_endpoints(entity, abi_endpoints(entity)), diagnostics);
-                if (group_options.stack_usage) naked_stack.emplace(body.source.value, stack);
+                if (group_options.stack_usage || resolved_unsigned(group_options, "w.frame-larger-than") < UINT32_MAX)
+                    naked_stack.emplace(body.source.value, stack);
             }
         }
         if (diagnostics.errors() != 0) return false;
@@ -2626,8 +2627,9 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                     output.row_prefixes.emplace_back(stem + ".cold", entity.location);
             }
         }
-        if (group_options.stack_usage && messages.errors() == 0)
-            output.stack_usage = native::stack_usage_report(hir_module, group_options, functions, naked_stack);
+        if ((group_options.stack_usage || resolved_unsigned(group_options, "w.frame-larger-than") < UINT32_MAX) &&
+            messages.errors() == 0)
+            output.stack_usage = native::stack_usage_report(hir_module, group_options, functions, naked_stack, messages);
         if (subtarget->object_format() == ObjectFormat::Elf &&
             resolved_bool(group_options, "f.emit-source-names")) {
             const auto record = [&](std::string_view link, std::string_view source, bool comdat = false) {
