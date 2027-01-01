@@ -660,15 +660,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 const auto& cpu = function.processor(subtarget);
                 const auto& loops = analyses.loops();
                 const auto& dom = analyses.dominators();
-                std::vector<std::pair<BlockId, BlockId>> entries;
-                if (options.move_loop_invariants && options.optimize_for == OptimizationGoal::Speed &&
-                    cpu.target().cost_model.base_displacement)
-                    entries = field_base_entries(function, hir_module, cpu, loops, dom);
-                const bool changed = canonicalize_loops(
-                    function, hir_module, cpu, options.floating_environment, loops, dom);
-                for (auto [from, to] : entries) insert_edge_block(function, from, to);
-                if (!entries.empty()) refresh_debug_bindings(function);
-                return changed || !entries.empty()
+                return canonicalize_loops(function, hir_module, cpu, options.floating_environment, loops, dom,
+                                          options.move_loop_invariants &&
+                                              options.optimize_for == OptimizationGoal::Speed)
                     ? PassResult::changed_cfg()
                     : PassResult::unchanged();
             });

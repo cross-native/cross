@@ -280,6 +280,7 @@ TargetInfo make_target() {
     result.cost_model.select_size_delta = &aarch64::select_size_delta;
     result.cost_model.carry_flag = true;
     result.cost_model.cheaper_zero_branch = true;
+    result.cost_model.zero_test_branch = [](const Subtarget&) { return true; };
     result.cost_model.bit_test_branch = aarch64::Instruction::Tbz;
     result.cost_model.conditional_branch = aarch64::Instruction::BEq;
     result.cost_model.multiply_add = aarch64::Instruction::Madd;

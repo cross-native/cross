@@ -24,7 +24,6 @@
 #include <cstdint>
 #include <map>
 #include <optional>
-#include <set>
 #include <span>
 #include <tuple>
 #include <unordered_map>
@@ -158,7 +157,8 @@ bool branch_compares(const ManagedFunction& function, const hir::Module& module,
     };
     const auto& costs = subtarget.target().cost_model;
     if (costs.equality_branch) return equality || ((rises || falls) && (zero(0) || zero(1)));
-    if (costs.cheaper_zero_branch) return (equality && (zero(0) || zero(1))) || (rises ? zero(1) : falls && zero(0));
+    if (costs.zero_test_branch && costs.zero_test_branch(subtarget))
+        return (equality && (zero(0) || zero(1))) || (rises ? zero(1) : falls && zero(0));
     return true;
 }
 
@@ -208,42 +208,6 @@ std::optional<std::int64_t> expensive_field_offset(
         return std::nullopt;
     return offset;
 }
-
-} // namespace
-
-// A conditional entry has nowhere to keep a shared base. Give the
-// invariant mover a preheader when the loop computes the same expensive
-// address more than once. Collect edges before canonicalizing the latches.
-std::vector<std::pair<BlockId, BlockId>> field_base_entries(
-    const ManagedFunction& function, const hir::Module& module,
-    const Subtarget& cpu, const LoopForest& forest, const DominatorTree& dom) {
-    std::vector<std::pair<BlockId, BlockId>> entries;
-    std::vector<std::optional<BlockId>> definitions;
-    for (const auto& loop : forest.loops()) {
-        if (loop.preheader || dom.root(loop.header)) continue;
-        const auto& preds = function.blocks[loop.header.value].predecessors;
-        const auto outside = [&](BlockId pred) { return !loop.blocks.contains(pred.value); };
-        const auto from = std::ranges::find_if(preds, outside);
-        if (from == preds.end() || std::ranges::count_if(preds, outside) != 1 ||
-            function.blocks[from->value].terminator.kind != TerminatorKind::ConditionalBranch) continue;
-        std::set<std::pair<std::uint32_t, std::int64_t>> bases;
-        const auto repeats = [&](ValueId id) {
-            const auto& value = function.values[id.value];
-            const auto offset = expensive_field_offset(function, value, module, cpu);
-            if (!offset || value.keep_in_loop) return false;
-            const auto base = value.operands.front().value;
-            if (definitions.empty()) definitions = value_definition_blocks(function);
-            if (!definitions[base] || loop.blocks.contains(definitions[base]->value)) return false;
-            return !bases.emplace(base, *offset).second;
-        };
-        if (std::ranges::any_of(loop.blocks, [&](auto b) {
-                return std::ranges::any_of(function.blocks[b].values, repeats);
-            })) entries.emplace_back(*from, loop.header);
-    }
-    return entries;
-}
-
-namespace {
 
 // Whether computing an invariant again in each pass costs more than
 // reloading it from the frame: a multiply, a select, a bit operation, a
@@ -785,6 +749,20 @@ bool move_loop_invariants(ManagedFunction& function,
              options.optimize_for == OptimizationGoal::MinimumSize);
         if (guards && !module.sample_profile && !moved.empty() && rare.empty())
             rare = rare_blocks(function, hir_module);
+        // Three tests of one value are a dispatch, which a table or a search
+        // of its own can replace while the value is at hand.
+        const auto dispatched = [&](ValueId id) -> std::optional<ValueId> {
+            const auto& test = function.values[id.value];
+            if (test.kind != ValueKind::Binary ||
+                (test.binary != BinaryOperation::Equal && test.binary != BinaryOperation::NotEqual) ||
+                !folded_integer_constant(function, hir_module, test.operands[1])) return std::nullopt;
+            if (!uses) uses.emplace(function);
+            if (!std::ranges::all_of(uses->uses(id), [](const ValueUse& use) { return use.kind == UseKind::Terminator; }))
+                return std::nullopt;
+            return test.operands[0];
+        };
+        std::unordered_map<std::uint32_t, unsigned> tests;
+        for (const auto id : moved) if (const auto value = dispatched(id)) ++tests[value->value];
         for (const auto id : moved) {
             if (keep_literals && rematerializable_invariant(function, id)) continue;
             // A loop need not amortize work on a path it usually skips.
@@ -851,6 +829,7 @@ bool move_loop_invariants(ManagedFunction& function,
             } else if (safely_loop_invariant(value, hir_module, subtarget)) {
                 if (!uses) uses.emplace(function);
                 if (tested_in_place(function, hir_module, subtarget, *uses, id)) continue;
+                if (const auto choice = dispatched(id); choice && tests[choice->value] >= 3) continue;
                 const bool expensive = costlier_than_reload(value, hir_module, subtarget) ||
                     (guards && expensive_field_offset(function, value, hir_module, subtarget));
                 (expensive ? roots : optional_roots).push_back(id);

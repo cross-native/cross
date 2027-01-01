@@ -231,7 +231,7 @@ check_jumps(table_disabled guarded_switch 1 -fno-thread-jumps)
 
 check_jumps(big interpret 4 -mtune=cortex-a57)
 check_jumps(little interpret 4 -mtune=cortex-a53)
-check_jumps(small_budget interpret 1 -fthread-jumps-limit=3)
+check_jumps(small_budget interpret 1 -fthread-jumps-limit=2)
 check_jumps(expensive interpret 1 -mtune=slow-load)
 check_jumps(cheap_miss interpret 1 -mtune=cheap-miss)
 check_jumps(inherited scatter 5 -mtune=cortex-a72)

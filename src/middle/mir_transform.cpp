@@ -2941,7 +2941,7 @@ bool sink_header_steps(ManagedFunction& function, const hir::Module& module,
 
 bool canonicalize_loops(ManagedFunction& function, const hir::Module& module, const Subtarget& subtarget,
                         const floating::Environment& environment, const LoopForest& forest,
-                        const DominatorTree& dominators) {
+                        const DominatorTree& dominators, bool preheaders) {
     bool changed = false;
     // Where arithmetic sets flags, one instruction can step a counter and
     // test its old value, unless a branch on zero needs no flags.
@@ -2957,6 +2957,19 @@ bool canonicalize_loops(ManagedFunction& function, const hir::Module& module, co
     for (const auto& loop : forest.loops()) {
         if (!shares_counter(function, loop)) continue;
         (void)join_predecessors(function, loop.header, loop.latches);
+        changed = true;
+    }
+    // Invariant values need a block that every way into the loop passes.
+    if (preheaders) for (const auto& loop : forest.loops()) {
+        if (loop.preheader || dominators.root(loop.header)) continue;
+        std::vector<BlockId> outside;
+        for (const auto from : function.blocks[loop.header.value].predecessors)
+            if (!loop.blocks.contains(from.value) && from.value < dominators.block_count()) outside.push_back(from);
+        if (outside.empty() || std::ranges::any_of(outside, [&](BlockId from) {
+                const auto kind = function.blocks[from.value].terminator.kind;
+                return kind != TerminatorKind::Branch && kind != TerminatorKind::ConditionalBranch;
+            })) continue;
+        (void)join_predecessors(function, loop.header, outside);
         changed = true;
     }
     if (changed) refresh_debug_bindings(function);

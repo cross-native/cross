@@ -9,14 +9,9 @@
 #include <optional>
 #include <span>
 #include <unordered_map>
-#include <utility>
 #include <vector>
 
 namespace cross::mir {
-
-std::vector<std::pair<BlockId, BlockId>> field_base_entries(
-    const ManagedFunction& function, const hir::Module& module,
-    const Subtarget& cpu, const LoopForest& forest, const DominatorTree& dom);
 
 std::optional<BlockId> guard_loop_entry(ManagedFunction& function,
                                         const hir::Module& hir_module,

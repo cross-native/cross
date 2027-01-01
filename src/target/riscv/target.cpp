@@ -176,6 +176,7 @@ TargetInfo make_target() {
         return model;
     };
     t.cost_model.cheaper_zero_branch = true;
+    t.cost_model.zero_test_branch = [](const Subtarget&) { return true; };
     t.cost_model.base_displacement = [](std::uint64_t, std::int64_t n) { return n >= -2048 && n < 2048; };
     t.cost_model.indexed_address = [](const Subtarget& cpu, std::uint64_t scale, unsigned) {
         return scale == 1 || (cpu.has_feature("zba") && (scale == 2 || scale == 4 || scale == 8)) ? 1U : 2U;

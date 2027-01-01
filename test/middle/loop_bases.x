@@ -93,6 +93,21 @@ global u32 distant(struct Table *t, const u8 *codes, u32 count, u32 sum) {
     return sum + a + b + c + d + e + f;
 }
 
+// Two ways lead into the loop. What it does not change leaves it all the same.
+[[noinline, runtime_only]]
+global u32 joined(const u32 *a, const u32 *end, u32 key, u32 mode) {
+    u32 sum = 0;
+    if (mode == 3) {
+        if (*a == 9) ++a;
+        else sum = 7;
+    }
+    while (a < end - 3) {
+        sum += *a * (key ^ mode);
+        a += (sum & 3) + 1;
+    }
+    return sum;
+}
+
 static struct Table pages;
 
 // The destination may read bytes written earlier in this walk.
@@ -105,6 +120,9 @@ global u8 *walk(u8 *dst, const u8 *src, u32 count) {
 }
 
 global i32 test_main() {
+    const u32 words[] = { 9, 2, 5, 7, 1, 8, 3, 6, 4, 11, 13, 2 };
+    if (joined(words, words + 12, 6, 3) != 35 || joined(words + 1, words + 12, 6, 3) != 102 ||
+        joined(words, words + 12, 6, 1) != 140) return 14;
     u8 bytes[7] = {3, 5};
     if (walk(bytes, bytes, 0) != bytes) return 12;
     if (walk(bytes + 2, bytes, 5) != bytes + 7 || bytes[6] != 3 || bytes[5] != 5) return 13;

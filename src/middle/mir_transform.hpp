@@ -83,11 +83,13 @@ BlockId insert_edge_block(ManagedFunction& function, BlockId from, BlockId to);
 // distinct labels may share an address.
 [[nodiscard]] bool merge_label_entries(ManagedFunction& function);
 // Gives each loop the shape that the loop passes look for: one backedge,
-// and steps of its counters in the body, not beside the test. Eliminating
+// steps of its counters in the body, not beside the test, and with
+// PREHEADERS one block in front of it. Eliminating
 // forwarding blocks takes the joined backedges apart again.
 [[nodiscard]] bool canonicalize_loops(ManagedFunction& function, const hir::Module& module,
                                       const Subtarget& subtarget, const floating::Environment& environment,
-                                      const LoopForest& forest, const DominatorTree& dominators);
+                                      const LoopForest& forest, const DominatorTree& dominators,
+                                      bool preheaders);
 // Which of the blocks that continue their only predecessor join it: all,
 // those that hold nothing but a test, those that return, or all but the
 // latches of loops, which the loop passes expect apart from the body.

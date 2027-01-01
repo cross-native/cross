@@ -5616,9 +5616,13 @@ bool vectorize_guarded_map(ManagedFunction& f, hir::Module& m, const Subtarget& 
         const auto next = nonzero(test);
         if (!next || test.terminator.successors[0] != body.id) continue;
         const auto entry = body.predecessors[body.predecessors.front() == test.id ? 1 : 0];
-        const auto& guard = f.blocks[entry.value];
+        // The guard branches to the body or to a preheader of its own.
+        const bool dedicated = f.blocks[entry.value].terminator.kind == TerminatorKind::Branch;
+        if (dedicated && f.blocks[entry.value].predecessors.size() != 1) continue;
+        const auto& guard = dedicated ? f.blocks[f.blocks[entry.value].predecessors.front().value]
+                                      : f.blocks[entry.value];
         const auto initial = nonzero(guard);
-        if (!initial || guard.terminator.successors[0] != body.id) continue;
+        if (!initial || guard.terminator.successors[0] != (dedicated ? entry : body.id)) continue;
         const auto& step = f.values[next->value];
         const auto condition = *test.terminator.value;
         if (step.kind != K::Binary || uses.definition_block(*next) != test.id ||
@@ -5658,14 +5662,16 @@ bool vectorize_guarded_map(ManagedFunction& f, hir::Module& m, const Subtarget& 
         // Moving the PHIs to the test leaves the memory effects in order.
         auto trial = f;
         LoopBuilder builder{trial, m, body.location};
-        const auto pre = builder.block();
+        const auto pre = dedicated ? entry : builder.block();
         auto& preheader = trial.blocks[pre.value];
         auto& header = trial.blocks[test.id.value];
         auto& latch = trial.blocks[body.id.value];
-        trial.blocks[entry.value].terminator.successors[0] = pre;
-        preheader.predecessors.push_back(entry);
-        trial.effects[preheader.effect.value].incoming.push_back({entry, guard.terminator.effect});
-        builder.branch(pre, {test.id}, preheader.effect);
+        if (!dedicated) {
+            trial.blocks[entry.value].terminator.successors[0] = pre;
+            preheader.predecessors.push_back(entry);
+            trial.effects[preheader.effect.value].incoming.push_back({entry, guard.terminator.effect});
+        }
+        builder.branch(pre, {test.id}, dedicated ? preheader.terminator.effect : preheader.effect);
         std::erase(latch.predecessors, entry);
         std::erase_if(trial.effects[latch.effect.value].incoming, [&](auto e) { return e.predecessor == entry; });
 
