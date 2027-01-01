@@ -87,7 +87,8 @@ inline constexpr std::uint32_t image_relative32 = 0x10000;
 // A null target requests symbols only.
 [[nodiscard]] std::unique_ptr<InputFile> read_coff(std::span<const std::uint8_t> bytes,
                                                   std::string path, std::string member,
-                                                  const Target* target, Diagnostics& diagnostics);
+                                                  const Target* target, Diagnostics& diagnostics,
+                                                  bool partial = false);
 
 struct Archive {
     struct Member {

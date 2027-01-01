@@ -229,6 +229,61 @@ unused: .long 77
         assert data[64:] == struct.pack('<I', 42)
 
 
+def partial():
+    gnu = shutil.which('x86_64-w64-mingw32-ld')
+    dump = shutil.which('x86_64-w64-mingw32-objcopy')
+    if not gnu or not dump:
+        sys.exit(77)
+    entry = assemble('entry', '''
+.text
+.globl mainCRTStartup
+mainCRTStartup: call key
+ret
+.data
+.weak alias
+.set alias,key
+.quad alias, key+5
+.section .drectve,"yn"
+.ascii " -export:key"
+''')
+    group = '''
+.section .text$key,"xr",discard,key
+.globl key
+key: ret
+.section .rdata$key,"dr",associative,key
+.byte '''
+    a = assemble('a', group + '17\n')
+    b = assemble('b', group + '18\n')
+    run(ld, '-r', entry, a, b, '-o', 'all.o')
+    obj = (root / 'all.o').read_bytes()
+    table, count = struct.unpack_from('<II', obj, 8)
+    symbols = [table + 18 * i for i in range(count)]
+    assert any(obj[i+16] == 105 and obj[i+17] == 1 for i in symbols)
+    assert any(obj[i+16:i+18] == b'\x03\x01' and obj[i+32] == 5 for i in symbols)
+    assert b'-export:key' in obj
+    layout = '.text : { *(.text) *(.text$*) } .data : { *(.data) } .rdata : { *(.rdata$*) }'
+    original = image([entry, a, b], layout)
+    assert image(['all.o'], layout) == original and original.endswith(b'\x11')
+    for name, inputs in [('direct', [entry, a, b]), ('partial', ['all.o'])]:
+        run(gnu, *inputs, '-o', name + '.exe')
+        run(dump, '-O', 'binary', '-j', '.text', '-j', '.data', name + '.exe', name + '.bin')
+    assert (root / 'partial.bin').read_bytes() == (root / 'direct.bin').read_bytes()
+
+    many = assemble('many', '.data\n.rept 65537\n.quad key\n.endr\n')
+    run(ld, '-r', many, a, '-o', 'many-r.o')
+    obj = (root / 'many-r.o').read_bytes()
+    data = next(i for i in range(20, 20 + 40 * struct.unpack_from('<H', obj, 2)[0], 40)
+                if obj[i:i+6] == b'.data\0')
+    assert struct.unpack_from('<H', obj, data + 32)[0] == 65535
+    assert struct.unpack_from('<I', obj, data + 36)[0] & 0x01000000
+    records = struct.unpack_from('<I', obj, data + 24)[0]
+    assert struct.unpack_from('<I', obj, records)[0] == 65538
+    for inputs, name in [([many, a], 'direct'), (['many-r.o'], 'partial')]:
+        run(gnu, '-e', 'key', *inputs, '-o', name + '.exe')
+        run(dump, '-O', 'binary', '-j', '.data', name + '.exe', name + '.bin')
+    assert (root / 'partial.bin').read_bytes() == (root / 'direct.bin').read_bytes()
+
+
 def imports():
     if family == 'mingw':
         gcc = shutil.which('x86_64-w64-mingw32-gcc')
@@ -315,6 +370,8 @@ if family == 'cross':
     cross()
 elif not mc or not Path(mc).is_file():
     sys.exit(77)
+elif family == 'partial':
+    partial()
 elif family == 'objects':
     fields()
     symbols()

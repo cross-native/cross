@@ -603,7 +603,7 @@ bool Link::load_object(std::span<const std::uint8_t> bytes, const std::string& p
                            target_->absolute_relocation(), diagnostics_);
     } else if (is_coff(bytes)) {
         if (is_short_import(bytes)) return add_import(bytes, path, member, group);
-        file = read_coff(bytes, path, member, target_.get(), diagnostics_);
+        file = read_coff(bytes, path, member, target_.get(), diagnostics_, options_.relocatable);
     } else {
         diagnostics_.command_error(path + "(" + member + "): archive member is not an ELF or COFF object");
         return false;
@@ -1605,8 +1605,9 @@ bool Link::run(std::span<const std::string> scope_definitions) {
     if (options_.entry || script_.entry) require(options_.entry.value_or(script_.entry.value_or("")));
     for (const auto& name : script_references_) require(name);
     if (!read_inputs(scopes)) return false;
-    if (input_machine_ == coff_amd64 && (options_.relocatable || options_.pie || runtime_linkage())) {
-        diagnostics_.command_error("COFF objects require a static final link");
+    if (input_machine_ == coff_amd64 && options_.relocatable) return write_coff_object();
+    if (input_machine_ == coff_amd64 && (options_.pie || runtime_linkage())) {
+        diagnostics_.command_error("COFF objects do not support ELF runtime linkage");
         return false;
     }
     if (runtime_linkage() || options_.pie)

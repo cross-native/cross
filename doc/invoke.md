@@ -1385,7 +1385,7 @@ A single top-level image can define the file format.
 
 | Target | Input objects | Output |
 | --- | --- | --- |
-| x86-64 | AMD64 COFF | PE32+ |
+| x86-64 | AMD64 COFF | PE32+ executable or DLL, relocatable COFF |
 | x86-64 | Little-endian ELF64 | ELF executable, static PIE or shared library |
 | AArch64 | Little-endian ELF64 | ELF executable, static PIE, shared library or NRO |
 | PowerPC | Big-endian ELF32 | ELF executable, static PIE, shared library, DOL or RPX |
@@ -1544,7 +1544,15 @@ or Microsoft linker members. Use one object format per link. COFF input
 also works with ELF and binary output and with image scripts. Use
 `-m elf_x86_64` to select the default ELF layout explicitly.
 `ld` does not read bigobj files, delay imports or COFF for other
-machines. The `-r` and `-pie` options require ELF input.
+machines. The `-pie` option requires ELF input.
+
+Use `ld -r a.o b.o -o together.o` for a partial link. It resolves
+definitions and selects COMDAT groups, keeping each surviving input
+section separate so the final link can order `$` suffixes. It preserves
+associative sections, weak externals and their fallback symbols, linker
+directives and in-place relocation addends. A section with at least
+65,535 relocations uses the extended count. Supply section scripts
+and short import libraries at the final link.
 
 Section names retain their `$` suffixes. For example, `*(.text)` followed
 by `*(SORT(.text$*))` puts the plain text section first and sorts the
@@ -1755,7 +1763,7 @@ i32 *__imp_counter;
 global i32 read_counter() { return *__imp_counter; }
 ```
 
-There is no AArch64 PE support, delay loading or COFF relocatable writer for `ld -r`.
+Windows output supports AMD64 and ordinary imports only.
 
 ### ELF thread-local storage
 

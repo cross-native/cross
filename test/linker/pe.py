@@ -151,7 +151,9 @@ space: .zero 32
     for option in ['--subsystem=missing', '--stack=1,', '--heap=-1', '--minor-os-version=65536']:
         run(ld, option, *args, fail='invalid value')
     run(ld, '--image-base=1', *args, fail='64 KiB aligned')
-    run(ld, '-r', 'start.o', fail='static final link')
+    run(ld, '-r', 'start.o', '-o', 'start-r.o')
+    run(ld, *args[:-1], 'start-r.o', '-o', 'relocatable.exe')
+    assert image('relocatable.exe')[2] == image('default.exe')[2]
     run(ld, *args, '--disable-high-entropy-va', '--high-entropy-va', '--disable-nxcompat', '--nxcompat',
         '--subsystem', '2', '-UPE_SUBSYSTEM', '-o', 'reset.exe')
     assert (root / 'reset.exe').read_bytes() == (root / 'default.exe').read_bytes()
@@ -397,8 +399,10 @@ int mainCRTStartup(void) {
 """)
     run(cc, '-target', target, '-g', '-c', 'sample.x', '-o', 'sample.o')
     run(gcc, '-g', '-c', 'example.c', '-o', 'example.o')
-    for tool, name in [(ld, 'cross.exe'), (reference, 'gnu.exe')]:
-        run(tool, '-e', 'mainCRTStartup', 'sample.o', 'example.o', '-o', name)
+    run(ld, '-r', 'sample.o', 'example.o', '-o', 'combined.o')
+    for tool, name in [(ld, 'cross.exe'), (reference, 'gnu.exe'), (ld, 'combined.exe')]:
+        objects = ['combined.o'] if name == 'combined.exe' else ['sample.o', 'example.o']
+        run(tool, '-e', 'mainCRTStartup', *objects, '-o', name)
         run(verify, '--verify', name)
         for symbol, source, local in [('mainCRTStartup', 'example.c', 'local'),
                                       ('cross_function', 'sample.x', 'result')]:
@@ -645,7 +649,9 @@ int main() { std::cout << "ok" << std::endl; }
         sys.exit(77)
     for tool, output in [(ld, 'stream.exe'), (reference, 'ref.exe')]:
         link_windows(gcc, tool, output, 'stream.o', *imports)
-    wine_programs(['stream.exe', 'ref.exe'])
+    run(ld, '-r', 'stream.o', '-o', 'stream-r.o')
+    link_windows(gcc, ld, 'combined.exe', 'stream-r.o', *imports)
+    wine_programs(['stream.exe', 'ref.exe', 'combined.exe'])
 
 
 if family == 'auto':

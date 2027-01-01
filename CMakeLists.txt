@@ -17525,7 +17525,7 @@ if(BUILD_TESTING)
                  cross_x86_64_linker_pe_dll cross_x86_64_linker_pe_auto cross_x86_64_linker_pe_cpp
         APPEND PROPERTY LABELS "check.runtime")
     set_property(TEST cross_x86_64_linker_pe_tls APPEND PROPERTY LABELS "feature.tls")
-    foreach(family cross objects short long mingw)
+    foreach(family cross objects short long mingw partial)
         add_test(NAME cross_x86_64_linker_coff_${family}
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/test/linker/coff.py"
                     $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_ld> "${CROSS_LLVM_MC}"

@@ -50,6 +50,7 @@ struct InputSection {
     // The relocations that apply to this section, in file order. MIPS ELF64
     // packs up to three types into `type`, the first in the low byte.
     std::vector<assembler::Relocation> relocations;
+    std::uint32_t characteristics{}; // Input COFF flags for partial links.
     bool rela{};
     std::vector<sample::BlockRange> block_profile;
     // SHF_LINK_ORDER metadata follows this section through COMDAT
@@ -98,6 +99,7 @@ struct FileSymbol {
     Symbol* global{};
     std::string source_name{};
     bool indirect{};
+    std::uint8_t weak_search{};
     std::uint32_t weak_default{}; // COFF weak external's fallback symbol index.
     [[nodiscard]] std::string_view source() const { return source_name.empty() ? name : source_name; }
     [[nodiscard]] bool named_definition() const {

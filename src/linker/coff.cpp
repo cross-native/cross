@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "linker/link.hpp"
 #include "linker/reader.hpp"
+#include "assembler/coff_writer.hpp"
 
 #include <algorithm>
 #include <bit>
 #include <charconv>
 #include <cstring>
+#include <fstream>
 
 namespace cross::linker {
 namespace {
@@ -132,7 +134,8 @@ bool is_coff(std::span<const std::uint8_t> bytes) {
 }
 
 std::unique_ptr<InputFile> read_coff(std::span<const std::uint8_t> bytes, std::string path,
-                                     std::string member, const Target* target, Diagnostics& diagnostics) {
+                                     std::string member, const Target* target, Diagnostics& diagnostics,
+                                     bool partial) {
     auto file = std::make_unique<InputFile>();
     file->path = std::move(path);
     file->member = std::move(member);
@@ -179,12 +182,14 @@ std::unique_ptr<InputFile> read_coff(std::span<const std::uint8_t> bytes, std::s
         if (name == ".drectve") {
             if (bss || (size && !directives(field(bytes.subspan(raw, size)), *file)))
                 return fail("invalid -aligncomm: directive");
-            continue;
+            if (!partial) continue;
         }
-        if (flags & (coff::scn_lnk_info | coff::scn_lnk_remove)) continue;
+        if (!partial && (flags & (coff::scn_lnk_info | coff::scn_lnk_remove))) continue;
         auto section = std::make_unique<InputSection>();
         section->file = file.get();
         section->name = name;
+        section->characteristics = static_cast<std::uint32_t>(flags);
+        if (name == ".drectve") section->keep = true;
         section->size = size;
         const auto alignment = (flags & coff::scn_align_mask) >> 20;
         if (alignment == 15) return fail("invalid COFF section alignment");
@@ -238,6 +243,7 @@ std::unique_ptr<InputFile> read_coff(std::span<const std::uint8_t> bytes, std::s
             const auto search = in.u32(at + 22);
             if (search < 1 || search > 3) return fail("unsupported COFF weak external search");
             entry.binding = search == 2 ? elf::stb_global : elf::stb_weak;
+            entry.weak_search = static_cast<std::uint8_t>(search);
             entry.weak_default = static_cast<std::uint32_t>(in.u32(at + 18) + 1);
         } else if (storage == coff::sym_class_static && section && section <= count && aux &&
                    !entry.value && entry.type == elf::stt_notype) {
@@ -280,7 +286,7 @@ std::unique_ptr<InputFile> read_coff(std::span<const std::uint8_t> bytes, std::s
             const auto bits = data.integer(offset, kind->width);
             const std::int64_t addend = kind->width == 4 ? static_cast<std::int32_t>(bits)
                                                         : static_cast<std::int64_t>(bits);
-            section.relocations.push_back({offset, kind->type, {static_cast<std::uint32_t>(symbol)},
+            section.relocations.push_back({offset, partial ? type : kind->type, {static_cast<std::uint32_t>(symbol)},
                                            addend + kind->bias});
         }
     }
@@ -632,6 +638,141 @@ void Link::prune_pdata(const Pdata& tables) {
         section->data.resize(size);
         section->size = size;
     }
+}
+
+bool Link::write_coff_object() {
+    using assembler::CoffSection;
+    using assembler::CoffSymbol;
+    const auto fail = [&](const std::string& text) {
+        diagnostics_.command_error(text);
+        return false;
+    };
+    if (!import_files_.empty()) return fail("COFF -r requires ordinary object files");
+    if (options_.script || script_.images) return fail("COFF -r does not support a section script");
+    if (options_.gc_sections) {
+        if (!options_.keep_exported && !gc_root_defined()) return fail("--gc-sections requires a defined symbol root specified by -e or -u");
+        collect_garbage();
+    }
+
+    // Keep contributions separate, including same-name sections. This
+    // preserves in-place addends, COMDAT keys and later $ sorting.
+    const auto inputs = included_sections();
+    if (inputs.size() > 32767) return fail("more than 32767 COFF sections");
+    std::vector<CoffSection> parts;
+    std::map<const InputSection*, std::uint16_t> numbers;
+    for (auto* input : inputs) {
+        auto& part = parts.emplace_back();
+        part.name = input->name;
+        part.alignment = input->alignment;
+        part.size = input->size;
+        part.data = input->data;
+        part.characteristics = input->characteristics & ~(coff::scn_align_mask | scn_lnk_nreloc_ovfl);
+        part.number = static_cast<std::uint16_t>(parts.size());
+        numbers[input] = part.number;
+    }
+
+    std::vector<CoffSymbol> table;
+    std::map<const InputSection*, std::uint32_t> section_symbols;
+    std::map<const FileSymbol*, std::uint32_t> local;
+    std::map<const Symbol*, std::uint32_t> global;
+    const auto add = [&](CoffSymbol entry) {
+        const auto id = static_cast<std::uint32_t>(table.size());
+        table.push_back(std::move(entry));
+        return id;
+    };
+    for (auto* input : inputs) {
+        auto& part = parts[numbers.at(input) - 1];
+        const auto number = static_cast<std::int16_t>(part.number);
+        CoffSymbol section{part.name, 0, number, 0, coff::sym_class_static};
+        section.section_definition = part.number - 1;
+        section.aux.emplace_back();
+        section_symbols[input] = add(std::move(section));
+        if (!input->group) continue;
+        const auto& group = input->file->groups[*input->group];
+        const auto* leader = input->file->sections[group.members.front()].get();
+        if (input != leader) {
+            part.selection = coff::comdat_select_associative;
+            if (!numbers.contains(leader)) return fail("missing COFF associative section leader");
+            part.associated = numbers.at(leader);
+        } else {
+            part.selection = group.selection;
+            if (group.symbol) {
+                const auto& key = input->file->symbols[group.symbol];
+                global[key.global] = add({key.name, static_cast<std::uint32_t>(key.value), number,
+                    static_cast<std::uint16_t>(key.type == elf::stt_func ? 32 : 0), coff::sym_class_external});
+            }
+        }
+    }
+    std::map<const Symbol*, std::pair<const InputFile*, const FileSymbol*>> weak;
+    for (const auto& file : files_) {
+        for (const auto& entry : file->symbols) {
+            if (entry.name.empty()) continue;
+            if (entry.global) {
+                if (entry.weak_default) weak.try_emplace(entry.global, file.get(), &entry);
+                continue;
+            }
+            if (entry.type == elf::stt_file) {
+                CoffSymbol record{".file", 0, -2, 0, coff::sym_class_file};
+                for (std::size_t at = 0; at < entry.name.size(); at += 18) {
+                    auto& bytes = record.aux.emplace_back();
+                    std::memcpy(bytes.data(), entry.name.data() + at, std::min<std::size_t>(18, entry.name.size() - at));
+                }
+                add(std::move(record));
+                continue;
+            }
+            auto* input = entry.shndx < file->sections.size() ? file->sections[entry.shndx].get() : nullptr;
+            while (input && input->replacement) input = input->replacement;
+            if (entry.shndx != shn_abs && !numbers.contains(input)) continue;
+            if (entry.type == elf::stt_section) local[&entry] = section_symbols.at(input);
+            else local[&entry] = add({entry.name, static_cast<std::uint32_t>(entry.value),
+                static_cast<std::int16_t>(input ? numbers.at(input) : -1),
+                static_cast<std::uint16_t>(entry.type == elf::stt_func ? 32 : 0), coff::sym_class_static});
+        }
+    }
+    for (const auto& symbol : symbols_) {
+        if (global.contains(&symbol) || (!symbol.defined() && !symbol.referenced && !weak.contains(&symbol))) continue;
+        if (symbol.section && !numbers.contains(symbol.section)) continue;
+        CoffSymbol entry{symbol.name, 0, 0, 0, coff::sym_class_external};
+        if (symbol.type == elf::stt_func) entry.type = coff::sym_type_function;
+        if (symbol.kind == Symbol::Kind::Common) entry.value = static_cast<std::uint32_t>(symbol.size);
+        else if (symbol.defined()) {
+            entry.value = static_cast<std::uint32_t>(symbol.value);
+            entry.section = symbol.section ? static_cast<std::int16_t>(numbers.at(symbol.section)) : -1;
+        } else if (weak.contains(&symbol)) {
+            entry.storage_class = coff::sym_class_weak_external;
+            entry.aux.emplace_back();
+        }
+        global[&symbol] = add(std::move(entry));
+    }
+    const auto lookup = [&](const FileSymbol& entry) -> std::optional<std::uint32_t> {
+        if (entry.global && global.contains(entry.global)) return global.at(entry.global);
+        if (local.contains(&entry)) return local.at(&entry);
+        return {};
+    };
+    for (const auto& [symbol, fallback] : weak) {
+        if (symbol->defined()) continue;
+        const auto& [file, entry] = fallback;
+        const auto id = lookup(file->symbols[entry->weak_default]);
+        if (!id) return fail(file->name() + ": invalid weak default for '" + entry->name + "'");
+        auto& alias = table[global.at(symbol)];
+        alias.weak_default = *id;
+        alias.search = entry->weak_search;
+    }
+    for (auto* input : inputs) {
+        auto& part = parts[numbers.at(input) - 1];
+        for (auto rel : input->relocations) {
+            const auto id = lookup(input->file->symbols[rel.symbol.value]);
+            if (!id) return fail(input->location(rel.offset) + ": relocation references a discarded COFF symbol");
+            rel.symbol.value = *id;
+            part.relocations.push_back(rel);
+        }
+    }
+    const auto data = assembler::encode_coff(coff_amd64, 0, parts, std::move(table), diagnostics_);
+    if (diagnostics_.errors()) return false;
+    std::ofstream out(options_.output, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    out.close();
+    return out || fail("cannot write '" + options_.output.string() + "'");
 }
 
 } // namespace cross::linker

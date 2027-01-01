@@ -221,6 +221,7 @@ private:
     bool parse_def(std::string_view text, const std::string& path);
     bool collect_coff_exports();
     bool write_coff_exports();
+    bool write_coff_object();
     void add_symbols(InputFile& file, std::size_t first = 1);
     void resolve_definition(Symbol& target, InputFile& file, const FileSymbol& entry, InputSection* section);
     Symbol& symbol(const std::string& name);
