@@ -805,11 +805,12 @@ std::optional<OperandType> operand_type(std::string_view name) {
     if (name == "gpr64") return gpr({{64, "mips3"}});
     if (name == "gpr128" || name == "gpr128b" || name == "gpr128h" ||
         name == "gpr128w" || name == "gpr128d") return gpr({{128, "mmi"}});
-    if (name == "rspv") {
+    if (name == "rspv" || name == "rspgroup") {
         OperandType result{OperandKind::Register, "floating", 0, 31};
         result.exposable = true;
         result.widths = {{128, "rsp"}};
         result.id = id(Id::RspVector);
+        if (name == "rspgroup") result.memory_bits = 128;
         return result;
     }
     if (name == "rspcp0" || name == "rspflag") {

@@ -1640,7 +1640,16 @@ void add_builtin_forms(const TargetInfo& target, std::string_view name,
                     field.operand_type = type.id;
                     switch (type.kind) {
                     case OperandKind::Register: {
-                        field.allow_register = true;
+                        // A register group with a memory width is staged
+                        // from a designator by the native backend.
+                        if (type.memory_bits) {
+                            field.allow_memory = true;
+                            field.memory_bits = type.memory_bits;
+                            if (field.role != InstructionOperandRole::Output)
+                                form.implicit_reads.push_back("memory");
+                            if (field.role != InstructionOperandRole::Input)
+                                form.implicit_writes.push_back("memory");
+                        } else field.allow_register = true;
                         field.register_class = type.register_class;
                         const auto& chosen = type.widths[std::min(width, type.widths.size() - 1)];
                         field.value_bits = chosen.bits;

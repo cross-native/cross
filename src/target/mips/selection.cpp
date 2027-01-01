@@ -2003,6 +2003,10 @@ machine::Instruction MachineLowerer::lower_machine_instruction(
         return std::find(resources.begin(), resources.end(), name) !=
                resources.end();
     };
+    if (form->feature == "rsp" && (form->assembly_mnemonic == "ltv" || form->assembly_mnemonic == "stv")) {
+        for (unsigned i = 24; i < 32; ++i)
+            result.clobbers.push_back(machine::Register::physical_register({fpr_physical_base + i}, machine::i128));
+    }
     select_registry_fields(result, registry_entry(target, *form), *form);
     if (form->control != InstructionControlEffect::None && form->delay_slot &&
         !encoded_branch_condition(form->branch_condition)) {

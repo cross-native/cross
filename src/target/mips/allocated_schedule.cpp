@@ -89,7 +89,15 @@ bool MachineLowerer::allocated_barrier(const machine::Function& function,
                        const machine::Instruction& instruction,
                        bool ordered_stores, bool boundary_motion) const {
     const auto opcode = decode_opcode(instruction.opcode);
-    if (!(ordered_stores && (register_store(instruction) ||
+    const bool rsp_compute = opcode == Opcode::Machine && subtarget_.has_feature(Feature::Rsp) &&
+        !instruction.may_load && !instruction.may_store && [&] {
+            const auto& form = subtarget_.target().instructions.at(
+                std::get<machine::ImmediateOperand>(instruction.operands.front()).value);
+            return form.feature == "rsp" && form.assembly_mnemonic != "mtc0" &&
+                form.assembly_mnemonic != "mfc0" && form.assembly_mnemonic != "vnop" &&
+                form.assembly_mnemonic != "vnull";
+        }();
+    if (!rsp_compute && !(ordered_stores && (register_store(instruction) ||
                              (boundary_motion && opcode == Opcode::OutgoingStore))) &&
         ((instruction.kind != machine::InstructionKind::Target &&
           instruction.kind != machine::InstructionKind::Copy) ||
@@ -98,7 +106,7 @@ bool MachineLowerer::allocated_barrier(const machine::Function& function,
         return true;
     }
     if ((fixed_operation(opcode) && !(boundary_motion && opcode == Opcode::IncomingLoad)) ||
-        instruction.frame_effect || opcode == Opcode::Machine ||
+        instruction.frame_effect || (opcode == Opcode::Machine && !rsp_compute) ||
         opcode == Opcode::ReturnAddress ||
         opcode == Opcode::ReadStackPointer) {
         return true;
@@ -180,12 +188,22 @@ std::optional<StackAccess> MachineLowerer::allocated_effects(const machine::Func
     if (opcode == Opcode::Machine) {
         const auto& form = subtarget_.target().instructions.at(
             std::get<machine::ImmediateOperand>(instruction.operands.front()).value);
-        const auto resources = [](const auto& names, auto& units) {
+        const auto resources = [&](const auto& names, auto& units) {
             for (const auto name : names) {
                 if (name == "hi") units.push_back(hi_unit);
                 if (name == "lo") units.push_back(lo_unit);
-                for (unsigned i = 0; i < rsp_resources.size(); ++i)
-                    if (name == rsp_resources[i]) units.push_back(lo_unit + 1 + i);
+                if (form.feature != "rsp") continue;
+                for (unsigned i = 0; i < rsp_resources.size(); ++i) {
+                    if (name != rsp_resources[i]) continue;
+                    // Control moves address one flag register. VSAR selects
+                    // a single accumulator slice with elements 8, 9 and 10.
+                    const auto mnemonic = form.assembly_mnemonic;
+                    if (mnemonic == "cfc2" || mnemonic == "ctc2" || mnemonic == "vsar") {
+                        const auto number = std::get<machine::ImmediateOperand>(instruction.operands.back()).value;
+                        if (mnemonic == "vsar" ? number != 8 + i : number + 3 != i) continue;
+                    }
+                    units.push_back(lo_unit + 1 + i);
+                }
             }
         };
         resources(form.implicit_reads, reads);

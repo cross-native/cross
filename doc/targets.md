@@ -1335,6 +1335,36 @@ alignment. Spills use 16-byte aligned slots. Lane indices are constants
 from 0 to 7. A register copy can use `vor` only where the accumulator
 low part is dead. Otherwise pairs of `mfc2` and `mtc2` preserve the sum.
 
+Use the assembler mnemonic prefixed by `$::_` as a machine built-in.
+Use a local for the first (result) operand of a computation. The last
+argument is the constant encoded element, 0 for lane-wise, 2 and 3 for
+quarter selection, 4 through 7 for half selection and 8 through 15 for a
+broadcast. `vsar` takes the result and 8, 9 or 10 for high, middle or low.
+`vmacq` takes only a result. The second operand of `vrndp` and `vrndn`
+is the encoded shift field. For `vmov` and the reciprocal family, give
+the result, destination lane, source, and encoded source element.
+
+```c
+typedef i16 V [[ext_vector_type(8)]];
+global V dot(in V x, in V y, in V coefficients) {
+    V r;
+    $::_vmulf(r, x, coefficients, 8);
+    $::_vmacf(r, y, coefficients, 9);
+    return r;
+}
+```
+
+The accumulator, VCO, VCC, VCE and divider carry state between built-ins.
+A logical instruction, comparison or move writes the low accumulator.
+`vadd` and `vsub` consume and clear VCO. Give control registers as numbers
+(0, 1, 2 for VCO, VCC, VCE). `$::_mtc2(word, v, 2)` replaces lane 1.
+`$::_lsv(v, 2, p[i])` reads two bytes at the address of the last operand.
+A partial write keeps the rest of the vector. For transpose operations
+use `$::_ltv(group[0], 0, p[i])` or `$::_stv(group[0], 0, p[i])`, with
+eight consecutive 16-byte aligned vectors starting at `group[0]`.
+The compiler stages them in `$v24` through `$v31` and stores the group
+back after `ltv`. Use assembly for a group already resident in registers.
+
 #### MIPS errata
 
 The listed CPUs and aliases enable their workarounds with `-march`.

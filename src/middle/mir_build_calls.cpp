@@ -504,6 +504,12 @@ bool ManagedLowerer::machine_operand_matches(const InstructionOperandEntry& fiel
         if (!field.allow_immediate && !field.allow_memory) return false;
     }
     const auto type = infer_type(argument);
+    if (type && field.register_class == "floating" && field.register_bits == 128 &&
+        target_.architecture == "mips" && current_.processor(subtarget_).has_feature("rsp")) {
+        const auto& v = hir_.type(*type);
+        if (!vector_type(hir_, *type) || v.scalable || v.lanes != 8 ||
+            !integer_type(hir_, *v.element) || type_bits(hir_, *v.element) != 16) return false;
+    }
     const bool name = argument.kind == Expr::Kind::Name;
     if (field.allow_memory && memory_designator(argument)) {
         const auto pointee = designator_type(argument);

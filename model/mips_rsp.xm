@@ -719,7 +719,7 @@ instruction "ltv/rsp" {
     architecture = "mips";
     mnemonic = "ltv";
     features = ["rsp"];
-    operands = ["vt:rspv", "e:uimm4", "address:mem_simm7"];
+    operands = ["vt:rspgroup", "e:uimm4", "address:mem_simm7"];
     encoding = "110010 address.base:5 vt:5 01011 e:4 address.offset:7";
     reads = ["memory"];
     writes = ["vt"];
@@ -840,7 +840,7 @@ instruction "stv/rsp" {
     architecture = "mips";
     mnemonic = "stv";
     features = ["rsp"];
-    operands = ["vt:rspv", "e:uimm4", "address:mem_simm7"];
+    operands = ["vt:rspgroup", "e:uimm4", "address:mem_simm7"];
     encoding = "111010 address.base:5 vt:5 01011 e:4 address.offset:7";
     reads = ["vt"];
     writes = ["memory"];

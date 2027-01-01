@@ -273,6 +273,7 @@ void FunctionPlanner::emit_machine_form(const machine::Function& function,
     std::vector<std::uint64_t> immediates(form.operands.size());
     std::vector<std::int64_t> numbers, bases;
     std::optional<std::string_view> output;
+    std::optional<machine::Register> transpose;
     std::size_t next = 1;
     for (const auto& field : form.operands) {
         if (field.allow_label && !field.symbolic_label) {
@@ -287,6 +288,14 @@ void FunctionPlanner::emit_machine_form(const machine::Function& function,
             const auto id = r->value.kind == machine::RegisterKind::Physical
                 ? machine::PhysicalRegisterId{r->value.id} : *machine::storage_register(function, r->value.id);
             const bool floating = field.register_class == "floating";
+            if (floating && field.allow_memory) {
+                transpose = machine::Register::physical_register(id, machine::i32);
+                ++next;
+                texts.emplace_back("$v24");
+                numbers.push_back(24);
+                bases.push_back(0);
+                continue;
+            }
             const auto name = !floating ? gpr_name(id) : subtarget_.has_feature(Feature::Rsp)
                 ? rsp_names[id.value - fpr_physical_base] : fpr_name(id);
             number = floating ? id.value - fpr_physical_base : id.value;
@@ -391,7 +400,26 @@ void FunctionPlanner::emit_machine_form(const machine::Function& function,
         }
         word = encode_entry(entry, values, entry_bases);
     }
+    // The transpose unit changes one halfword of each of eight registers.
+    // The language operand names the first vector of their DMEM image.
+    const auto group = [&](bool load) {
+        for (unsigned i = 0; i < 8; ++i) {
+            const auto reg = machine::Register::physical_register({fpr_physical_base + 24 + i}, machine::i128);
+            machine::Instruction transfer;
+            transfer.location = value.location;
+            transfer.uses = {*transpose};
+            if (load) transfer.defs.push_back(reg);
+            else transfer.uses.push_back(reg);
+            transfer.may_load = load;
+            transfer.may_store = !load;
+            transfer.has_side_effects = true;
+            instruction(transfer, load ? "lqv" : "sqv", reg_name(rsp_names[24 + i]) +
+                ",0," + memory(i * 16, gpr_name({transpose->id})));
+        }
+    };
+    if (transpose) group(true);
     instruction(value, form.assembly_mnemonic, operands, false, word, &form, immediates);
+    if (transpose && form.assembly_mnemonic == "ltv") group(false);
     // Immediate coprocessor register numbers have no allocation unit.
     // The transfer delay applies to the allocated result.
     const auto hazard = [&](std::string_view name) {
@@ -794,6 +822,8 @@ void FunctionPlanner::instruction(const machine::Instruction& selected, std::str
             word.jalr_hint = symbol_expression(*symbol);
     }
     word.effects = word_effects(selected, opcode, defer_load_delay);
+    if (selected.opcode == Opcode::DataVor || selected.opcode == Opcode::DataVxor)
+        word.effects.writes.set(rsp_storage + 2);
     if (word.form && audit_writes_) {
         const auto has_feature = [&](const std::string& name) { return subtarget_.has_feature(name); };
         // Some CPUs provide these instructions as extensions to their
