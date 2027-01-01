@@ -852,7 +852,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 if ((vectors || options.tree_early_exit_vectorize) && options.optimize_for == OptimizationGoal::Speed) {
                     while ((vectors && options.tree_loop_vectorize &&
                            (vectorize_interleaved_loops(function, hir_context, cpu, options,
-                               analyses.loops().canonical_loops(), analyses.uses()) ||
+                               analyses.loops().canonical_loops(), analyses.uses(), &module) ||
                            vectorize_output_loops(function, hir_context, cpu, options,
                                analyses.loops().canonical_loops(), analyses.dominators(), analyses.uses()))) ||
                            vectorize_loop_maps(function, hir_context, cpu, options,

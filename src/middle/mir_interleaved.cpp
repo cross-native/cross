@@ -3,6 +3,7 @@
 
 #include "middle/mir_loop_builder.hpp"
 #include "middle/mir_loop_shuffle.hpp"
+#include "middle/mir_loop_vectorize.hpp"
 #include "target/subtarget.hpp"
 
 #include <algorithm>
@@ -151,6 +152,9 @@ bool independent(const ManagedFunction& f, const hir::Module& module,
             root = v.operands[0];
         }
         if (f.values[root.value].kind == K::Call) read->point = root;
+        // Two variable indices can stop decomposition before the
+        // parameter. The check below only needs the underlying object.
+        if (f.values[root.value].kind == K::Parameter) read->address = memory.decompose(root);
         read->address.offset = 0;
         read->address.index.reset();
         read->address.scale = 0;
@@ -171,7 +175,7 @@ std::optional<Rows> in_place_map(const ManagedFunction& f, hir::Module& module,
                                  const TargetInfo& target, hir::TypeId element, MapLoop& plan,
                                  const CanonicalLoop& loop, const UseLists& uses) {
     if (plan.relative || plan.counters.size() != 1 ||
-        (module.address_bits != 64 && (!plan.pitch || module.address_bits != 32)) ||
+        (module.address_bits != 64 && module.address_bits != 32) ||
         integer_bits(module, f.values[plan.index.value].type) != 32) return {};
     const auto inside = [&](ValueId id) {
         const auto block = uses.definition_block(id);
@@ -196,8 +200,6 @@ std::optional<Rows> in_place_map(const ManagedFunction& f, hir::Module& module,
         if (addr.kind != K::IndexedAddress || inside(addr.operands[0]) ||
             (base && *base != addr.operands[0])) return {};
         base = addr.operands[0];
-        // All supported elements occupy one word. Even the last byte at
-        // INT32_MAX has offset 4 * (INT32_MAX + 1) - 1, within signed 64 bits.
         const auto& type = module.type(addr.type);
         if (addr.type != f.values[base->value].type || type.address_space || !type.pointee ||
             module.type(*type.pointee).is_atomic || module.unqualified(*type.pointee) != element ||
@@ -1127,9 +1129,10 @@ bool build_map(ManagedFunction& trial, const ManagedFunction& f, hir::Module& mo
     const auto& test = f.values[f.blocks[loop.header.value].terminator.value->value];
     if (rows) {
         const unsigned min_pitch = plan.pitch ? static_cast<unsigned>(plan.loads.size()) : plan.trips;
-        const auto max_pitch = plan.pitch
-            ? (module.address_bits == 32 ? UINT32_MAX / 4 : INT32_MAX) / plan.trips
-            : (INT32_MAX - (plan.trips - 1)) / rows->last;
+        // The last word must fit after scaling the subscript to bytes.
+        const auto last = module.address_bits == 32 ? UINT32_MAX / 4 : INT32_MAX;
+        if (plan.trips - 1 > last) return false;
+        const auto max_pitch = plan.pitch ? last / plan.trips : (last - (plan.trips - 1)) / rows->last;
         if (max_pitch < min_pitch) return false;
         const auto& stride = f.values[rows->pitch.value];
         if (pitch && stride.kind == K::ConstantInteger &&
@@ -1175,9 +1178,24 @@ bool build_map(ManagedFunction& trial, const ManagedFunction& f, hir::Module& mo
 
 } // namespace
 
+bool interleaved_addresses(const ManagedFunction& f, const hir::Module& module,
+                           const Subtarget& target, const CanonicalLoop& loop, const UseLists& uses) {
+    const auto plan = map_loop(f, module, loop, uses);
+    if (!plan || plan->pitch || plan->loads.empty() || plan->trips < 4 || plan->trips % 4) return false;
+    const auto cost = target.vector_operation({CostedVectorOperation::PackSignedToFloat, 32, 128, true});
+    if (!cost || cost->empty()) return false;
+    for (auto id : plan->loads)
+        if (module.type(f.values[id.value].type).builtin != BuiltinType::U8) return false;
+    for (auto id : plan->stores)
+        if (module.type(f.values[f.values[id.value].operands[1].value].type).builtin !=
+            BuiltinType::F32) return false;
+    return independent(f, module, *plan, AccessAnalysis(f, module, target.target()));
+}
+
 bool vectorize_interleaved_loops(ManagedFunction& function, hir::Module& module,
                                  const Subtarget& target, const CompilerOptions& options,
-                                 std::span<const CanonicalLoop> loops, const UseLists& uses) {
+                                 std::span<const CanonicalLoop> loops, const UseLists& uses,
+                                 const ManagedModule* managed) {
     if (!options.vector_combine || !options.machine_combine || !options.machine_dce ||
         !options.register_allocation ||
         exception_behavior(function, module, options.floating_environment) != floating::ExceptionBehavior::Ignore)
@@ -1211,6 +1229,14 @@ bool vectorize_interleaved_loops(ManagedFunction& function, hir::Module& module,
         if (!rows && (!floating ||
             !independent(function, module, *plan, AccessAnalysis(function, module, target.target()))))
             continue;
+        // The map planner loads bytes at chosen addresses straight into a
+        // vector, which saves a general register for each. SSE2 has no
+        // single instruction for that and builds words from registers.
+        const auto insert = target.vector_operation({O::InsertInteger, 8, 128, false});
+        if (!rows && managed && (!insert || insert->size() <= 1) &&
+            std::ranges::any_of(function.blocks[plan->body.value].values, [&](ValueId id) {
+                return function.values[id.value].kind == K::Select;
+            }) && planned_map_lanes(function, module, target, options, loop, *managed) > 1) continue;
         for (const auto lanes : {16U, 8U, 4U, 2U}) {
             if ((!rows || plan->pitch) && lanes > 4) continue;
             if (plan->pitch && plan->loads.size() % lanes) continue;

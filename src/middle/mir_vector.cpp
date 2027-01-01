@@ -269,7 +269,7 @@ bool if_convert_vectorizable_loops(ManagedFunction& function, const ManagedModul
                 continue;
             }
             const auto marker = *header.terminator.value;
-            for (auto lanes = widest; lanes >= 2;) {
+            for (auto lanes = widest; lanes;) {
                 auto trial = function;
                 auto budget = options;
                 budget.if_conversion_limit *= lanes;

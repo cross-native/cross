@@ -47,6 +47,9 @@ for mode in ("-marm", "-mthumb"):
                                                 "-o", "-"], text=True)
         for op in ("f32.s32", "f32.u32", "s32.f32", "u32.f32"):
             assert ("vcvt." + op + " q" in conversions) == ("-ffast-math" in flags)
+        for name, op in (("columns", "vadd.f32 q"), ("planes", "vcvt.f32.s32 q")):
+            body = conversions.split("\n" + name + ":")[1].split(".size")[0]
+            assert (op in body) == ("-ffast-math" in flags), (name, mode, flags)
         for pattern, expected in [
             (r"vadd\.i32\s+q", bool(flags)), (r"vadd\.i8\s+d", bool(flags)),
             (r"vmul\.f32\s+[qd]", "-ffast-math" in flags), (r"vmul\.f64\s+q", False),

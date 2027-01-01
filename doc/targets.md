@@ -228,7 +228,9 @@ without changing arithmetic options. Packed `f32` arithmetic requires
 `-ffast-math` because NEON flushes subnormals and rounds to nearest.
 The same restriction applies to packed conversions between `f32` and
 32-bit integer lanes. Conversion to integer truncates toward zero.
-The compiler uses scalar operations for `f64` lanes.
+The compiler uses scalar operations for `f64` lanes. A column loop
+can use packed word operations when the pitch separates the rows
+and the last word fits in the 32-bit address range.
 
 The 64- and 128-bit containerized vectors of `aapcs` return in r0–r1 and
 r0–r3, narrower ones in r0. For a nonvariadic `aapcs_vfp` call the

@@ -380,10 +380,12 @@ bool expand_wide_integers(ManagedFunction& function, hir::Module& hir_module,
                                       const Subtarget& target, const CompilerOptions& options,
                                       const CanonicalLoop& loop, const UseLists& uses);
 
-// Pack interleaved loads or stores across adjacent iterations.
+// Pack interleaved loads or stores across adjacent iterations. With MANAGED,
+// a loop of chosen addresses that the map planner can pack is left to it.
 [[nodiscard]] bool vectorize_interleaved_loops(
     ManagedFunction& function, hir::Module& module, const Subtarget& target,
-    const CompilerOptions& options, std::span<const CanonicalLoop> loops, const UseLists& uses);
+    const CompilerOptions& options, std::span<const CanonicalLoop> loops, const UseLists& uses,
+    const ManagedModule* managed = nullptr);
 
 // Strip-mine independent output lanes around an ordered inner recurrence.
 [[nodiscard]] bool vectorize_output_loops(ManagedFunction& function, hir::Module& module,

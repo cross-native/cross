@@ -5706,7 +5706,16 @@ unsigned planned_map_lanes(const ManagedFunction& f, const hir::Module& m, const
     const UseLists uses(f);
     Map map{f, m, target, options, loop, uses};
     std::optional<AccessAnalysis> access;
-    if (!map.analyze(access) || cold_preheader(map, managed)) return 0;
+    if (!map.analyze(access)) {
+        // The interleaved builder copies the scalar address graph for
+        // each lane. Do not multiply its speculation budget by the width.
+        if (options.vector_combine && options.machine_combine && options.machine_dce &&
+            options.register_allocation && preferred_vector_bits(target, options, true, 32) >= 128 &&
+            exception_behavior(f, m, options.floating_environment) == floating::ExceptionBehavior::Ignore &&
+            interleaved_addresses(f, m, target, loop, uses) && !cold_preheader(map, managed)) return 1;
+        return 0;
+    }
+    if (cold_preheader(map, managed)) return 0;
     const auto plan = Prices{map}.choose(managed);
     return plan ? plan->main.lanes() : 0;
 }

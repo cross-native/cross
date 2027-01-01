@@ -32,6 +32,11 @@ struct SignTest {
 [[nodiscard]] LoopInstructionBudget loop_instruction_budget(const Subtarget& subtarget,
                                                              const CompilerOptions& options);
 
+// Scalar selects in the addresses of a packed byte-input map.
+[[nodiscard]] bool interleaved_addresses(const ManagedFunction& f, const hir::Module& module,
+                                         const Subtarget& target, const CanonicalLoop& loop,
+                                         const UseLists& uses);
+
 // Check a trial if-converted body against the same plans as the emitter.
 [[nodiscard]] unsigned planned_map_lanes(
     const ManagedFunction& f, const hir::Module& m, const Subtarget& target,
