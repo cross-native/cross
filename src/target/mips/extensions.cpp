@@ -317,6 +317,11 @@ MachineLowerer::KnownExtension MachineLowerer::known_extension(
         known = captured(entity.parameters[index->value].type);
         break;
     }
+    case Opcode::RspExtract:
+        // MFC2 sign-extends the halfword. Unsigned extracts mask it.
+        if (std::get<machine::ImmediateOperand>(definition.operands.back()).value) known.sign = 16;
+        else known.zero = 16;
+        break;
     case Opcode::LoadUnsigned:
     case Opcode::PointerLoadUnsigned:
     case Opcode::IndexedLoadUnsigned:

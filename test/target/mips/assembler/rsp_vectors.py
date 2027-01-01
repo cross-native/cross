@@ -149,3 +149,10 @@ for op, lane, offset in [('lsv', 2, 10), ('llv', 4, -4), ('ldv', 8, 16),
                          ('sdv', 4, 8), ('slv', 0, 20), ('ssv', 14, 28)]:
     assert re.search(rf'\t{op}\t[^,]*,{lane},{offset}\(', asm), (op, asm)
 assert 'mtc2' not in asm and 'mfc2' not in asm
+
+asm = compile_vectors('''
+global i32 offset(in V v) { return v[2]+4; }
+global u32 index(in W v) { return (u32)v[3]+4; }
+''')
+assert asm.count('\tmfc2\t') == 2 and asm.count('\tandi\t') == 1
+assert '\tsll\t' not in asm and '\tsra\t' not in asm, asm
