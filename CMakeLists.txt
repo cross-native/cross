@@ -393,6 +393,7 @@ add_library(cross_middle
     src/middle/mir_vector_lowering.cpp
     src/target/mips/mmi.cpp
     src/target/mips/vfpu.cpp
+    src/target/mips/vu0.cpp
     src/middle/mir_lane_lists.cpp
     src/middle/mir_share.cpp
     src/middle/mir_soft_float.cpp
@@ -769,6 +770,11 @@ if(BUILD_TESTING)
         cross_target_tests(cross_mmi_vectors "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/mmi_vectors.py"
             ARCHS mips
             LABELS feature.vectors feature.codegen isa.r5900 check.runtime
+            SKIP_RETURN_CODE 77
+            ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as>)
+        cross_target_tests(cross_vu0_frames "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/vu0_frames.py"
+            ARCHS mips
+            LABELS feature.vectors feature.calls feature.frame feature.codegen isa.r5900 check.runtime
             SKIP_RETURN_CODE 77
             ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as>)
         cross_target_tests(cross_mmi_runtime "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/mmi_runtime.py"

@@ -305,10 +305,11 @@ private:
 };
 } // namespace
 
-std::unique_ptr<VectorUnit> vector_unit_for(VectorEmitter& emitter, const ManagedFunction& f,
-                                            hir::Module& m, const Subtarget& target) {
+std::unique_ptr<VectorUnit> vector_unit_for(VectorEmitter& emitter, ManagedFunction& f,
+                                            hir::Module& m, const Subtarget& target,
+                                            const CompilerOptions& options) {
     if (target.target().architecture != "mips") return {};
-    if (target.has_feature(mips::Feature::Mmi)) return mmi_unit(emitter, f, m, target);
+    if (target.has_feature(mips::Feature::Mmi)) return mmi_unit(emitter, f, m, target, options);
     if (!target.has_feature(mips::Feature::Vfpu) ||
         !target.vector_float_allowed()) return {};
     // A raw prefix or register can stay live across arbitrary source

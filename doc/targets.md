@@ -1153,6 +1153,7 @@ MIPS16 and microMIPS remain available only in assembly.
 | `-msoft-float` | off | Use integer registers and integer arithmetic for software floating point. |
 | `-munaligned-access` | off | Use ordinary loads and stores for misaligned data. Requires system support. Otherwise use merge pairs or byte accesses. |
 | `-mnon-ieee-float` | off | Accept the EE FPU's floating-point semantics on the R5900. |
+| `-mvu0-vectors` | off | Use [VU0](consoles.md#vu0-macro-mode) for vector values with `-mnon-ieee-float -ffast-math`. On by default for the little-endian R5900. |
 | `-mmmi-vectors` | off | Select [MMI instructions](consoles.md#playstation-2) for integer vectors. On by default for the little-endian R5900. Disable with `-mno-mmi-vectors` when context switches lose the upper halves. |
 | `-mvfpu` | off | Enable Allegrex [VFPU instructions](consoles.md#using-the-vfpu). Ordinary vectors use them with `-ffast-math`. |
 

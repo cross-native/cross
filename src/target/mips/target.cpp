@@ -136,6 +136,20 @@ std::vector<RegisterEntry> target_registers() {
     result.push_back({"lo", "lo", 64, "special", "mips1", false, {}});
     for (const auto name : {"hi1", "lo1", "sa"})
         result.push_back({name, name, 64, "special", "mmi", false, {}});
+    static constexpr std::string_view vf[] = {
+        "vf0", "vf1", "vf2", "vf3", "vf4", "vf5", "vf6", "vf7",
+        "vf8", "vf9", "vf10", "vf11", "vf12", "vf13", "vf14", "vf15",
+        "vf16", "vf17", "vf18", "vf19", "vf20", "vf21", "vf22", "vf23",
+        "vf24", "vf25", "vf26", "vf27", "vf28", "vf29", "vf30", "vf31",
+    };
+    static constexpr std::string_view vi[] = {
+        "vi0", "vi1", "vi2", "vi3", "vi4", "vi5", "vi6", "vi7",
+        "vi8", "vi9", "vi10", "vi11", "vi12", "vi13", "vi14", "vi15",
+    };
+    for (auto name : vf)
+        result.push_back({name, name, 128, "vu-float", "vu0", false, {}, false, {}, false, name != "vf0"});
+    for (auto name : vi)
+        result.push_back({name, name, 16, "vu-integer", "vu0", false, {}, false, {}, false, name != "vi0", name == "vi0"});
     for (const auto name : {"vfpu0", "vfpu1", "vfpu2", "vfpu3", "vfpu4", "vfpu5", "vfpu6", "vfpu7"})
         result.push_back({name, name, 512, "vfpu", "vfpu", false, {}});
     return result;
@@ -658,6 +672,7 @@ const SubtargetTable subtargets{
         {"non-ieee-float", false, true, {"hard-float", "fp32", "odd-spreg", "single-float"},
          {}, {{"ee-fpu"}}, {}, {"hard-float"}},
         {"vu0", false, false, {"mmi"}, {}},
+        {"vu0-vectors", false, true, {}, {}, {{"vu0"}}},
         {"mmi-vectors", false, true, {}, {}, {{"mmi"}}},
     },
 };
@@ -743,6 +758,7 @@ std::vector<OptionDefinition> target_options() {
             "limit hardware floating point to single precision");
     boolean("cond-move", false, "enable conditional-move selection");
     boolean("rotate", false, "enable native variable rotates");
+    boolean("vu0-vectors", false, "select VU0 for R5900 floating-point vectors");
     boolean("mmi-vectors", false, "select R5900 multimedia instructions for integer vectors");
     boolean("vfpu", false, "enable the Allegrex VFPU extension");
     return result;

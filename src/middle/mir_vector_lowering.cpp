@@ -63,9 +63,9 @@ public:
         : f_(f), m_(m), target_(target), index_(*m.builtin(BuiltinType::Uptr)),
           bool_(*m.builtin(BuiltinType::Bool)), parts_(f.values.size()) {}
 
-    void run(const VectorChannels* channels = nullptr, bool scalar = false, bool packed = false) {
+    void run(const VectorChannels* channels, bool scalar, const CompilerOptions* options, bool packed = false) {
         channels_ = channels;
-        auto unit = channels_ ? nullptr : vector_unit_for(*this, f_, m_, target_);
+        auto unit = channels_ ? nullptr : vector_unit_for(*this, f_, m_, target_, *options);
         if (packed && !unit) return;
         // Reserve typed forward references, including loop backedges, before
         // visiting any blocks. A native value is its own only part.
@@ -999,7 +999,7 @@ bool shift_bytes_in_words(ManagedFunction& f, hir::Module& m, const Subtarget& t
 
 void split_vector_channels(ManagedFunction& function, hir::Module& module,
                            const Subtarget& target, const VectorChannels& channels) {
-    VectorLowering(function, module, target).run(&channels);
+    VectorLowering(function, module, target).run(&channels, false, nullptr);
 }
 
 void lower_packed_vectors(ManagedFunction& function, hir::Module& module, const Subtarget& target,
@@ -1011,7 +1011,7 @@ void lower_packed_vectors(ManagedFunction& function, hir::Module& module, const 
                 v.kind == K::Splat || v.kind == K::Intrinsic || v.kind == K::InsertElement ||
                 v.kind == K::Select || load_kind(v.kind));
         })) return;
-    VectorLowering(function, module, target).run(nullptr, true, true);
+    VectorLowering(function, module, target).run(nullptr, true, &options, true);
     if (options.tree_dce) remove_dead_values(function, module, options.floating_environment);
     refresh_debug_bindings(function);
 }
@@ -1060,7 +1060,7 @@ void lower_fixed_vectors(ManagedFunction& function, hir::Module& module,
     if (options.vector_combine && options.tree_dce && packed_vector_unit(subtarget) &&
         combine_lane_lists(function, module, subtarget, options))
         remove_dead_values(function, module, options.floating_environment);
-    VectorLowering(function, module, subtarget).run(nullptr, scalar);
+    VectorLowering(function, module, subtarget).run(nullptr, scalar, &options);
 }
 
 } // namespace cross::mir

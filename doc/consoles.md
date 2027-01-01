@@ -505,6 +505,21 @@ microprogram interlock. The default and `.ni` omit it. Use `_i` or
 the built-in operand in eight-byte instructions. See
 `model/mips_vu0.xm` for the forms, effects and timings.
 
+With `-mnon-ieee-float -ffast-math` on little-endian R5900, the
+compiler can keep four-lane `f32` values in VF1 through VF31.
+The o32 interface passes no arguments or results there and preserves
+none of these registers. Live values spill to 16-byte aligned slots
+with `sqc2` and reload with `lqc2`. The compiler can transfer a whole
+value to or from a multimedia register with `qmfc2` or `qmtc2`.
+Reserve an individual register with, for example, `-ffixed-vf3`.
+
+The compiler leaves VU0 to functions that use its instruction
+built-ins and avoids automatic use in interrupt entries. The ps2sdk
+`ExitHandler()` macro does not save or restore VU0. Keep handlers and
+their callees off VU0 unless the interrupt or context switch code
+protects all live state, including ACC, Q and the flags. Use
+`-mno-vu0-vectors` to disable automatic selection.
+
 ## Nintendo Switch
 
 Use `-mprofile=switch` for position-independent AArch64 code. Save the

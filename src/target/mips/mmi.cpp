@@ -1,7 +1,7 @@
 // Copyright (C) 2027 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "middle/mir_vector_unit.hpp"
+#include "target/mips/vu0.hpp"
 
 #include "middle/mir_permutation.hpp"
 
@@ -21,9 +21,10 @@ using hir::TypeId;
 // Only instruction results have quadword register homes. At a scalar
 // consumer or a control-flow edge, expose the same lanes as the generic
 // vector lowering. A call within the block can split a single quadword.
-class Mmi final : public VectorUnit {
+class Mmi final : public VectorUnit, public Quadwords {
 public:
-    Mmi(VectorEmitter& out, const ManagedFunction& f, hir::Module& m, const Subtarget& target, bool raw)
+    Mmi(VectorEmitter& out, ManagedFunction& f, hir::Module& m, const Subtarget& target,
+        const CompilerOptions& options, bool raw)
         : out_(out), f_(f), m_(m), cpu_(target), target_(target.target()), automatic_(!target.vector_widths().empty()), raw_(raw),
           uses_(f.values.size()),
           half_(*m.builtin(BuiltinType::U64)), quad_(m.vector_of(half_, 2)),
@@ -36,6 +37,7 @@ public:
             if (block.terminator.value) ++uses_[block.terminator.value->value];
         }
         if (automatic_) for (const auto& block : f.blocks) find_sums(block);
+        vu_ = vu0_unit(out, f, m, target, options, *this);
     }
 
     bool lower(ManagedValue v) override {
@@ -45,7 +47,7 @@ public:
             out_.bind(v.id, 0, result);
             return true;
         }
-        const bool handled = select(v);
+        const bool handled = (vu_ && vu_->lower(v)) || select(v);
         for (auto arg : v.operands) {
             if (!handled) unpack(arg);
             if (!--uses_[arg.value]) packed_.erase(arg.value);
@@ -54,6 +56,7 @@ public:
     }
 
     void flush() override {
+        if (vu_) vu_->flush();
         for (auto id : order_) unpack(id);
         order_.clear();
         packed_.clear();
@@ -84,13 +87,13 @@ private:
         throw std::logic_error("missing MMI instruction " + op);
     }
 
-    void bind(ValueId id, ValueId reg) {
+    void bind(ValueId id, ValueId reg) override {
         if (!uses_[id.value]) return;
         packed_[id.value] = reg;
         order_.push_back(id);
     }
 
-    ValueId read(ValueId id) {
+    ValueId read(ValueId id) override {
         if (auto it = packed_.find(id.value); it != packed_.end()) return it->second;
         const auto lo = out_.reinterpret_lane(id, half_, 0);
         const auto hi = out_.reinterpret_lane(id, half_, 1);
@@ -516,6 +519,7 @@ private:
     TypeId half_, quad_, void_;
     std::unordered_map<unsigned, ValueId> packed_;
     std::vector<ValueId> order_;
+    std::unique_ptr<VectorUnit> vu_;
 };
 } // namespace
 
@@ -527,8 +531,9 @@ bool vector_unit_instruction(const InstructionEntry& form) {
     return form.feature == "mmi" || form.feature == "vu0";
 }
 
-std::unique_ptr<VectorUnit> mmi_unit(VectorEmitter& emitter, const ManagedFunction& function,
-                                     hir::Module& module, const Subtarget& target) {
+std::unique_ptr<VectorUnit> mmi_unit(VectorEmitter& emitter, ManagedFunction& function,
+                                     hir::Module& module, const Subtarget& target,
+                                     const CompilerOptions& options) {
     bool raw = false, explicit_mmi = false;
     for (const auto& v : function.values) {
         if (v.kind != K::MachineInstruction) continue;
@@ -536,8 +541,8 @@ std::unique_ptr<VectorUnit> mmi_unit(VectorEmitter& emitter, const ManagedFuncti
         explicit_mmi |= vector_unit_instruction(form);
         raw |= explicit_mmi || !form.implicit_reads.empty() || !form.implicit_writes.empty();
     }
-    if (!explicit_mmi && target.vector_widths().empty()) return {};
-    return std::make_unique<Mmi>(emitter, function, module, target, raw);
+    if (!explicit_mmi && target.vector_widths().empty() && !target.has_feature("vu0-vectors")) return {};
+    return std::make_unique<Mmi>(emitter, function, module, target, options, raw);
 }
 
 } // namespace cross::mir

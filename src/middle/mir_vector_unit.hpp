@@ -42,9 +42,11 @@ void lower_packed_vectors(ManagedFunction& function, hir::Module& module, const 
                           const CompilerOptions& options);
 bool packed_vector_unit(const Subtarget& target);
 bool vector_unit_instruction(const InstructionEntry& form);
-std::unique_ptr<VectorUnit> mmi_unit(VectorEmitter& emitter, const ManagedFunction& function,
-                                     hir::Module& module, const Subtarget& target);
-std::unique_ptr<VectorUnit> vector_unit_for(VectorEmitter& emitter, const ManagedFunction& function,
-                                            hir::Module& module, const Subtarget& target);
+std::unique_ptr<VectorUnit> mmi_unit(VectorEmitter& emitter, ManagedFunction& function,
+                                     hir::Module& module, const Subtarget& target,
+                                     const CompilerOptions& options);
+std::unique_ptr<VectorUnit> vector_unit_for(VectorEmitter& emitter, ManagedFunction& function,
+                                            hir::Module& module, const Subtarget& target,
+                                            const CompilerOptions& options);
 
 } // namespace cross::mir

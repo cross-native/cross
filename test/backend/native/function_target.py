@@ -203,7 +203,7 @@ for name, state in extensions().items():
     if arch == "mips":
         if name in ("fp64", "nan2008"):
             opts = ["-march=mips32r2"]
-        if name in ("non-ieee-float", "mmi-vectors"):
+        if name in ("non-ieee-float", "mmi-vectors", "vu0-vectors"):
             opts = ["-march=r5900"]
         if name == "vfpu":
             opts = ["-march=allegrex"]

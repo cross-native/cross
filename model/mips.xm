@@ -29,6 +29,12 @@ abi "x32" {
     variadic_va_list_bytes = 16;
     variadic_va_list_alignment = 4;
     call_clobbers = [
+        "vf1", "vf2", "vf3", "vf4", "vf5", "vf6", "vf7", "vf8",
+        "vf9", "vf10", "vf11", "vf12", "vf13", "vf14", "vf15", "vf16",
+        "vf17", "vf18", "vf19", "vf20", "vf21", "vf22", "vf23", "vf24",
+        "vf25", "vf26", "vf27", "vf28", "vf29", "vf30", "vf31", "vi1",
+        "vi2", "vi3", "vi4", "vi5", "vi6", "vi7", "vi8", "vi9",
+        "vi10", "vi11", "vi12", "vi13", "vi14", "vi15",
         "vfpu0", "vfpu1", "vfpu2", "vfpu3", "vfpu4", "vfpu5", "vfpu6", "vfpu7", "flags",
         "at", "v0", "v1", "a0", "a1", "a2", "a3",
         "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7",
@@ -488,6 +494,12 @@ abi "o32" {
     variadic_va_list_bytes = 4;
     variadic_va_list_alignment = 4;
     call_clobbers = [
+        "vf1", "vf2", "vf3", "vf4", "vf5", "vf6", "vf7", "vf8",
+        "vf9", "vf10", "vf11", "vf12", "vf13", "vf14", "vf15", "vf16",
+        "vf17", "vf18", "vf19", "vf20", "vf21", "vf22", "vf23", "vf24",
+        "vf25", "vf26", "vf27", "vf28", "vf29", "vf30", "vf31", "vi1",
+        "vi2", "vi3", "vi4", "vi5", "vi6", "vi7", "vi8", "vi9",
+        "vi10", "vi11", "vi12", "vi13", "vi14", "vi15",
         "vfpu0", "vfpu1", "vfpu2", "vfpu3", "vfpu4", "vfpu5", "vfpu6", "vfpu7", "flags",
         "at", "v0", "v1", "a0", "a1", "a2", "a3",
         "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7",
@@ -1109,6 +1121,12 @@ abi "eabi32" {
     variadic_va_list_bytes = 4;
     variadic_va_list_alignment = 4;
     call_clobbers = [
+        "vf1", "vf2", "vf3", "vf4", "vf5", "vf6", "vf7", "vf8",
+        "vf9", "vf10", "vf11", "vf12", "vf13", "vf14", "vf15", "vf16",
+        "vf17", "vf18", "vf19", "vf20", "vf21", "vf22", "vf23", "vf24",
+        "vf25", "vf26", "vf27", "vf28", "vf29", "vf30", "vf31", "vi1",
+        "vi2", "vi3", "vi4", "vi5", "vi6", "vi7", "vi8", "vi9",
+        "vi10", "vi11", "vi12", "vi13", "vi14", "vi15",
         "vfpu0", "vfpu1", "vfpu2", "vfpu3", "vfpu4", "vfpu5", "vfpu6", "vfpu7", "flags",
         "at", "v0", "v1", "a0", "a1", "a2", "a3",
         "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7",
@@ -2246,7 +2264,7 @@ cpu "r5900" {
     inherits = "isa-mips3";
     features = ["mips3", "soft-float", "branch-likely", "cond-move",
                 "load-interlocks", "fpu-transfer-interlocks",
-                "fpu-compare-interlocks", "hilo-interlocks", "fix-r5900", "r5900-mult", "mmi", "mmi-vectors", "ee-fpu", "vu0"];
+                "fpu-compare-interlocks", "hilo-interlocks", "fix-r5900", "r5900-mult", "mmi", "mmi-vectors", "ee-fpu", "vu0", "vu0-vectors"];
     instruction "bc2f" { latency = 2; issue = 2; }
     instruction "bc2t" { latency = 2; issue = 2; }
     instruction "bc2fl" { latency = 2; issue = 2; }
