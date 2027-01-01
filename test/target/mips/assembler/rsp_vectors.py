@@ -131,3 +131,21 @@ global V next(in V a) { return (a >> 5) - 79; }
 ''')
 assert asm.count('\tlqv\t') == 2 and asm.count('\t.quad ') == 1, asm
 assert 'mtc2' not in asm and 'vxor\t' in asm
+
+asm = compile_vectors('''
+global V gather(in V v, in i16 *p) {
+    v[1]=p[5];
+    v[2]=p[-2]; v[3]=p[-1];
+    v[4]=p[8]; v[5]=p[9]; v[6]=p[10]; v[7]=p[11];
+    return v;
+}
+global void scatter(in V v, in i16 *p) {
+    p[4]=v[2]; p[5]=v[3]; p[6]=v[4]; p[7]=v[5];
+    p[10]=v[0]; p[11]=v[1];
+    p[14]=v[7];
+}
+''')
+for op, lane, offset in [('lsv', 2, 10), ('llv', 4, -4), ('ldv', 8, 16),
+                         ('sdv', 4, 8), ('slv', 0, 20), ('ssv', 14, 28)]:
+    assert re.search(rf'\t{op}\t[^,]*,{lane},{offset}\(', asm), (op, asm)
+assert 'mtc2' not in asm and 'mfc2' not in asm

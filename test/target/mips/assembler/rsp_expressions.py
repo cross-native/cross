@@ -130,3 +130,49 @@ exercise('elements', [('x*q', 'x*sample(272+(i&~3))'), ('h+x', 'sample(278+(i&8)
     V q={y[0],y[0],y[2],y[2],y[4],y[4],y[6],y[6]};
     V h={y[3],y[3],y[3],y[3],y[7],y[7],y[7],y[7]};
 ''')
+
+code = build('''
+typedef i16 Lane [[aligned(1)]];
+global void run() {
+    Lane *p=(Lane *)*(u32 *)128;
+    Lane *q=(Lane *)*(u32 *)132;
+    V x={p[0],p[1],p[2],p[3],q[0],q[1],q[2],q[3]};
+    *(V *)1024=x;
+    x[1]=p[5];
+    x[2]=p[-2]; x[3]=p[-1];
+    x[4]=p[8]; x[5]=p[9]; x[6]=p[10]; x[7]=p[11];
+    *(V *)1040=x;
+    q[4]=x[2]; q[5]=x[3]; q[6]=x[4]; q[7]=x[5];
+    q[10]=x[0]; q[11]=x[1]; q[14]=x[7];
+    i16 old=p[18];
+    q[18]=42;
+    x[0]=old;
+    *(V *)1056=x;
+    $::_break();
+}
+''')
+model('''
+static void reference(void) {
+    int p=word(128), q=word(132);
+    for (int i=0; i<8; i+=2) {
+        put(1024+i, half(p+i));
+        put(1032+i, half(q+i));
+        put(1048+i, half(p+16+i));
+    }
+    put(1040, half(p));
+    put(1042, half(p+10));
+    put(1044, half(p-4));
+    put(1046, half(p-2));
+    for (int i=0; i<8; i+=2) put(q+8+i, half(1044+i));
+    put(q+20, half(1040)); put(q+22, half(1042)); put(q+28, half(1054));
+    int old=half(p+36);
+    put(q+36,42);
+    put(1056,old);
+    for (int i=2; i<16; i+=2) put(1056+i,half(1040+i));
+}
+''')
+for case in range(32):
+    data = bytearray(rng.randbytes(4096))
+    p = 320 + case % 16
+    struct.pack_into('>II', data, 128, p, p if case < 16 else 640 + case % 16)
+    check('lanes', case, data)

@@ -1015,7 +1015,7 @@ void lower_packed_vectors(ManagedFunction& function, hir::Module& module, const 
                 type_bits(module, *module.type(v.type).element) <= 32 &&
                 (v.kind == K::Binary || v.kind == K::Unary ||
                 v.kind == K::Splat || v.kind == K::Intrinsic || v.kind == K::InsertElement ||
-                v.kind == K::Select || load_kind(v.kind));
+                v.kind == K::Select || load_kind(v.kind) || !split(module, target, v.type));
         })) return;
     VectorLowering(function, module, target).run(nullptr, true, &options, true);
     if (options.tree_dce) remove_dead_values(function, module, options.floating_environment);

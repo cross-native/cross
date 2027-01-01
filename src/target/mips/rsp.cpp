@@ -1,6 +1,7 @@
 // Copyright (C) 2027 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "middle/mir_address.hpp"
 #include "middle/mir_analysis.hpp"
 #include "middle/mir_transform.hpp"
 #include "middle/mir_vector_unit.hpp"
@@ -10,6 +11,7 @@
 #include <ranges>
 #include <stdexcept>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace cross::mir {
 namespace {
@@ -39,6 +41,7 @@ public:
         : out_(out), packed_(packed), f_(f), m_(m), target_(target.target()), uses_(f), live_(f.values.size()),
           word_(*m.builtin(BuiltinType::U32)), half_(*m.builtin(BuiltinType::U16)),
           vec_(m.vector_of(half_, 8)), void_(*m.builtin(BuiltinType::Void)) {
+        if (packed_) for (const auto& block : f.blocks) transfers(block);
         std::vector<unsigned> entry(f.blocks.size());
         bool changed;
         do {
@@ -71,6 +74,10 @@ public:
     bool native_registers() const override { return true; }
 
     bool lower(ManagedValue v) override {
+        if (auto it = transfers_.find(v.id.value); it != transfers_.end()) {
+            transfer(v, it->second);
+            return true;
+        }
         if (v.kind == K::MachineInstruction) {
             const auto& form = instruction_form(target_, v.instruction_form);
             if (resources(form.implicit_writes) & Carry) {
@@ -121,6 +128,102 @@ private:
             if (n.kind == K::ConstantInteger) return 0U - static_cast<unsigned>(n.integer);
         }
         return {};
+    }
+
+    struct Transfer {
+        ValueId access, reg;
+        unsigned lane, count;
+        bool store;
+    };
+
+    // Fold neighboring lanes only within one chain of inserts or
+    // extracts. A load may reach its insert across other reads, but a
+    // store can merge only with the very next memory effect.
+    void transfers(const ManagedBlock& block) {
+        struct Lane {
+            ValueId id;
+            Transfer t;
+            ValueId base;
+            unsigned offset;
+        };
+        std::vector<Lane> run;
+        const auto finish = [&] {
+            for (std::size_t i = 0; i < run.size();) {
+                auto t = run[i].t;
+                t.count = run.size() - i >= 4 ? 4 : run.size() - i >= 2 ? 2 : 1;
+                const auto last = i + t.count - 1;
+                for (; i < last; ++i) transfers_[run[i].id.value] = {};
+                transfers_[run[last].id.value] = t;
+                ++i;
+            }
+            run.clear();
+        };
+        std::unordered_set<unsigned> loads;
+        for (auto id : block.values) {
+            const auto& v = value(id);
+            const bool store = v.kind == K::PointerStore && !v.is_volatile_access;
+            if (v.effect_output) {
+                if (!load_kind(v.kind) || v.is_volatile_access) loads.clear();
+                if (!store && (!load_kind(v.kind) || v.is_volatile_access ||
+                               (!run.empty() && run.back().t.store))) finish();
+            }
+            if (load_kind(v.kind) && !v.is_volatile_access && type_bits(m_, v.type) == 16)
+                loads.insert(id.value);
+            const bool insert = v.kind == K::InsertElement && vector(id);
+            if (!store && !insert) continue;
+            const auto scalar = bits(v.operands.back());
+            const auto& x = value(scalar);
+            if (store ? x.kind != K::ExtractElement || !vector(x.operands[0]) :
+                        !loads.contains(scalar.value) || uses_.uses(scalar).size() != 1) {
+                finish();
+                continue;
+            }
+            const auto& move = store ? x : v;
+            const auto lane = constant(move.operands[1]);
+            const auto& access = store ? v : x;
+            if (!lane || *lane >= 8 || access.access_offset.value_or(0) || access.bit_field_region) {
+                finish();
+                continue;
+            }
+            const auto reg = move.operands[0];
+            auto base = access.id;
+            unsigned offset = 0;
+            if (!access.operands.empty()) {
+                if (auto p = constant_address_offset(f_, m_, target_, access.operands[0])) {
+                    base = p->first;
+                    offset = static_cast<unsigned>(p->second.low);
+                    if (access.kind == K::IndexedLoad) {
+                        if (auto index = constant(access.operands[1])) offset += *index * 2;
+                        else base = access.id;
+                    }
+                }
+            }
+            if (!run.empty()) {
+                const auto& prev = run.back();
+                if (prev.t.store != store || prev.base != base || prev.offset + 2 != offset ||
+                    prev.t.lane + 1 != *lane || (store ? prev.t.reg != reg :
+                        prev.id != reg || uses_.uses(reg).size() != 1)) finish();
+            }
+            run.push_back({id, {access.id, reg, *lane, 1, store}, base, offset});
+        }
+        finish();
+    }
+
+    void transfer(const ManagedValue& v, Transfer t) {
+        if (!t.count) return;
+        const auto access = value(t.access);
+        const auto addr = out_.address(access);
+        const auto lane = out_.constant(word_, 2 * t.lane);
+        const auto* op = t.store ? (t.count == 4 ? "sdv" : t.count == 2 ? "slv" : "ssv")
+                                 : (t.count == 4 ? "ldv" : t.count == 2 ? "llv" : "lsv");
+        ManagedValue move;
+        move.type = v.type;
+        move.kind = K::MachineInstruction;
+        move.instruction_form = instruction_form_id(target_, instruction(op));
+        move.operands = {t.reg, lane, addr};
+        if (t.store) move.effect_output = v.effect_output;
+        const auto result = out_.instruction(std::move(move));
+        if (!t.store) out_.bind(v.id, 0, result);
     }
 
     ValueId scale(unsigned n) {
@@ -524,6 +627,7 @@ private:
     const TargetInfo& target_;
     UseLists uses_;
     std::vector<unsigned> live_;
+    std::unordered_map<unsigned, Transfer> transfers_;
     TypeId word_, half_, vec_, void_;
     std::unordered_map<unsigned, ValueId> constants_;
     unsigned pending_{};

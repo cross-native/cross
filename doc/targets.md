@@ -1402,7 +1402,10 @@ Load the linked data image even for code without named global objects.
 Whole vectors use `lqv` and `sqv`. A pointer to a vector typedef with
 `[[aligned(1)]]` selects pairs with `lrv` and `srv` for arbitrary byte
 alignment. Spills use 16-byte aligned slots. Lane indices are constants
-from 0 to 7. A register copy can use `vor` only where the accumulator
+from 0 to 7. A load into one lane such as `v[3] = p[1]` can use `lsv`.
+Consecutive lanes from consecutive halfwords can use `llv` for two lanes
+or `ldv` for four. The corresponding stores are `ssv`, `slv` and `sdv`.
+A register copy can use `vor` only where the accumulator
 low part is dead. Otherwise pairs of `mfc2` and `mtc2` preserve the sum.
 
 Use the assembler mnemonic prefixed by `$::_` as a machine built-in.
