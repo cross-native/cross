@@ -3351,18 +3351,19 @@ profile "n64" {
 }
 
 profile "ps2-ee" {
-    default_for = [];
     inherits = "mipsel-elf";
-    abi = "o32";
+    default_for = ["mips64r5900el-ps2-elf"];
+    target = "mips64r5900el-ps2-elf";
+    abi = "n32";
     m.arch = "r5900";
     m.tune = "r5900";
 }
 
-profile "ps2-n32" {
+profile "ps2-o32" {
     inherits = "ps2-ee";
-    default_for = ["mips64r5900el-ps2-elf"];
-    target = "mips64r5900el-ps2-elf";
-    abi = "n32";
+    default_for = [];
+    target = "mipsel-unknown-elf";
+    abi = "o32";
 }
 
 profile "psp-allegrex" {

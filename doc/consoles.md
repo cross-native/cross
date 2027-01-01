@@ -541,10 +541,10 @@ untouched by ordinary vector selection.
 
 ## PlayStation 2
 
-Use `-mprofile=ps2-n32` or `-target mips64r5900el-ps2-elf` to link
-with the Emotion Engine libraries of ps2sdk built for n32. For an o32
-library use `-mprofile=ps2-ee`. Both produce little-endian ELF32 for
-the R5900. Check a library with `readelf -hA`. The header flags show
+Use `-mprofile=ps2-ee` or `-target mips64r5900el-ps2-elf` to link
+with the Emotion Engine libraries of ps2sdk, which are built for n32.
+For an o32 library use `-mprofile=ps2-o32`. Both produce little-endian
+ELF32 for the R5900. Check a library with `readelf -hA`. The header flags show
 `abi2` for n32 or `o32` for o32. The FP ABI tells you which floating-point
 options to use.
 
@@ -580,7 +580,7 @@ Build a relocatable object for an SDK project using software floating
 point. Here `cc` and `ld` are the Cross tools.
 
 ```sh
-cc -mprofile=ps2-n32 -O2 -c sum.x -o sum.o
+cc -mprofile=ps2-ee -O2 -c sum.x -o sum.o
 mips64r5900el-ps2-elf-gcc -mabi=n32 -msoft-float -G0 -O2 -c main.c -o main.o
 ld -r main.o sum.o -o program.o
 ```
@@ -616,7 +616,7 @@ Link the software floating-point example into an executable with the
 Cross assembler and linker.
 
 ```sh
-as -mprofile=ps2-n32 start.s -o start.o
+as -mprofile=ps2-ee start.s -o start.o
 ld -Ttext=0x00100000 -e _start start.o program.o -o sum.elf
 ```
 
@@ -651,9 +651,8 @@ global void brighten(in pixels *left, in pixels *right, in pixels *dst) {
 ```
 
 Each packed value occupies both doublewords of one GPR. A scalar
-instruction writes only the low doubleword. The o32 ABI gives no
-preservation guarantee for the high doubleword, even in a saved
-register. A packed value that crosses a call can spill to a 16-byte
+instruction writes only the low doubleword. No ABI preserves the high
+doubleword, even in a saved register. A packed value that crosses a call can spill to a 16-byte
 aligned slot. The compiler uses two doubleword transfers when it
 cannot prove quadword alignment, with merge loads or stores for an
 unaligned doubleword. Interrupt functions save the full GPRs they

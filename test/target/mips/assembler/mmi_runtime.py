@@ -1,6 +1,6 @@
 # Copyright (C) 2027 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Cross an o32 call with both scalar and multimedia values live."""
+"""Cross a call with both scalar and multimedia values live."""
 from itertools import product
 from pathlib import Path
 import os

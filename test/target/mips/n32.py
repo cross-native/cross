@@ -93,7 +93,7 @@ global void _start(uptr argc, u8 *name) {
 """)
 
 for tool, source in ((assembler, "names.s"), (cc, "callee.x")):
-    for opts in (["-mprofile=ps2-n32"], ["-target", "mips64r5900el-ps2-elf", "-mnon-ieee-float"]):
+    for opts in (["-mprofile=ps2-ee"], ["-target", "mips64r5900el-ps2-elf", "-mnon-ieee-float"]):
         run(tool, *opts, *(["-DSINGLE", "-c"] if tool == cc else []), source, "-o", "ee.o")
         header("ee.o", "little", 0x20920020)
 

@@ -1,6 +1,6 @@
 # Copyright (C) 2027 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Caller-saved VU0, multimedia and scalar registers sharing one o32 frame."""
+"""Caller-saved VU0, multimedia and scalar registers sharing one frame."""
 from pathlib import Path
 import os
 import shutil
