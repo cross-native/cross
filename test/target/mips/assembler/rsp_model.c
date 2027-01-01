@@ -59,6 +59,31 @@ static void resample(void) {
     store(16, pos);
 }
 
+// The phase advances in units of 1/65536 of a sample. Compute all
+// outputs before writing any of them over the history prefix.
+static void filter(void) {
+    unsigned start = 1016 + half(134), dest = 1024 + half(136);
+    unsigned phase = half(128) ? 0 : half(152), step = 2 * half(130);
+    unsigned length = half(132) ? (half(132) + 15) & ~15u : 16;
+    int result[160];
+    if (half(128)) memset(d + start, 0, 8);
+    else memcpy(d + start, d + 144, 8);
+    for (unsigned i = 0; i < length / 2; ++i, phase += step) {
+        unsigned row = (phase >> 10) & 63;
+        int p[4];
+        for (unsigned k = 0; k < 4; ++k)
+            p[k] = rounded(sample(start, (phase >> 16) + k) * sample(256, 4 * row + k));
+        result[i] = clip(clip(p[0] + p[1]) + clip(p[2] + p[3]));
+    }
+    memcpy(d + 144, d + start + 2 * (phase >> 16), 8);
+    put(152, phase);
+    for (unsigned i = 0; i < length / 2; ++i) put(dest + 2 * i, result[i]);
+    for (unsigned i = 0; i < 8; ++i, phase += step) {
+        put(160 + 2 * i, start + 2 * (phase >> 16));
+        put(176 + 2 * i, (phase >> 7) & 504);
+    }
+}
+
 static void predict(void) {
     int first = sample(256, 6), last = sample(256, 7);
     for (int i = 0; i < 8; i++) {
@@ -241,6 +266,7 @@ static int stream(void) {
 int main(int argc, char **argv) {
     if (argc != 2 || fread(d, 1, sizeof d, stdin) != sizeof d) return 1;
     if (!strcmp(argv[1], "resample") || !strcmp(argv[1], "RESAMPLE")) resample();
+    else if (!strcmp(argv[1], "filter")) filter();
     else if (!strcmp(argv[1], "PREDICT")) predict();
     else if (!strcmp(argv[1], "MIX")) mix();
     else if (!strcmp(argv[1], "matrix")) matrix();

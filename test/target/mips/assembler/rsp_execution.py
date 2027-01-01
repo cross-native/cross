@@ -18,7 +18,7 @@ if mode == 'execute' and not runner:
     sys.exit(77)
 
 
-def build(source, allow_frame=False, defines=()):
+def build(source, allow_frame=False, defines=(), data_limit=0):
     flags = ['-mprofile=n64-rsp', '-O2', '-Werror', '-fcheck-machine-writes', *defines]
     if not allow_frame:
         flags.append('-Wframe-larger-than=0')
@@ -28,7 +28,7 @@ def build(source, allow_frame=False, defines=()):
         run(ld, '-T', layout, '-o', 'imem=imem', '-o', 'dmem=dmem', 'unit.o')
         images.append((Path('imem').read_bytes(), Path('dmem').read_bytes()))
     assert images[0] == images[1], source
-    assert 0 < len(images[0][0]) <= 4096 and len(images[0][1]) <= (16 if defines else 0)
+    assert 0 < len(images[0][0]) <= 4096 and len(images[0][1]) <= data_limit
     if defines:
         run(cc, *flags, '-S', source, '-o', 'sound.s')
         return Path('sound.s').read_text()
@@ -270,7 +270,7 @@ for kernel in ('RESAMPLE', 'PREDICT', 'MIX'):
     times = []
     for raw in (False, True):
         defines = ['-D' + kernel] + (['-DBUILTINS'] if raw else [])
-        asm = build(here / 'rsp_sound.x', defines=defines)
+        asm = build(here / 'rsp_sound.x', defines=defines, data_limit=16)
         if kernel == 'RESAMPLE':
             assert asm.count('\tldv\t') == 16 and '\tlsv\t' not in asm
             # Moving a half-loaded vector inside a live dot product
@@ -294,3 +294,24 @@ for kernel in ('RESAMPLE', 'PREDICT', 'MIX'):
                 times.append(clocks)
     if times:
         assert times[0] <= times[1], (kernel, times)
+
+
+# The filter rounds each product separately. Include short counts,
+# odd fractions, and a final store over the old four-sample history.
+build(here / 'rsp_filter.x', data_limit=16)
+if mode == 'execute':
+    rng = random.Random(0x6404)
+    pool = Path('dmem').read_bytes()
+    for case in range(128):
+        data = bytearray(rng.randbytes(4096))
+        data[:len(pool)] = pool
+        pitch = (0, 1, 32768, 65535)[case % 4] if case < 16 else rng.randrange(65536)
+        count = 320 if case < 4 else case - 4 if case < 21 else rng.randrange(321)
+        start = 320 if case < 4 else rng.randrange(320, 354, 2)
+        room = 320 - max(16, (count + 15) & ~15)
+        end = 32 * rng.randrange(room // 32 + 1)
+        struct.pack_into('>5H', data, 128, case % 2, pitch, count, start, end)
+        if case == 2:
+            data[144:154] = b'\x80\x00' * 5
+            data[256:768] = b'\x80\x00' * 256
+        check('filter', data, case)
