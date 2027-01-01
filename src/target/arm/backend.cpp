@@ -1679,7 +1679,7 @@ private:
                  !register_reserved(lowering.subtarget.target(), options, lowering.abi, "r14")) {
             file.reserved.erase(lr);
             // A leaf must pay for saving the link if it uses this color.
-            if (!link) own.preserved_bits[lr] = 32;
+            if (!link && !lowering.abi.no_caller) own.preserved_bits[lr] = 32;
         }
         const auto temp = state.t16 ? thumb_scratch(lowering.subtarget, options) : ip;
         if (state.t16 && (speed || size) && options.register_allocation && !lowering.entity.naked &&
@@ -1747,7 +1747,7 @@ private:
                 if (std::ranges::find(f.virtual_register_homes, machine::PhysicalRegisterId{ip}) != f.virtual_register_homes.end())
                     file.reserved.erase(ip);
             } else if (hir.function(f.source).naked || frame_needs_scratch(f, cpu)) file.reserved.insert(ip);
-            if (std::ranges::any_of(f.callee_saved_registers, [](auto r) { return r.value == lr; }) &&
+            if ((abi.no_caller || std::ranges::any_of(f.callee_saved_registers, [](auto r) { return r.value == lr; })) &&
                 !register_reserved(cpu.target(), options, abi, "r14")) file.reserved.erase(lr);
             reserve_phi_units(f, file, cpu);
             // A copy cycle without a frame slot can borrow a single lane

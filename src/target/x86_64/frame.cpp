@@ -1094,7 +1094,7 @@ void AssemblyEmitter::prepare_frame(machine::Function& function) {
     const auto residue = abi.entry_stack_residue.value_or((16U - return_bytes) % 16U);
     const bool realigned = frame.stack_alignment > 16 || (hardware && !abi.entry_stack_residue);
     const bool anchored = realigned && dynamic;
-    const bool fp_save = frame.has_frame_pointer &&
+    const bool fp_save = frame.has_frame_pointer && !abi.no_caller &&
         (!frame.elide_incoming_saves || dynamic || realigned);
     const auto anchor = anchored && frame.cfa_anchor_register
         ? Register::physical_register(*frame.cfa_anchor_register, i64) : fp;
@@ -1189,6 +1189,7 @@ void AssemblyEmitter::prepare_frame(machine::Function& function) {
     }
     const auto pushed = static_cast<std::uint32_t>(pushed_saves.size() * 8U);
     const auto fp_bytes = fp_save ? 8U : 0U;
+    const auto anchor_bytes = anchored && !abi.no_caller ? 8U : 0U;
     const bool call = has_calls(function);
     const auto storage = frame.local_size;
     const auto fixed = pushed + fp_bytes;
@@ -1208,7 +1209,7 @@ void AssemblyEmitter::prepare_frame(machine::Function& function) {
     program.stack_pointer = sp;
     const auto home_bytes = static_cast<std::uint32_t>(home);
     program.stack_size = local + fixed + prefix + home_bytes +
-        (anchored ? 16U : 0U) + (realigned ? frame.stack_alignment - 8U : 0U);
+        2 * anchor_bytes + (realigned ? frame.stack_alignment - 8U : 0U);
     program.entry_alignment = 16;
     program.entry_stack_residue = residue;
     program.body_alignment = realigned ? frame.stack_alignment
@@ -1219,7 +1220,7 @@ void AssemblyEmitter::prepare_frame(machine::Function& function) {
         {dynamic ? fp : sp, dynamic && !anchored ? -static_cast<std::int32_t>(local + prefix) :
             red_zone ? -static_cast<std::int32_t>(span) : 0},
         {anchored ? anchor : frame.has_frame_pointer ? fp : sp,
-            home + (anchored ? 16 : frame.has_frame_pointer ? static_cast<std::int32_t>(fp_bytes)
+            home + (frame.has_frame_pointer ? static_cast<std::int32_t>(fp_bytes + anchor_bytes)
                                                  : static_cast<std::int32_t>(local + pushed))},
         red_zone ? storage : 0U,
         program.stack_size + (red_zone ? span : 0U) + return_bytes,
@@ -1316,12 +1317,14 @@ void AssemblyEmitter::prepare_frame(machine::Function& function) {
         place(frame_copy(sp, fp, function.location));
         if (!biased_saves && pushed == 0) seh_record({SehFrame, 6});
     }
-    if (anchored) {
+    if (anchor_bytes) {
         anchor_slot = add_save(anchor, -16, "$frame.cfa.anchor");
         transfer(function.stack_slots[anchor_slot->value], sp, 0, true, false);
         seh_record({SehPush, frame_dwarf_reg(anchor)});
+    }
+    if (anchored) {
         auto& inst = place(frame_copy(sp, anchor, function.location));
-        record_cfa(inst, anchor, 16LL + return_bytes + home);
+        record_cfa(inst, anchor, fp_bytes + anchor_bytes + return_bytes + home_bytes);
     }
 
     const auto push_pop = [&](StackSlotId id, bool load) {
@@ -1379,7 +1382,7 @@ void AssemblyEmitter::prepare_frame(machine::Function& function) {
             remaining -= step;
         }
     } else if (probe) {
-        const auto frame_prefix = prefix + (anchored ? 8U : 0U);
+        const auto frame_prefix = prefix + anchor_bytes;
         const auto scratch_base = frame.has_frame_pointer ? fp : sp;
         const auto scratch_offset = [&](std::uint32_t word) {
             return frame.has_frame_pointer ? -static_cast<std::int32_t>(frame_prefix + word)
@@ -1402,7 +1405,7 @@ void AssemblyEmitter::prepare_frame(machine::Function& function) {
                                        *canonical_storage_view({scratch.id})));
             if (describe) {
                 const auto displacement = -static_cast<std::int64_t>(frame_prefix + word +
-                    (fp_save ? 16U : 8U) + home_bytes);
+                    fp_bytes + return_bytes + home_bytes);
                 code->back().frame_unwind.push_back({Offset, reg, displacement});
                 cfi_state.saves.emplace_back(reg, displacement);
             }
@@ -1418,7 +1421,7 @@ void AssemblyEmitter::prepare_frame(machine::Function& function) {
         if (realigned) place(frame_align(r11, frame.stack_alignment, function.location));
         const auto done = append_frame_probe(*code, FrameLabel::StaticProbe, r10, r11,
                                              function.location);
-        cfi_state.stack_offset = local + return_bytes + (fp_save ? 8U : 0U) + prefix + home_bytes;
+        cfi_state.stack_offset = local + return_bytes + fp_bytes + prefix + home_bytes;
         if (cfi && stack_cfa) {
             const FrameUnwindRecord cfa{Cfa, 7, local + return_bytes + home_bytes};
             (*code)[done].frame_unwind.push_back(cfa);
@@ -1435,7 +1438,7 @@ void AssemblyEmitter::prepare_frame(machine::Function& function) {
         probe_restore(first, 8, r10, describe_r10);
         probe_restore(second, 16, r11, describe_r11);
     } else if (realigned) {
-        if (local != 0) adjust(-static_cast<std::int32_t>(local + (anchored ? 8U : 0U)));
+        if (local != 0) adjust(-static_cast<std::int32_t>(local + anchor_bytes));
         place(frame_align(sp, frame.stack_alignment, function.location));
     } else if (local != 0) {
         adjust(-static_cast<std::int32_t>(local));

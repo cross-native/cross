@@ -61,7 +61,7 @@ bool frame(native::FunctionLowering& lowering, bool& scratch) {
             native::add_callee_save(f, reg, "$save." + reg_name(id));
     };
     if (link && !lowering.abi.no_caller && (lowering.abi.interrupt.empty() || !f.expansion_registers)) save(ra);
-    if (layout.has_frame_pointer) save(base(f));
+    if (layout.has_frame_pointer && !lowering.abi.no_caller) save(base(f));
     unsigned outgoing = 0;
     machine::StackSlot* home = nullptr;
     std::vector<machine::StackSlotId> locals;

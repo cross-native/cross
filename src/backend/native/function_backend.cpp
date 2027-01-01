@@ -645,6 +645,11 @@ machine::Module FunctionBackend::lower_functions(const mir::ManagedModule& manag
             }};
         const auto result_width = lower_function(lowering);
         if (!result_width) return;
+        if (abi->no_caller) {
+            auto& frame = function.function.frame;
+            frame.elide_incoming_saves = true;
+            if (frame.program) frame.program->epilogue.clear();
+        }
         interface.private_layout = !entity.dynamic_unread.empty() || returns_cells(entity);
         if (summaries && summarized(entity, options.position_independent)) {
             auto& written = summary[position].emplace(PrivateCallSummary{

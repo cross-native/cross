@@ -92,6 +92,7 @@ bool frame(native::FunctionLowering& lowering) {
             (i.kind == machine::InstructionKind::Call && !i.must_tail && !i.tail_transfer)) link = true;
     });
     const auto save = [&](unsigned id) {
+        if (lowering.abi.no_caller) return;
         if (std::ranges::none_of(f.stack_slots, [&](const auto& s) { return s.saved_register == hard(id); }))
             native::add_callee_save(f, hard(id), "$save." + name(hard(id)));
     };
@@ -132,7 +133,7 @@ bool frame(native::FunctionLowering& lowering) {
                 mask |= 3ULL << ((slot.saved_register->id - 16) & ~1U);
         for (unsigned i = 0; i < 64; ++i) if (mask & (1ULL << i)) save(i + 16);
     }
-    if (link && !interrupt && !lowering.abi.no_caller) save(lr);
+    if (link && !interrupt) save(lr);
     if (frame.has_frame_pointer) save(fp);
     const auto register_home = [](const machine::StackSlot& slot) {
         return slot.name == "$variadic.home" || slot.name == "$record.home";

@@ -151,7 +151,7 @@ bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, con
             program.body_alignment = std::max(program.body_alignment, slot.alignment);
         }
     }
-    if (frame.has_frame_pointer) saves.push_back(fp);
+    if (frame.has_frame_pointer && !abi.no_caller) saves.push_back(fp);
     // stmw and lmw run through r31 in ascending address order.
     std::ranges::sort(saves, std::greater{}, &machine::Register::id);
     if (!order.empty() || !saves.empty()) outgoing = std::max(outgoing, abi.argument_stack_base);

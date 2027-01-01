@@ -215,12 +215,16 @@ private:
         auto& file = lowering.file;
         auto busy = file.reserved;
         machine::for_each_instruction(f, [&](const auto& i) {
+            // An entry has no preserved inputs. Its base only has to
+            // survive the instructions and calls in the body.
+            if (lowering.abi.no_caller)
+                for (const auto r : i.clobbers) busy.insert(r.id);
             for (const auto* list : {&i.defs, &i.uses}) for (const auto r : *list)
                 if (r.kind == machine::RegisterKind::Physical) busy.insert(r.id);
         });
         if (f.frame.dynamic_stack || f.frame.cfa_anchor_register) {
             unsigned id = fp;
-            while (id < 32 && (busy.contains(id) || !lowering.own.preserved_bits[id])) ++id;
+            while (id < 32 && (busy.contains(id) || (!lowering.abi.no_caller && !lowering.own.preserved_bits[id]))) ++id;
             if (id == 32) {
                 lowering.diagnostics.error(f.location, "no available RISC-V frame pointer");
                 return false;

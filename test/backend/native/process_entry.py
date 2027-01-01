@@ -45,6 +45,8 @@ global void start(uptr argc, ...) {
 }
 """)
 
+Path("dynamic.x").write_text(Path("stack.x").read_text().replace("data[65537]", "data[65537 + argc]"))
+
 targets = {
     "x86_64": ["x86_64"],
     "aarch64": ["aarch64"],
@@ -63,6 +65,7 @@ def diagnostics(flags):
     entry = '[[abi("linux-start"), noreturn]] global void start()'
     for source, expected in (
         (entry + ' { return; }', "return statement in noreturn"),
+        (entry.replace("start()", "start(u16 argc)") + ' { $::trap(); }', "cannot place"),
         (entry + ' {}', "control reaches end of entry"),
         (entry + ' { if ($::stack_address()) $::trap(); }', "control reaches end of entry"),
         (entry + ' { uptr a = $::return_address(); $::trap(); }', "no return address"),
@@ -91,7 +94,7 @@ for machine in targets[arch]:
     if not qemu:
         missing.append(emulator)
     for pie in (False, True):
-        for name, opt in (("args", "-O2"), ("stack", "-O0"), ("stack", "-Oz")):
+        for name, opt in (("args", "-O2"), ("stack", "-O0"), ("stack", "-Oz"), ("dynamic", "-O2")):
             image = machine + "-" + name + opt + ("-pie" if pie else "")
             obj = image + ".o"
             run(cc, *flags, opt, "-g", "-fcheck-machine-writes", "-save-temps",
@@ -104,7 +107,7 @@ for machine in targets[arch]:
             for args in ([], ["one"], ["two", "", "four words", *map(str, range(25))]):
                 env = {"ENTRY": "env with spaces"}
                 wanted = ["./" + image, *args]
-                if name == "stack":
+                if name != "args":
                     wanted.append("ENTRY=" + env["ENTRY"])
                 out = subprocess.check_output([qemu, "./" + image, *args], env=env, timeout=20)
                 assert out == ("\n".join(wanted) + "\n").encode(), (image, out)
