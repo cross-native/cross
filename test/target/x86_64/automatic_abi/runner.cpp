@@ -57,7 +57,29 @@ using Pair = unsigned __attribute__((vector_size(8)));
 extern "C" Pair add_pair(Pair, Pair);
 extern "C" Pair reverse_pair(Pair x) { return Pair{x[1], x[0]}; }
 
+extern "C" unsigned consume(unsigned char);
+extern "C" unsigned read_channels(long double*);
+
+asm(".text\n"
+    ".globl read_channels\n"
+    "read_channels:\n"
+    "push %rdi\n"
+    "call give\n"
+    "mov (%rsp), %rdi\n"
+    "fstpt (%rdi)\n"
+    "fstpt 16(%rdi)\n"
+    "mov $0xabcdef81, %eax\n"
+    "movd %eax, %xmm0\n"
+    "call twice\n"
+    "pop %rdi\n"
+    "movd %xmm0, %eax\n"
+    "movzbl %al, %eax\n"
+    "ret\n");
+
 int main() {
+    long double pair[2];
+    if (read_channels(pair) != 2 || pair[0] != 1 || pair[1] != 2) return 9;
+    if (consume(129) != 1202) return 10;
     auto sum = add_pair(Pair{3, 9}, Pair{2, 6});
     if (sum[0] != 15 || sum[1] != 5) return 11;
     if (call_high(0x9a, 0xc1) != 0x5b || high_from_cpp(0x12, 0x34) != 0x26)

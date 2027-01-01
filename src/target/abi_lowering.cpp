@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <limits>
 #include <unordered_map>
 #include <unordered_set>
@@ -419,15 +420,20 @@ std::optional<LoweredValue> lower_value(const AbiEntry& abi,
                 return piece.kind == members.front().kind &&
                        piece.value_bits == members.front().value_bits;
             };
-            if (members.empty() ||
-                !std::all_of(result.pieces.begin(), result.pieces.end(),
-                             uniform) ||
-                members.size() * members.front().value_bits != effective_bits) {
+            if (members.empty()) return std::nullopt;
+            // The object representation of a floating scalar may include
+            // padding of its own (extended precision in a 16-byte slot).
+            auto stride = unsigned(members.front().value_bits);
+            if (members.front().kind == ScalarKind::Floating && !std::has_single_bit(stride) &&
+                !value.elements.empty() && value.elements.front().mode.kind == ScalarKind::Floating)
+                stride = std::max(stride, value.elements.front().alignment_bits);
+            if (!std::all_of(result.pieces.begin(), result.pieces.end(), uniform) ||
+                members.size() * stride != effective_bits) {
                 return std::nullopt;
             }
             for (std::size_t index = 0; index < members.size(); ++index) {
                 if (members[index].value_bit_offset !=
-                    index * members.front().value_bits) {
+                    index * stride) {
                     return std::nullopt;
                 }
             }

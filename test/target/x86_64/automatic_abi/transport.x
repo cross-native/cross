@@ -91,3 +91,19 @@ global u32 mask_impl(in u32 a, in u32 b) { return a ^ b; }
 [[link_name("call_mask"), noinline]]
 global u32 call_mask(in u32 a, in u32 b) { return mask_impl(a, b); }
 #endif
+
+struct Extended { f80 first; f80 second; };
+
+[[abi("pair87"), noinline, link_name("give")]]
+global struct Extended give() {
+    return (struct Extended){1.0, 2.0};
+}
+
+[[abi("bytes"), noinline, link_name("twice")]]
+global u8 twice(u8 x) { return x + x; }
+
+[[link_name("consume")]]
+global u32 consume(u8 x) {
+    struct Extended value = give();
+    return (u32)value.first * 1000u32 + (u32)value.second * 100u32 + twice(x);
+}

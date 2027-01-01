@@ -601,6 +601,16 @@ order. An empty or omitted list leaves the bank unused in that direction,
 and no rule may use the bank there: the shipped x86-64 entries give their
 `x87` bank `arguments = []`, because `f80` arguments travel on the stack.
 
+On x86-64 a bank with `results = ["st0", "st1"]` can return a flattened
+pair of `f80` values. The first member is at the top of the x87 stack.
+Uniform floating members may include the tail padding of their scalar
+storage slots. A SIMD bank can also transport an eight-bit integer in
+the low byte of a register. Only that byte belongs to the value.
+
+For an AVX-512 target a call whose ABI may change opmask registers
+preserved by the caller saves and restores those registers. The width
+is 16 bits with AVX-512F and 64 bits with AVX-512BW.
+
 For overlapping register banks, give each bank the same cursor and
 set `backfill_units` to the number of units occupied by one register.
 For example, the ARM `aapcs_vfp` banks count a single register as one

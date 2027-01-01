@@ -178,3 +178,56 @@ abi "signed24" {
         extension = "sign";
     }
 }
+
+abi "pair87" {
+    architecture = "x86-64";
+    address_bits = 64;
+    stack_alignment = 16;
+    stack_slot_bytes = 8;
+    return_address_bytes = 8;
+    call_clobbers = ["rax", "st0", "st1", "flags", "memory"];
+    bank "floating" {
+        class = "x87";
+        register_bits = 80;
+        arguments = [];
+        results = ["st0", "st1"];
+    }
+    rule "real" {
+        match = ["floating"];
+        action = "direct";
+        bank = "floating";
+        min_bits = 80;
+        max_bits = 80;
+        applies_to = ["results"];
+    }
+    rule "pair" {
+        match = ["aggregate"];
+        action = "flatten";
+        uniform_members = true;
+        max_members = 2;
+        member_banks = ["floating"];
+        applies_to = ["results"];
+    }
+}
+
+abi "bytes" {
+    architecture = "x86-64";
+    address_bits = 64;
+    stack_alignment = 16;
+    stack_slot_bytes = 8;
+    return_address_bytes = 8;
+    call_clobbers = ["rax", "zmm0", "flags", "memory"];
+    bank "lanes" {
+        class = "simd";
+        register_bits = 128;
+        arguments = ["xmm0"];
+        results = ["xmm0"];
+    }
+    rule "byte" {
+        match = ["integer"];
+        action = "direct";
+        bank = "lanes";
+        min_bits = 8;
+        max_bits = 8;
+    }
+}

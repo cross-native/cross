@@ -3381,6 +3381,18 @@ private:
             return;
         }
         if (endpoint.register_class == RegisterClass::simd) {
+            if (bytes < 4) {
+                const auto temp = gpr("rax", 32);
+                const auto lane = SimdSelection::view(storage, 32);
+                if (read) {
+                    form(bytes == 1 ? Op::FrameMovzbl : Op::SimdMovzwl, {address}, r(temp));
+                    form(Op::SimdMovd, {r(temp)}, r(lane));
+                } else {
+                    form(Op::SimdMovd, {r(lane)}, r(temp));
+                    form(integer_move(bytes * 8U), {r(SimdSelection::view(temp, bytes * 8U))}, address);
+                }
+                return;
+            }
             const bool high = endpoint.storage_id >= 32;
             const auto op = bytes >= 64 ? Op::ScalarVmovdqu64 : bytes >= 32 ?
                 (high ? Op::ScalarVmovdqu64 : Op::ScalarVmovdqu) : bytes >= 16 ?
@@ -8598,10 +8610,10 @@ private:
             return piece.value_bits <= view->bits &&
                 (view->bit_offset == 0 || (view->bit_offset == 8 && piece.value_bits == 8));
         case RegisterClass::simd:
-            return piece.value_bits >= 32 && piece.value_bits <= view->bits &&
+            return piece.value_bits >= 8 && piece.value_bits <= view->bits &&
                    std::has_single_bit(piece.value_bits);
         case RegisterClass::x87:
-            return piece.location.reg == "st0" && piece.value_bits == 80;
+            return piece.value_bits == 80;
         case RegisterClass::mask:
             return subtarget_.has_feature(Feature::Avx512f) &&
                 (piece.value_bits == 16 ||
@@ -8655,7 +8667,8 @@ private:
             if (!load && reg.kind == machine::RegisterKind::Physical)
                 access.clobbers.push_back(reg);
         }
-        if (reg.kind == machine::RegisterKind::Virtual)
+        if (reg.kind == machine::RegisterKind::Virtual ||
+            (piece && bits < 32 && find_register_view(piece->location.reg)->register_class == RegisterClass::simd))
             append_fixed_clobber(access, "rax", machine::i64);
         if (load && odd) {
             if (const auto* pointer = std::get_if<machine::RegisterOperand>(&access.operands[0]);
@@ -8993,6 +9006,21 @@ private:
             call.defs = {x87_endpoint(0)};
             call.result_slot.reset();
             code.push_back(std::move(pop));
+            return;
+        }
+        if (x87_results(result.pieces)) {
+            const auto home = delivery_address(call, code);
+            const auto outputs = call.defs;
+            call.defs.clear();
+            unsigned depth = static_cast<unsigned>(result.pieces.size());
+            for (const auto& piece : result.pieces) {
+                auto to = home;
+                to.offset += piece.value_bit_offset / 8U;
+                call.defs.push_back(piece_endpoint(piece, {80}));
+                code.push_back(manual_x87_access(call, to, *hir_.builtin(BuiltinType::F80), depth--, false));
+            }
+            if (!call.result_slot) code.back().defs = outputs;
+            call.result_slot.reset();
             return;
         }
         const bool x87 = result.mode.kind == ScalarKind::Floating && result.mode.bits == 80;
@@ -10350,6 +10378,15 @@ private:
         }
     }
 
+    static bool x87_results(const std::vector<ValuePiece>& pieces) {
+        if (pieces.size() < 2 || pieces.size() > 8) return false;
+        unsigned position = 0;
+        for (const auto& piece : pieces)
+            if (piece.location.kind != LocationKind::Register ||
+                piece_endpoint(piece, piece_mode(piece)) != x87_endpoint(position++)) return false;
+        return true;
+    }
+
     // An undefined result has no home. Nothing reads it, but the caller pops
     // the x87 stack.
     void place_storage_result(machine::Instruction& result, bool undefined,
@@ -10377,6 +10414,16 @@ private:
             result.uses.push_back(endpoint);
             result.operands.push_back(register_operand(endpoint));
         };
+        if (!assignment->indirect && x87_results(assignment->pieces)) {
+            unsigned depth = 0;
+            for (auto it = assignment->pieces.rbegin(); it != assignment->pieces.rend(); ++it) {
+                auto from = address;
+                from.offset += it->value_bit_offset / 8U;
+                code.push_back(manual_x87_access(result, from, *hir_.builtin(BuiltinType::F80), ++depth, true));
+                result.uses.push_back(x87_endpoint(depth - 1));
+            }
+            return;
+        }
         if (assignment->indirect) {
             for (std::size_t index = 0; !in_place && !unread && index < assignment->pieces.size(); ++index) {
                 const auto& piece = assignment->pieces[index];
