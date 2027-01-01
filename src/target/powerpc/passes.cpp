@@ -88,6 +88,16 @@ KnownBits known_result(const machine::Instruction& i, const std::vector<KnownBit
     if (i.kind == InstructionKind::Copy && i.uses.size() == 1 && !i.may_load) return source(0);
     switch (decode_opcode(i.opcode)) {
     case Opcode::MovImmediate: return masked(imm(i, 0));
+    case Opcode::Addi: {
+        if (i.uses.size() != 1 || i.operands.size() != 2) return {};
+        const auto bits = source(0).zero;
+        if (bits >= 32 || !std::holds_alternative<machine::ImmediateOperand>(i.operands[1])) return {};
+        const auto addend = imm(i, 1);
+        const auto high = ((1U << bits) - 1) + addend;
+        if (addend <= 0x7fffffffU) return masked(high);
+        // An unsigned range shifted down can fit in a signed byte or halfword.
+        return {32, 1U + static_cast<unsigned>(std::bit_width(std::max(~addend, high < addend ? high : 0U)))};
+    }
     case Opcode::Lbz: return width(8);
     case Opcode::Lhz: case Opcode::Lhbrx: return width(16);
     case Opcode::Extsb: return {32, 8};
@@ -111,7 +121,7 @@ KnownBits known_result(const machine::Instruction& i, const std::vector<KnownBit
     }
 }
 
-bool eliminate_redundant_extensions(machine::Function& f) {
+bool eliminate_redundant_extensions(machine::Function& f, unsigned step) {
     // subfe r, x - 1, x after addic of -1 is x != 0.
     std::vector<std::optional<machine::Register>> decremented(f.virtual_registers.size());
     for (const auto& block : f.blocks) for (const auto& i : block.instructions)
@@ -124,6 +134,20 @@ bool eliminate_redundant_extensions(machine::Function& f) {
     });
     bool changed = false;
     for (auto& block : f.blocks) for (auto& i : block.instructions) {
+        if (step && (i.opcode == Opcode::Mullw || i.opcode == Opcode::Mulhw || i.opcode == Opcode::Mulhwu)) {
+            // Only the right operand controls early termination.
+            const auto groups = [&](machine::Register r) {
+                const auto bits = r.kind == machine::RegisterKind::Virtual ? known[r.id] : KnownBits{};
+                const auto width = i.opcode == Opcode::Mulhwu ? std::min(32U, bits.zero) : std::min(32U, bits.sign) - 1;
+                return width / step;
+            };
+            if (groups(i.uses[0]) < groups(i.uses[1])) {
+                std::swap(i.uses[0], i.uses[1]);
+                std::swap(i.operands[0], i.operands[1]);
+                changed = true;
+            }
+            continue;
+        }
         if (i.uses.size() != 1 || i.uses[0].kind != machine::RegisterKind::Virtual ||
             i.defs.size() != 1 || i.defs[0].kind != machine::RegisterKind::Virtual) continue;
         const auto from = known[i.uses[0].id];
@@ -812,7 +836,7 @@ void optimize_selected(native::FunctionLowering& lowering) {
         return true;
     });
     passes.add(pass_infos[6], [&](machine::Function& f) {
-        if (!options.machine_combine || !eliminate_redundant_extensions(f)) return false;
+        if (!options.machine_combine || !eliminate_redundant_extensions(f, multiplier_bits(lowering.subtarget))) return false;
         if (options.cprop_registers) (void)native::propagate_word_copies(f, Opcode::Phi);
         return true;
     });

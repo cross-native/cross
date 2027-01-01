@@ -106,6 +106,12 @@ if abi == "x":
     assert costs["fdivs"] == ("18", "18") and costs["fcmpu"] == ("3", "2")
     assert timings("603")["adde"] == ("1", "1")
 
+    for tune in ("broadway", "603"):
+        text = subprocess.check_output([cc, *target, "-mabi=x", "-O2", "-march=603", f"-mtune={tune}",
+                                        "-S", root / "dispatch_order.x", "-o", "-"], text=True)
+        centered = text.split("\ncentered:\n")[1].split(".size")[0]
+        assert bool(re.search(r"mullw %r[0-9]+,%r4,", centered)) == (tune == "broadway"), centered
+
     # Starting the load before the independent add can hide a cycle
     # when the first dispatch group has just one slot available.
     for flag in ("-fschedule-insns2", "-fno-schedule-insns2"):

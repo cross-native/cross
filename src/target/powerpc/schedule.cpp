@@ -261,6 +261,11 @@ bool reorder(std::span<Op> ops, At word_at, const Subtarget& cpu, const Word* en
 
 } // namespace
 
+unsigned multiplier_bits(const Subtarget& cpu) {
+    const auto costs = cpu.schedule();
+    return costs.empty() ? 0 : costs[MultiplyBits];
+}
+
 bool schedule_values(native::FunctionLowering& lowering) {
     const auto& cpu = lowering.subtarget;
     if (cpu.schedule().empty() || cpu.issue_width() < 2) return false;

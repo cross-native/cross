@@ -2760,7 +2760,10 @@ otherwise.
 * Optional `multiply-bits` (1 to 32) gives the number of multiplier bits
   processed per cycle. For `mulli`, `multiply-immediate` is then the time
   for the first group, including the sign bit. Each further group costs
-  one cycle. Without this setting all immediates take the same time.
+  one cycle. For register multiplies, a narrower multiplier can finish
+  earlier. When the operand widths are known the compiler places the
+  operand requiring fewer groups on the right. Without this setting
+  all immediates take the same time and the operand order is unchanged.
 * Optional `store-data` (0 to 255, default 0) allows the data to arrive
   this many cycles after issuing a store address. With a completion queue,
   `store-entries` (1 to 64) limits the number of outstanding stores.

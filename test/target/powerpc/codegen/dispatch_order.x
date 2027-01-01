@@ -32,6 +32,8 @@
     return cost;
 }
 
+[[noinline]] global i32 centered(const u8 *p, i32 x) { return ((i32)*p - 128) * x; }
+
 global i32 test() {
     u32 answers[8] = { 13, 17, 52, 4, 9, 3, 169, 2 };
     for (u32 i = 0; i < 8; ++i) {
@@ -39,6 +41,7 @@ global i32 test() {
     }
     u8 a[3] = {2, 4, 6};
     u8 b[3] = {3, 5, 8};
+    if (centered(a, 100001) != -12600126) return 3;
     if (run_cost(a, b, 3) != 11 || run_cost(a, a, 3) != 9) return 2;
     return 0;
 }
