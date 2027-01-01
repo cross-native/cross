@@ -112,10 +112,12 @@ operations and divisions wider than its integer registers in private
 functions. It counts uses after inlining and constant simplification.
 The cost includes moving argument and result words. At speed goals a short
 operation in a frequently executed block can stay inline. At size goals
-repeated pairs of a wide integer quotient and remainder can use one call
+the compiler can also share repeated word divisions on processors that
+use a software loop. Pairs of a quotient and remainder can use one call
 per pair when both operations have the same operands in the same block.
-Two 64-bit results share a 128-bit return value where the ABI supports
-it. Otherwise the caller supplies a temporary slot for the remainder.
+Two results of 32 or 64 bits each share a double-width integer return
+value where the ABI supports it. Otherwise the caller supplies a
+temporary slot for the remainder.
 On a target with 64-bit integer registers, a routine can pass and
 return the bits of a software `f128` as `u128` when the ABI has no
 direct `f128` channel. This leaves user function signatures unchanged.

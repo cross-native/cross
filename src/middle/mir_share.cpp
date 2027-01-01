@@ -84,7 +84,7 @@ using DivisionResults = std::map<std::pair<std::uint32_t, std::uint32_t>, Divisi
 
 std::size_t instructions(const ManagedValue& v, const ManagedFunction& function,
                          const hir::Module& hir, const Subtarget& target, bool speed,
-                         const ManagedBlock& block, DivisionResults& results, Site& site) {
+                         const ManagedBlock& block, DivisionResults& results, Site& site, unsigned word_divide) {
     if (v.kind != ValueKind::Binary && v.kind != ValueKind::Cast && v.kind != ValueKind::Intrinsic)
         return 0;
     if (const auto cost = software_float_instructions(function, hir, target, v)) return cost;
@@ -92,7 +92,7 @@ std::size_t instructions(const ManagedValue& v, const ManagedFunction& function,
         hir::is_floating(hir, v.type)) return 0;
     const auto width = type_bits(hir, v.type);
     const auto word = target.integer_register_bits();
-    if (width <= word) return 0;
+    if (width < word || (width == word && !word_divide)) return 0;
     auto id = v.operands[1];
     while (function.values[id.value].kind == ValueKind::Cast) {
         const auto& cast = function.values[id.value];
@@ -138,6 +138,7 @@ std::size_t instructions(const ManagedValue& v, const ManagedFunction& function,
         site.block = block.id;
     }
 
+    if (width == word) return word_divide + (is_signed_integer(hir, v.type) ? 8 : 0);
     // The restoring loop shifts both pairs, compares and conditionally
     // subtracts. Digit division also needs a word quotient and correction.
     const auto divide = target.integer_operation_instructions(CostedIntegerOperation::Divide, {word, false});
@@ -182,15 +183,19 @@ struct RoutineBuilder {
         return append(std::move(v));
     }
 
+    hir::TypeId pair_type(hir::TypeId type) const {
+        return *hir.builtin(type_bits(hir, type) == 32 ? BuiltinType::U64 : BuiltinType::U128);
+    }
+
     ValueId shift(Binary op, ValueId x) {
         ManagedValue amount;
         amount.type = function.values[x.value].type;
-        amount.integer = 64;
+        amount.integer = type_bits(hir, amount.type) / 2;
         return binary(op, x, append(std::move(amount)));
     }
 
     ValueId pack(ValueId quotient, ValueId remainder) {
-        const auto wide = *hir.builtin(BuiltinType::U128);
+        const auto wide = pair_type(function.values[quotient.value].type);
         const auto q = append(make_cast(function, hir, wide, CastOperation::ZeroExtend, quotient));
         const auto r = append(make_cast(function, hir, wide, CastOperation::ZeroExtend, remainder));
         return binary(Binary::BitOr, q, shift(Binary::ShiftLeft, r));
@@ -234,7 +239,7 @@ struct RoutineBuilder {
         if (division_result(function.values[q.value]) == Remainder) std::swap(q, r);
         const auto type = call.type;
         if (!remainder_slot) {
-            call.type = *hir.builtin(BuiltinType::U128);
+            call.type = pair_type(type);
             const auto pair = append(std::move(call));
             const auto rest = shift(Binary::ShiftRightLogical, pair);
             replace(q, make_cast(function, hir, type, CastOperation::Truncate, pair));
@@ -418,7 +423,7 @@ hir::FunctionId make_routine(ManagedModule& module, hir::Module& hir, Site site,
             const auto rest = builder.binary(rem, body.parameters[0], divisor);
             if (!remainder_slot) {
                 result = builder.pack(result, rest);
-                entity.result_type = body.result_type = *hir.builtin(BuiltinType::U128);
+                entity.result_type = body.result_type = body.values[result.value].type;
             } else {
                 ManagedValue store;
                 store.kind = ValueKind::PointerStore;
@@ -453,6 +458,8 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
         return;
     }
     const bool speed = options.optimize_for == OptimizationGoal::Speed;
+    const bool size = options.optimize_for == OptimizationGoal::Size ||
+                      options.optimize_for == OptimizationGoal::MinimumSize;
     // Number processors in encounter order. Pointer order must never
     // determine the order or the names of the emitted local symbols.
     std::vector<const Subtarget*> processors;
@@ -484,6 +491,11 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
             })) continue;
         const auto& cpu = function.processor(target);
         const auto word = cpu.integer_register_bits();
+        // Count only a modeled software loop. A target with no cost
+        // information need not implement division in software.
+        unsigned word_divide = 0;
+        if (size && !cpu.integer_operation_instructions(CostedIntegerOperation::Divide, {word, false, {}, true}))
+            word_divide = cpu.integer_operation_instructions(CostedIntegerOperation::Divide, {word, false}).value_or(0);
         const auto words = [&](hir::TypeId type) { return (type_bits(hir, type) + word - 1) / word; };
         const auto operand_registers = cpu.target().cost_model.integer_operand_registers;
         const bool limited = operand_registers && operand_registers(cpu);
@@ -492,7 +504,7 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
         if (options.tree_ccp && std::ranges::any_of(function.values, [&](const auto& v) {
                 return software_float_instructions(function, hir, cpu, v) != 0 ||
                     (division_result(v) && hir.type(v.type).kind == hir::Type::Kind::Builtin &&
-                     !hir::is_floating(hir, v.type) && type_bits(hir, v.type) > word &&
+                     !hir::is_floating(hir, v.type) && (type_bits(hir, v.type) > word || word_divide) &&
                      function.values[v.operands[1].value].kind != ValueKind::ConstantInteger);
             }))
             (void)fold_constants(function, hir, options.floating_environment, cpu.nan_encoding());
@@ -508,7 +520,7 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
             for (const auto id : block.values) {
                 const auto& v = function.values[id.value];
                 Site site{i, id, {}, block.id};
-                const auto cost = instructions(v, function, hir, cpu, speed, block, results, site);
+                const auto cost = instructions(v, function, hir, cpu, speed, block, results, site, word_divide);
                 if (!cost || v.effect_output ||
                     traps_where_speculated(v, function, hir, options.floating_environment)) continue;
                 Operation op{v.kind, v.kind == ValueKind::Binary ? v.binary : Binary::Add,
@@ -529,7 +541,9 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
                     traffic += words(arg.type);
                     constant &= arg.kind == ValueKind::ConstantInteger || arg.kind == ValueKind::ConstantFloating;
                 }
-                if (constant || cost <= 2 * traffic) continue;
+                const bool word_loop = word_divide && division_result(v) && !hir::is_floating(hir, v.type) &&
+                                       type_bits(hir, v.type) == word;
+                if (constant || cost <= (word_loop ? traffic : 2 * traffic)) continue;
                 if (speed) {
                     if (visits.empty()) visits = block_frequencies(module, function, hir, branch_certain);
                     const auto frequency = visits[block.id.value];
@@ -598,10 +612,11 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
             return layout && !layout.layout.results.front().indirect &&
                    std::ranges::none_of(layout.layout.call.arguments, unsupported);
         };
-        // Some ABIs return two words directly but require a memory
-        // result for four. Keep the quotient in the normal registers.
-        const bool packed = op.both && type_bits(hir, {op.result}) == 64 &&
-                            direct(hir.builtin(BuiltinType::U128)->value);
+        // Pack both results when a double-width integer travels
+        // directly. Otherwise return the remainder through a slot.
+        const auto width = type_bits(hir, {op.result});
+        const bool packed = op.both && (width == 32 || width == 64) &&
+                            direct(hir.builtin(width == 32 ? BuiltinType::U64 : BuiltinType::U128)->value);
         const bool remainder_slot = op.both && !packed;
         if (remainder_slot) arguments.push_back(value(hir.pointer_to({op.result}).value));
         bool integer_quad = false;

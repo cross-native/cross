@@ -166,6 +166,32 @@ run(cc, *target, "-O2", "-c", startup, "-o", work / "start.o")
 indexed()
 streams()
 
+# The pair is one call even when the remainder appears first.
+words = work / "words.x"
+words.write_text("""
+[[noinline]] global u32 pairs(u32 x, u32 y, u32 z) {
+    return x / y + x % y + z % x + z / x;
+}
+[[noinline]] global i32 remainders(i32 x, i32 y, i32 z) {
+    return x % y - z % x;
+}
+[[noinline]] global u32 quotients(u32 x, u32 y, u32 z) {
+    return x / y + z / x;
+}
+global i32 test_main() {
+    if (pairs(11, 4, 36) != 11 || pairs(0x80000000, 3, 0xffffffff) != 0xaaaaaaac) return 1;
+    if (remainders(-11, 4, 36) != -6 || remainders(11, -4, -36) != 6) return 2;
+    return quotients(11, 4, 36) != 5;
+}
+""")
+plain = check(words, "-Os", "-fno-eval-calls")
+for name in ("divmod_u32", "rem_i32", "div_u32"):
+    assert plain.count("\n__cross_" + name + ":") == 1
+assert code_lines(plain.encode()) == code_lines(check(words, "-Os", "-g", "-fno-eval-calls").encode())
+assert "__cross_div_u32" not in check(words, "-Os", "-fno-share-operations")
+assert "__cross_div_u32" not in check(words, "-O2")
+check(words, "-Oz", "-fno-private-abi")
+
 # Materialize zero tests and unsigned comparisons from carry.
 comparisons = work / "comparisons.x"
 comparisons.write_text("""
