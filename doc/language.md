@@ -1354,8 +1354,10 @@ global uptr entry_sp() -> "rax" {
 }
 ```
 
-Balance pushes and pops before returning or jumping to another function.
-To switch stacks, write a separate [assembly function](assembly.md#x86-64-assembly).
+A naked function cannot make an ordinary call. A `goto` to another
+function pushes no return address. Restore the entry stack depth before
+the jump, just as for `$::_ret()`. To switch stacks, write a separate
+[assembly function](assembly.md#x86-64-assembly).
 
 A parameter or result without a location, or with `"auto"`, uses the
 function's registered ABI. An input that fits one register in a mode of

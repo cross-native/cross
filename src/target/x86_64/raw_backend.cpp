@@ -4457,9 +4457,15 @@ private:
                     }
                 }
                 if (!instruction.operands.empty() &&
-                    (instruction.operands.front().label.external || instruction.operands.front().label.function) &&
-                    (state.stack_depth != 0 || state.ordered_depth != entry_ordered_depth_))
-                    diagnostics_.error(instruction.location, "cross-function goto requires the target entry stack state");
+                    (instruction.operands.front().label.external || instruction.operands.front().label.function)) {
+                    if (state.stack_depth != 0)
+                        diagnostics_.error(instruction.location,
+                            "restore the entry stack depth before a cross-function goto (" +
+                            std::to_string(state.stack_depth) + " bytes still pushed)");
+                    else if (state.ordered_depth != entry_ordered_depth_)
+                        diagnostics_.error(instruction.location,
+                            "restore the entry x87 stack depth before a cross-function goto");
+                }
                 if (instruction.form->control == InstructionControlEffect::RawReturn &&
                     state.stack_depth != 0) {
                     diagnostics_.error(instruction.location,

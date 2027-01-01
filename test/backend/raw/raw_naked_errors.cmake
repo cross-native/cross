@@ -22,6 +22,8 @@ foreach(pattern
         "ordinary calls are not permitted in a naked function"
         "ordinary automatic and stack objects are not permitted"
         "raw stack depth is 8 bytes at [$]::_ret; expected 0"
+        "restore the entry stack depth before a cross-function goto [(]8 bytes still pushed[)]"
+        "restore the entry x87 stack depth before a cross-function goto"
         "raw stack instruction reads above the entry stack baseline"
         "unreachable statement .*Wunreachable-code"
         "target instruction '[$]::_ret' requires 0 operands"

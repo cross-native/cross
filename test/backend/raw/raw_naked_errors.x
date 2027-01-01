@@ -27,6 +27,20 @@ global void raw_unbalanced_stack() {
     $::_ret();
 }
 
+global void worker() {}
+
+[[naked]]
+global void raw_unbalanced_jump() {
+    $::_push(0);
+    goto worker;
+}
+
+[[naked]]
+global void raw_unbalanced_x87_jump() {
+    $::_fld1();
+    goto worker;
+}
+
 [[naked]]
 global void raw_stack_underflow() {
     register u64 value "rax";
