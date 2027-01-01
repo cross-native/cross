@@ -615,8 +615,9 @@ struct ManagedBlock {
 struct ManagedLabel {
     hir::LabelId label;
     BlockId block;
-    // Code outside the function can enter the block: a naked function's
-    // global label.
+    // Code outside the function can enter the block. The address of any
+    // label of a naked function can leave it, for example as the return
+    // address of a function that it jumps to.
     bool external{};
 };
 

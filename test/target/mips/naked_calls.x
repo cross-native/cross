@@ -400,6 +400,47 @@ write:
     goto back;
 }
 
+static label saved;
+static label steps[2] = { through_memory::first, through_memory::second };
+global u32 visits;
+
+[[noinline]] global void visit() { visits += 3u32; }
+
+// The function that it jumps to returns to its label.
+[[naked, clobber("at", "v1", "a0", "a1", "a2", "a3", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9", "memory")]]
+global u32 through_return() -> "v0" {
+    register u32 result "v0";
+    register label link "ra";
+    saved = link;
+    link = through_return::resume;
+    goto visit;
+resume:
+    result = visits + 1u32;
+    link = saved;
+    goto link;
+}
+
+[[naked, clobber("t0", "t1")]]
+global u32 take_step(in u32 index "a0") -> "v0" {
+    register label next "t0";
+    next = steps[index];
+    goto next;
+}
+
+// Only the table names the labels.
+[[naked, clobber("t0", "t1")]]
+global u32 through_memory(in u32 index "a0") -> "v0" {
+    register u32 result "v0";
+    register label link "ra";
+    goto take_step;
+first:
+    result = 51u32;
+    goto link;
+second:
+    result = 52u32;
+    goto link;
+}
+
 global volatile u32 seed = 37u32;
 
 global u32 test_entry() {
@@ -408,6 +449,7 @@ global u32 test_entry() {
     if (as_double(0xffffffffu32) != 4294967295.0f64) return 21u32;
     if (limit_interrupts(0x1234ff56u32) != 0x1234a556u32) return 22u32;
     if (load_entry(2u32) != 7u32 || enter_load(3u32) != 8u32) return 23u32;
+    if (through_return() != 4u32 || through_memory(0u32) != 51u32 || through_memory(1u32) != 52u32) return 28u32;
     if (form_twice(5u32) != 0xacf93584u32) return 24u32;
     u32 cells[2] = {11u32, 12u32};
     fill_slots(&cells[0], 0u32);

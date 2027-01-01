@@ -891,7 +891,7 @@ std::optional<ManagedFunction> ManagedLowerer::lower_function(const hir::Functio
         const auto& label = hir_.labels.at(label_id.value);
         const auto target = new_block(label.location);
         label_blocks_.emplace(label_id.value, target);
-        current_.labels.push_back({label_id, target, naked_ && label.is_global});
+        current_.labels.push_back({label_id, target, naked_});
     }
     enter(current_.entry);
     scopes_.emplace_back();

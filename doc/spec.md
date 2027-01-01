@@ -3856,6 +3856,13 @@ programmer must supply the state required on entry and honor the source
 function's contract. A managed function uses a `[[musttail]]` return for
 a required tail transfer.
 
+The address of a label of a `naked` function can leave the function in a
+register, in memory or in static data, for example as the return address
+of a function that it enters with `goto F;`. Control can then reach the
+label from outside. The code behind each label whose address the
+compilation group takes stays, and a register object read there has the
+contents of the machine register at that time.
+
 A goto to a label of another function requires `naked` at both ends, a
 `global label`, and compatible interface, stack, and machine-state
 contracts. For a known

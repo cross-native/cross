@@ -19296,6 +19296,10 @@ if(BUILD_TESTING)
         add_native_matrix_runtime(loop_homes loop-homes backend/native
             "feature.register-allocation;feature.optimization" ${level} -fno-eval-calls)
     endforeach()
+    cross_target_tests(cross_naked_labels "${CMAKE_SOURCE_DIR}/test/backend/native/naked_labels.py"
+        ARCHS aarch64 arm mips powerpc
+        LABELS feature.raw feature.labels check.compile
+        ARGS $<TARGET_FILE:cross_cc>)
     cross_target_tests(cross_loop_homes "${CMAKE_SOURCE_DIR}/test/backend/native/loop_homes.py"
         ARCHS x86_64 aarch64 arm mips powerpc
         LABELS check.codegen backend.native feature.register-allocation

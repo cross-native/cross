@@ -1353,6 +1353,21 @@ The compiler drops statements after a raw return or unconditional jump
 until control can enter again at a label. `-Wunreachable-code` reports
 the first unreachable statement.
 
+A label of a naked function can also be entered from outside once you take
+its address, for example as the return address of a function that you jump
+to. The code behind such a label stays. On MIPS:
+
+```text
+[[naked, clobber("ra")]]
+global void entry() {
+    register label ra "ra";
+    ra = entry::resume;
+    goto work;               // work returns to resume
+resume:
+    $::_eret();
+}
+```
+
 `[[raw_inline]]` functions can be inlined into naked functions. `$::patch(value, site)`
 creates a value that a loader can rewrite after linking.
 
