@@ -4594,8 +4594,15 @@ bool RangeSplits::lend_registers(bool spare) {
         [&](unsigned b) -> const auto& { return function_.blocks[b].predecessors; },
         allocation_dominance(function_, live));
     if (loops.empty()) return false;
-    std::stable_sort(loops.begin(), loops.end(), [](const auto& a, const auto& b) { return a.size > b.size; });
     const auto runs = frame_frequencies(function_, 65536).runs;
+    // Outer loops before inner ones. A value with a home sleeps only once, so
+    // an unrolled loop comes before the passes it leaves over.
+    std::vector<std::uint64_t> reads(count), heat(count);
+    if (direct_) {
+        for (const auto& [owner, traffic] : spills) for (const auto& load : traffic.loads) reads[load.first] += runs[load.first];
+        for (const auto& loop : loops) for (unsigned b = 0; b < count; ++b) if (loop.members[b]) heat[loop.header] += reads[b];
+    }
+    std::ranges::stable_sort(loops, std::greater{}, [&](const auto& loop) { return std::pair{loop.size, heat[loop.header]}; });
 
     struct Loan {
         std::uint32_t owner;

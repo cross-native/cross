@@ -17,9 +17,9 @@ FRAME = {"aarch64": r"\[sp\b", "arm": r"\[r13\b", "powerpc": r"\(%?r1\)",
 kernel = "narrow" if arch in ("arm", "x86_64") else "wide"
 
 
-def loops(target, level, kernel=kernel):
+def loops(target, level, kernel=kernel, *options):
     """The instructions of each innermost loop."""
-    text = subprocess.check_output([cc, "-target", *target, level, "-fcheck-machine-writes", "-S", source, "-o", "-"], text=True)
+    text = subprocess.check_output([cc, "-target", *target, level, *options, "-fcheck-machine-writes", "-S", source, "-o", "-"], text=True)
     lines = re.search(rf"^{kernel}:\n(.*?)^\s*\.size", text, re.M | re.S)[1].split("\n")
     labels = {line[:-1]: at for at, line in enumerate(lines) if line.endswith(":")}
     spans = [(labels[word], at) for at, line in enumerate(lines) if line.startswith("\t")
@@ -35,9 +35,10 @@ if arch == "arm":
 
 for target in TARGETS:
     for level in ("-O2", "-O3"):
-        found = loops(target, level)
+        found = loops(target, level, kernel, "-fno-unroll-loops")
         assert len(found) == 2, (target, level, len(found))
-        for body in found:
+        # An unrolled loop needs its values more than the passes it leaves over.
+        for body in [*found, max(loops(target, level), key=lambda body: len(re.findall("mul|mla|madd", body)))]:
             assert not re.search(FRAME, body), (target, level, body)
         if arch == "x86_64":
             # Values first read by the second loop no longer need a
