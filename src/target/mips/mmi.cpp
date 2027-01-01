@@ -41,13 +41,16 @@ public:
     }
 
     bool lower(ManagedValue v) override {
+        // A folded integer reduction can consume a conversion still
+        // held in VF. Expose it before skipping the component extracts.
+        const bool handled_by_vu = vu_ && vu_->lower(v);
         if (folded_.contains(v.id.value)) return true;
         if (auto it = sums_.find(v.id.value); it != sums_.end()) {
             const auto result = reduce(it->second);
             out_.bind(v.id, 0, result);
             return true;
         }
-        const bool handled = (vu_ && vu_->lower(v)) || select(v);
+        const bool handled = handled_by_vu || select(v);
         for (auto arg : v.operands) {
             if (!handled) unpack(arg);
             if (!--uses_[arg.value]) packed_.erase(arg.value);
@@ -95,6 +98,20 @@ private:
 
     ValueId read(ValueId id) override {
         if (auto it = packed_.find(id.value); it != packed_.end()) return it->second;
+        const auto& t = m_.type(value(id).type);
+        if (t.kind != hir::Type::Kind::Vector) {
+            const auto bits = out_.cast(*m_.builtin(BuiltinType::U32), id);
+            const auto lo = out_.cast(half_, bits, C::ZeroExtend);
+            return issue("pcpyld", quad_, {lo}, 2);
+        }
+        if (t.lanes < 4 && type_bits(m_, *t.element) == 32) {
+            const bool pair = t.lanes == 2;
+            const auto lo = out_.reinterpret_lane(id, half_, 0);
+            if (pair) return issue("pcpyld", quad_, {lo}, 2);
+            const auto top = out_.reinterpret_lane(id, *m_.builtin(BuiltinType::U32), 2);
+            const auto hi = out_.cast(half_, top, C::ZeroExtend);
+            return issue("pcpyld", quad_, {hi, lo});
+        }
         const auto lo = out_.reinterpret_lane(id, half_, 0);
         const auto hi = out_.reinterpret_lane(id, half_, 1);
         if (target_.data_layout.byte_order == ByteOrder::Big) return issue("pcpyld", quad_, {lo, hi});
@@ -107,19 +124,25 @@ private:
         return issue("or", half_, {reg}, 4);
     }
 
+    ValueId low_word(ValueId reg) override {
+        const auto lo = half(reg, false);
+        return out_.cast(*m_.builtin(BuiltinType::U32), lo, C::Truncate);
+    }
+
     void unpack(ValueId id) {
         auto it = packed_.find(id.value);
         if (it == packed_.end()) return;
         const auto reg = it->second;
         packed_.erase(it);
-        const auto bits = width(id);
+        const auto lanes = m_.type(value(id).type).lanes;
+        const auto bits = type_bits(m_, *m_.type(value(id).type).element);
         const auto n = 64 / bits;
         const auto t = *m_.builtin(bits == 8 ? BuiltinType::U8 : bits == 16 ? BuiltinType::U16 :
                                    bits == 32 ? BuiltinType::U32 : BuiltinType::U64);
-        for (unsigned i = 0; i < 2; ++i) {
+        for (unsigned i = 0; i < 2 && i * n < lanes; ++i) {
             const auto big = target_.data_layout.byte_order == ByteOrder::Big;
             const auto part = half(reg, (i != 0) != big);
-            for (unsigned j = 0; j < n; ++j) {
+            for (unsigned j = 0; j < n && i * n + j < lanes; ++j) {
                 auto lane = part;
                 const auto shift = bits * (big ? n - j - 1 : j);
                 if (shift) {
@@ -495,7 +518,7 @@ private:
         const auto bits = width(id);
         if (!bits || bits > 64) return false;
         if (store || load_kind(v.kind)) {
-            if (!raw_ && hir::is_floating(m_, *m_.type(value(id).type).element)) return false;
+            if ((!raw_ || vu_) && hir::is_floating(m_, *m_.type(value(id).type).element)) return false;
             return memory(v, id, store);
         }
         if (automatic_ && !v.effect_output) {

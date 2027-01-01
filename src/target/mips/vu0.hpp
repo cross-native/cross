@@ -10,6 +10,7 @@ namespace cross::mir {
 // joins and splits at scalar consumers and ABI boundaries.
 struct Quadwords {
     virtual ValueId read(ValueId id) = 0;
+    virtual ValueId low_word(ValueId reg) = 0;
     virtual void bind(ValueId id, ValueId reg) = 0;
 protected:
     ~Quadwords() = default;

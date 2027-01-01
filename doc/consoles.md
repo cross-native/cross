@@ -520,6 +520,31 @@ their callees off VU0 unless the interrupt or context switch code
 protects all live state, including ACC, Q and the flags. Use
 `-mno-vu0-vectors` to disable automatic selection.
 
+For example, the four products below use the X, Y, Z and W broadcasts
+of one register. The first three instructions write ACC. The fourth
+writes the result to a VF.
+
+```text
+typedef f32 V [[ext_vector_type(4)]];
+global void apply(in V *dst, in V *matrix, in V *src) {
+    V v = *src;
+    *dst = matrix[0]*v[0] + matrix[1]*v[1] + matrix[2]*v[2] + matrix[3]*v[3];
+}
+```
+
+The compiler recognizes sums, differences, products, multiply-adds,
+minimum, maximum and absolute value expressed with comparisons, and
+conversions between four signed 32-bit integers and four floats. It can
+rotate or merge lanes with masked moves, take the square root of a
+component and divide components using Q. Short vectors can use X and
+Y or X through Z without a 16-byte access to the original data.
+Operations without a matching form still use scalar code.
+
+VU0 rounds toward zero and flushes subnormals to zero. It has no
+IEEE infinity or NaN. A reciprocal followed by a multiply can give a
+different result from a single division. As on the PSP, automatic
+arithmetic requires `-ffast-math`.
+
 ## Nintendo Switch
 
 Use `-mprofile=switch` for position-independent AArch64 code. Save the
