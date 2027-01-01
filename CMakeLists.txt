@@ -6468,6 +6468,17 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.aarch64;backend.native;feature.register_allocation;feature.vector;endian.little;opt.${level}")
     endforeach()
     foreach(level O1 O2)
+        add_test(NAME cross_aarch64_narrow_views_${level}
+            COMMAND "${CMAKE_COMMAND}"
+                    -DCC=$<TARGET_FILE:cross_cc> -DAS=$<TARGET_FILE:cross_as> -DLD=$<TARGET_FILE:cross_ld>
+                    -DSOURCE=${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/narrow_views.x
+                    -DOPT_LEVEL=-${level}
+                    -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/aarch64-narrow-views-${level}
+                    -P "${CMAKE_SOURCE_DIR}/test/target/aarch64/codegen/runtime.cmake")
+        set_tests_properties(cross_aarch64_narrow_views_${level} PROPERTIES
+            LABELS "check.runtime;arch.aarch64;backend.native;feature.register_allocation;feature.calls;endian.little;opt.${level}")
+    endforeach()
+    foreach(level O1 O2)
         add_test(NAME cross_mips_slot_scratches_${level}
             COMMAND "${CMAKE_COMMAND}"
                     -DCC=$<TARGET_FILE:cross_cc>

@@ -580,13 +580,26 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
             }
             std::ranges::sort(touched);
             touched.erase(std::ranges::unique(touched).begin(), touched.end());
+            const auto named_value = [&](std::size_t v) {
+                return Register::virtual_register({values[v]}, function.virtual_registers[values[v]]);
+            };
+            // A read takes its value from any name that is as wide and still
+            // in the register: of a value and its wider view, one may wait
+            // for its definition or for a reload.
+            if (check && !is_phi(i)) for (auto use : i.uses) {
+                if (use.kind != RegisterKind::Virtual || std::ranges::find(fresh, use.id) != fresh.end()) continue;
+                const auto names = named.find(group(use.id));
+                if (names == named.end()) continue;
+                bool lost = false, intact = false;
+                for (const auto v : names->second) if (const auto value = named_value(v); overlap(use, value)) {
+                    if (!state.contains(v)) lost = true;
+                    else if (value.mode.bits >= use.mode.bits) intact = true;
+                }
+                if (lost && !intact) fail(i.location, "a value is read behind a call that overwrites it");
+            }
             for (const auto v : call ? all : touched) {
                 const auto id = values[v];
-                const auto value = Register::virtual_register({id}, function.virtual_registers[id]);
-                if (check && !is_phi(i) && !state.contains(v)) for (auto use : i.uses)
-                    if (use.kind == RegisterKind::Virtual && same_name(use.id, id) && overlap(use, value) &&
-                        std::ranges::find(fresh, use.id) == fresh.end())
-                        fail(i.location, "a value is read behind a call that overwrites it");
+                const auto value = named_value(v);
                 if (check && call && std::ranges::find(split.at(id), &i) != split.at(id).end() && !held(id))
                     fail(i.location, "a call overwrites a value that is not in its home");
                 if (call && !preservation.preserves(*assigned(value), value.mode.bits)) state.erase(v);
