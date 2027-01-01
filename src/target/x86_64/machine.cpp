@@ -9,10 +9,8 @@
 #include "target/x86_64/machine_description.hpp"
 
 #include <algorithm>
-#include <cstddef>
 #include <cstdint>
 #include <iterator>
-#include <optional>
 #include <string_view>
 
 namespace cross::x86_64 {
@@ -187,13 +185,6 @@ bool phi_instruction(const machine::Instruction& instruction) {
     return instruction.opcode == Opcode::Phi ||
            instruction.opcode == Opcode::Fphi ||
            instruction.opcode == Opcode::Vphi;
-}
-
-std::optional<std::size_t> register_unit(const machine::Function& function,
-                                         machine::Register reg) {
-    if (reg.kind == machine::RegisterKind::Physical) return reg.id;
-    if (const auto color = machine::storage_register(function, reg.id)) return color->value;
-    return std::nullopt;
 }
 
 } // namespace cross::x86_64

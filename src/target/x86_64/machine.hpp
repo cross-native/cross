@@ -55,7 +55,11 @@ machine::Operand stack_operand(machine::StackSlotId slot,
 
 bool phi_instruction(const machine::Instruction& instruction);
 
-std::optional<std::size_t> register_unit(const machine::Function& function,
-                                         machine::Register reg);
+inline std::optional<std::size_t> register_unit(const machine::Function& function,
+                                                machine::Register reg) {
+    if (reg.kind == machine::RegisterKind::Physical) return reg.id;
+    if (const auto color = machine::storage_register(function, reg.id)) return color->value;
+    return std::nullopt;
+}
 
 } // namespace cross::x86_64
