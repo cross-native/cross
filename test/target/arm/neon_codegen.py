@@ -59,6 +59,15 @@ for mode in ("-marm", "-mthumb"):
             fill = text.split("fill:", 1)[1].split(".size", 1)[0]
             assert "vdup.32" in fill and "[sp" not in fill
 
+# Without packed arithmetic, peel the indirect output loop at the
+# preset budget. An explicit limit still bounds the copies.
+indexed = Path(__file__).parents[2] / "middle/interleaved.x"
+for flags, expected in [([], True), (["-fpeel-limit=72"], False)]:
+    text = subprocess.check_output([cc, "-target", "arm-linux-gnueabihf", "-O2", *flags,
+                                    "-ffp-contract=off", "-S", indexed, "-o", "-"], text=True)
+    body = text.split("\nscatter:")[1].split(".size")[0]
+    assert (body.count("vcvt.s32.f32") >= 8) == expected
+
 # A location marker on the next block's first definition cannot
 # kill a live register and enable writeback on the preceding load.
 stream = work / "stream.x"

@@ -861,6 +861,19 @@ std::optional<CompletePeel> plan_complete_peel(
     }
     const bool exit_on_true = terminator.successors[0] == peel.exit;
 
+    const bool indexed_results = specialize && nested && floating_work && stores && !calls &&
+        peel.early.empty() && preset_peel_limit(options, "f.peel-limit") && limit == options.peel_limit &&
+        std::ranges::any_of(peel.blocks, [&](BlockId block) {
+            return std::ranges::any_of(function.blocks[block.value].values, [&](ValueId id) {
+                const auto& write = function.values[id.value];
+                if (write.kind != ValueKind::PointerStore || write.is_volatile_access) return false;
+                const auto& addr = function.values[write.operands[0].value];
+                if (addr.kind != ValueKind::IndexedAddress) return false;
+                const auto& index = function.values[addr.operands[1].value];
+                const auto& read = index.kind == ValueKind::Cast ? function.values[index.operands[0].value] : index;
+                return read.kind == ValueKind::PointerLoad && !read.is_volatile_access;
+            });
+        });
     const bool price_stores = specialize && folds && stores && !calls && peel.early.empty() && !exact_linear &&
         !nested && preset_peel_limit(options, "f.peel-limit") && limit == options.peel_limit;
     const bool price_more_passes = price_stores && options.expensive_optimizations &&
@@ -881,7 +894,8 @@ std::optional<CompletePeel> plan_complete_peel(
         peel.discounted = before_discounts > limit;
         peel.growth = kept - std::min(kept, size);
         const auto passes = peel.backedges + (peel.exiting != loop.header);
-        return (passes <= times && kept <= limit) || (price_stores && pays_for_setup);
+        return (passes <= times && (kept <= limit || (indexed_results && !peel.bounded && kept <= 2 * limit))) ||
+               (price_stores && pays_for_setup);
     };
     if (exact_linear && (calls || !peel.early.empty() || peel.exiting != loop.header ||
                          std::ranges::any_of(peel.blocks, [&](BlockId block) {

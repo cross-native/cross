@@ -725,7 +725,9 @@ computation. This keeps immediate
 operands and displacements available in the loop.
 
 Peeling and unrolling are independent. Speed optimizations can exceed
-preset peeling limits when the copies simplify or pack well. Explicit
+preset peeling limits when the copies simplify or pack well. A nested
+loop with floating arithmetic and a table-indexed store can use twice
+the preset operation budget to expose independent addresses. Explicit
 and profile limits are hard bounds. With [samples](#sample-profiles),
 speed builds unroll hot loops and require a hot entry for peeling that
 adds more than one instruction fetch group.
