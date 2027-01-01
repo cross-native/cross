@@ -630,10 +630,26 @@ ld --oformat=dol start.o main.o -o main.dol
 For Wii use `wii` and `broadway` in those commands. The embedded
 `model/dol.ld` layout starts code at `0x80003100`, then places constants,
 initialized data and finally the zero range from `__bss_start` up to
-`_end`. To place code in Wii MEM2, use `ld -T wii.ld` with an
-`image app [[format(dol)]]` layout. For example, place a separate
-`.mem2` input section after the zero range with `.v = 0x90000000;`
-and `mem2 { *(.mem2) };`. Calls between these regions use linker thunks.
+`_end`. On Wii, IOS uses low memory at `0x80003100`, including the MEM2
+arena bounds at `0x80003124` and `0x80003128`. To preserve this data, copy
+`model/dol.ld` to `wii.ld`, change the image start to `0x80004000`, and
+link with `ld --oformat=dol -T wii.ld start.o main.o -o main.dol`.
+Leave the Homebrew Channel return stub at `0x80001800` intact.
+
+The Homebrew Channel uses MEM2 while loading. Keep the DOL sections in
+MEM1 and move any code for MEM2 after entry. Check that its destination
+lies within the arena left by IOS. Set HID4[SBE] before using the extra
+BATs for the cached alias at `0x90000000` and the uncached alias at
+`0xd0000000`. A copied instruction stream needs `dcbst` on each affected
+32-byte line, then `sync`, `icbi` on each line, `sync` and `isync` before
+execution. Use aligned word stores through the uncached alias. For IOS
+buffers, use separate whole cache lines, flush before submission and
+invalidate before reading the reply.
+
+For a loader that supports MEM2 sections directly, an
+`image app [[format(dol)]]` layout can place a separate `.mem2` input
+section after the zero range with `.v = 0x90004000;` and
+`mem2 { *(.mem2) };`. Calls between these regions use linker thunks.
 Dolphin identifies a Wii DOL by an `mtspr 1011,%r0` instruction in its
 code; a branch can skip this HID4 write.
 
