@@ -15,7 +15,11 @@ namespace {
 
 native::InstructionConstraints constraints(const machine::Instruction& i) {
     native::InstructionConstraints result;
-    result.same_bits = i.kind == machine::InstructionKind::Copy && !i.may_load && !i.may_store;
+    // A truncation can leave high bits in a register that will not
+    // survive a spill of the narrower result.
+    result.same_bits = i.kind == machine::InstructionKind::Copy && !i.may_load && !i.may_store &&
+        i.defs.size() == 1 && i.uses.size() == 1 && i.defs[0].mode == i.uses[0].mode &&
+        i.defs[0].kind == machine::RegisterKind::Virtual && i.uses[0].kind == machine::RegisterKind::Virtual;
     if (i.opcode == Opcode::SoftMultiply || i.opcode == Opcode::SoftDivide || i.opcode == Opcode::Atomic)
         for (auto d : i.defs) for (auto u : i.uses) result.distinct.emplace_back(d, u);
     return result;

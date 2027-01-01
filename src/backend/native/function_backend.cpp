@@ -840,7 +840,7 @@ bool FunctionBackend::finish_allocation(machine::Function& function, RegisterFil
             [&](machine::Register a, machine::Register b, const machine::Instruction& near) {
                 std::vector<machine::Instruction> code;
                 if (facts_.floating(a.id) || facts_.floating(b.id)) return code;
-                a.mode = b.mode = machine::i32;
+                a.mode = b.mode = file.units[a.id].bits == 64 ? machine::i64 : machine::i32;
                 for (int step = 0; step < 3; ++step) {
                     machine::Instruction instruction;
                     instruction.opcode = exchange_xor;
