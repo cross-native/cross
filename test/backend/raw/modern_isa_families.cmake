@@ -33,7 +33,7 @@ if(NOT assembly_status EQUAL 0 OR NOT object_status EQUAL 0)
 endif()
 
 file(READ "${OUTPUT}.s" assembly)
-foreach(opcode adcxq adoxq rdrandq rdseedq sha1rnds4 sha1msg1
+foreach(opcode adcxq adoxq rdrand rdseed sha1rnds4 sha1msg1
                sha1msg2 sha256msg1 sha256msg2 gf2p8mulb vpclmulqdq vaesenc
                vpdpbusd vpermb vpshldvd vpopcntb vpopcntq)
     if(NOT assembly MATCHES "[\t ]${opcode}[\t ]")

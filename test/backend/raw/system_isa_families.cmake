@@ -37,7 +37,7 @@ foreach(target x86_64-unknown-linux-gnu x86_64-w64-windows-gnu)
     endif()
     file(READ "${OUTPUT}-${suffix}.s" assembly)
     foreach(opcode
-            rdtscp xgetbv xsetbv rdfsbaseq rdgsbaseq wrfsbaseq wrgsbaseq
+            rdtscp xgetbv xsetbv rdfsbase rdgsbase wrfsbase wrgsbase
             rdpid rdpkru wrpkru prefetchnta prefetcht0 prefetchw clflush
             clflushopt clwb fxsave64 fxrstor64 xsave64 xrstor64 xsaveopt64
             xsavec64 xsaves64 xrstors64 stmxcsr ldmxcsr cmpxchg8b cmpxchg16b

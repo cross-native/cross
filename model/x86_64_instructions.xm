@@ -14286,6 +14286,7 @@ instruction "adoxq" {
 
 instruction "rdrandq" {
     architecture = "x86-64";
+    mnemonic = "rdrand";
     builtin = "rdrand";
     operands = ["dst:gpr64"];
     encoding = "forms";
@@ -14295,6 +14296,7 @@ instruction "rdrandq" {
 
 instruction "rdseedq" {
     architecture = "x86-64";
+    mnemonic = "rdseed";
     builtin = "rdseed";
     operands = ["dst:gpr64"];
     encoding = "forms";
@@ -14483,6 +14485,7 @@ instruction "xsetbv" {
 
 instruction "rdfsbaseq" {
     architecture = "x86-64";
+    mnemonic = "rdfsbase";
     builtin = "rdfsbase";
     operands = ["dst:gpr64"];
     encoding = "forms";
@@ -14492,6 +14495,7 @@ instruction "rdfsbaseq" {
 
 instruction "rdgsbaseq" {
     architecture = "x86-64";
+    mnemonic = "rdgsbase";
     builtin = "rdgsbase";
     operands = ["dst:gpr64"];
     encoding = "forms";
@@ -14501,6 +14505,7 @@ instruction "rdgsbaseq" {
 
 instruction "wrfsbaseq" {
     architecture = "x86-64";
+    mnemonic = "wrfsbase";
     builtin = "wrfsbase";
     operands = ["op0:gpr64"];
     encoding = "forms";
@@ -14511,6 +14516,7 @@ instruction "wrfsbaseq" {
 
 instruction "wrgsbaseq" {
     architecture = "x86-64";
+    mnemonic = "wrgsbase";
     builtin = "wrgsbase";
     operands = ["op0:gpr64"];
     encoding = "forms";
