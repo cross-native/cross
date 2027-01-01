@@ -45,6 +45,14 @@
 // the preceding low-register operation.
 [[noinline]] global f32 plus(f32 x, f32 y) { return x + y; }
 
+[[noinline]] global void fill(u32 *dest, u32 a, u32 b, u32 n) {
+    do {
+        dest[0] = a;
+        dest[1] = b;
+        dest += 2;
+    } while (--n);
+}
+
 global u8 src[6] = {250, 31, 52, 83, 175, 234};
 global u8 dst[6];
 global volatile u16 lanes[2];
@@ -68,5 +76,7 @@ global i32 test_main() {
         values[6] != -12 || values[7] != -23 || values[8] != -23) return 6;
     if (plus(1.25f32, -1.25f32) != 0.0f32 || plus(-0.75f32, 1.25f32) != 0.5f32 ||
         plus(16777216.0f32, 3.0f32) != 16777220.0f32) return 7;
+    fill(data, 21, 49, count - 2);
+    if (data[0] != 21 || data[3] != 49 || data[4] != 21 || data[5] != 49) return 9;
     return 0;
 }

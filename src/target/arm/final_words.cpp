@@ -1311,13 +1311,71 @@ void duplicate_dispatch(machine::Function& f, const Subtarget& cpu, const Compil
     native::duplicate_dispatch_paths(f, cpu, options, policy);
 }
 
+// A private spill can still occupy its original register when a
+// constrained operand needs it again. Keep the store for later uses.
+void skip_reloads(machine::Function& f) {
+    for (auto& block : f.blocks) {
+        auto& code = block.instructions;
+        for (std::size_t n = 0; n < code.size(); ++n) {
+            auto& i = code[n];
+            if (i.opcode != Op::Ldr || !i.spill_value || i.defs.size() != 1 || i.uses.size() != 1 ||
+                i.uses[0].id != sp || !straight_line(i) || i.operands.size() != 2) continue;
+            const auto dst = i.defs[0];
+            for (auto k = n; k > 0;) {
+                const auto& j = code[--k];
+                if (j.opcode == Op::DebugAnchor) continue;
+                if (j.opcode == Op::Str && j.spill_value == i.spill_value && j.uses.size() == 2 &&
+                    j.uses[0] == dst && j.uses[1].id == sp && j.operands.size() == 3 &&
+                    j.operands.back() == i.operands.back() && !j.patch && !j.frame_effect &&
+                    j.clobbers.empty() && j.defs.empty()) {
+                    restrict_range(f, code, n, n);
+                    i = {};
+                    break;
+                }
+                if (!straight_line(j) || j.may_store || mentions(j.defs, dst) || mentions(j.defs, hard(sp))) break;
+            }
+        }
+        std::erase_if(code, [](const auto& i) {
+            return i.kind == machine::InstructionKind::Target && i.opcode.empty();
+        });
+    }
+}
+
+// Thumb-1 has only the increment-after form with writeback.
+// The address must stay unused until the explicit update.
+std::size_t thumb_update(std::span<const Instruction> code, std::size_t from, Register base, unsigned bytes) {
+    for (auto k = from; k < code.size(); ++k) {
+        const auto& i = code[k];
+        if (i.opcode == Op::DebugAnchor) continue;
+        if (i.spill_value && !i.frame_effect && !i.patch && i.clobbers.empty() &&
+            !mentions(i.defs, base) && !mentions(i.uses, base)) continue;
+        if (!straight_line(i)) break;
+        if (!mentions(i.defs, base) && !mentions(i.uses, base)) continue;
+        if (i.opcode != Op::Adds || i.uses.size() != 1 || i.defs.size() != 2 ||
+            i.defs[0] != base || i.uses[0] != base || i.operands.size() != 2) break;
+        const auto* step = std::get_if<machine::ImmediateOperand>(&i.operands[1]);
+        if (!step || step->value != bytes) break;
+        // Unlike ADDS, writeback leaves the condition flags intact.
+        // Thumb-1 never carries flags across a block boundary.
+        for (const auto& next : code.subspan(k + 1)) {
+            if (next.opcode == Op::DebugAnchor) continue;
+            if (mentions(next.uses, hard(apsr))) return code.size();
+            if (next.opcode == Op::Cmp || next.opcode == Op::Subs || next.opcode == Op::Adds ||
+                next.kind == machine::InstructionKind::Branch) break;
+            if (!straight_line(next)) return code.size();
+        }
+        return k;
+    }
+    return code.size();
+}
+
 // A multiple transfer needs aligned words and
 // visits registers in increasing address order. A32 LDRD/STRD also need
 // an even pair and, before ARMv7, proof of doubleword alignment.
 void group_words(machine::Function& f, const Subtarget& cpu, const CompilerOptions& options) {
     const Encoding encoding(cpu);
     const bool size = options.optimize_for != OptimizationGoal::Speed;
-    const bool compact = encoding.thumb &&
+    const bool compact = encoding.thumb && !encoding.t16 &&
         (options.optimize_for == OptimizationGoal::Size || options.optimize_for == OptimizationGoal::MinimumSize);
     const auto setup = cpu.schedule().size() < 5 ? 2U : cpu.schedule()[4];
     const bool aligned_sp = f.frame.program && f.frame.program->entry_alignment >= 8;
@@ -1353,7 +1411,7 @@ void group_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
             const auto displacement = [b](const Instruction& word) {
                 return static_cast<std::int64_t>(std::get<machine::ImmediateOperand>(word.operands[b + 1]).value);
             };
-            if (base.id >= pc || data(i).id == base.id || data(i).id == sp || data(i).id >= pc) continue;
+            if ((encoding.t16 && base.id >= 8) || base.id >= pc || data(i).id == base.id || data(i).id == sp || data(i).id >= pc) continue;
             auto offset = displacement(i);
             regs = {data(i)};
             members = {n};
@@ -1364,7 +1422,8 @@ void group_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
                 const auto& j = code[k];
                 if (j.opcode == Op::DebugAnchor) continue;
                 if (!plain(j) || j.uses[b] != base) {
-                    if (!straight_line(j) || j.may_load || j.may_store || mentions(j.defs, base)) break;
+                    if (!straight_line(j) || j.may_load || j.may_store || mentions(j.defs, base) ||
+                        (encoding.t16 && mentions(j.uses, base))) break;
                     // A hoisted load must not overwrite a live operand. A
                     // store must still see the same value of its source.
                     for (auto r : j.defs) if (r.id < pc) blocked |= 1U << r.id;
@@ -1374,7 +1433,7 @@ void group_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
                 }
                 auto reg = data(j);
                 if (reg.id >= pc || reg.id == sp || (blocked & (1U << reg.id))) break;
-                if (advance && reg.id == base.id) break;
+                if ((advance || encoding.t16) && reg.id == base.id) break;
                 const auto next = displacement(j) + advance;
                 // T32 LDRD/STRD encode the two registers separately.
                 // A reversed pair cannot grow into an ordered list.
@@ -1392,7 +1451,9 @@ void group_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
                 if (advance && !(advance == bytes && !offset) &&
                     !(advance == -bytes && offset == -bytes)) continue;
                 const bool ordered = regs.front().id < regs.back().id;
-                const bool list = ordered && encoding.multiple(offset, bytes);
+                const auto update = encoding.t16 && !offset && ordered && regs.back().id < 8
+                    ? thumb_update(code, k + 1, base, bytes) : code.size();
+                const bool list = update < code.size() || (ordered && encoding.multiple(offset, bytes));
                 const bool pair = regs.size() == 2 && cpu.has_feature("v5te") &&
                     (Encoding::v7(cpu) || (base.id == sp && aligned_sp && offset % 8 == 0)) &&
                     encoding.dual(offset, regs[0].id, regs[1].id);
@@ -1407,6 +1468,13 @@ void group_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
                     else {
                         i.uses = regs;
                         i.uses.push_back(base);
+                    }
+                    if (update < code.size()) {
+                        i.defs.push_back(base);
+                        restrict_range(f, code, n + 1, update);
+                        code[update] = {};
+                        last = k;
+                        break;
                     }
                     if (advance && load) i.defs.push_back(base);
                     last = k;
@@ -1590,6 +1658,10 @@ void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
     const bool saved_link = encoding.t16 && thumb_link_branches(f, cpu, options);
     words.run();
     if (encoding.t16) {
+        if (options.peephole2 && options.register_allocation) {
+            skip_reloads(f);
+            group_words(f, cpu, options);
+        }
         return_from_stack(f, true);
         thumb1_words(f, words.next_label, cpu, options, diagnostics);
         place_literals(f, words.next_label, true, encoding, options.position_independent);

@@ -55,6 +55,7 @@ def streams():
     path = source / "thumb_streams.x"
     plain = check(path, "-O2")
     body = lambda name: plain.split(name + ":")[1].split(".size")[0]
+    assert "stmia " in body("fill") and "!,{" in body("fill")
     assert "bmi " in body("extract")
     assert body("advance").count("mov") <= 1
     assert "ands " not in body("filter") and "uxtb " not in body("filter")
