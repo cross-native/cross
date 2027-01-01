@@ -110,8 +110,10 @@ private:
     std::unordered_set<std::uint32_t> reversed_;
     std::unordered_map<std::uint32_t, mir::ValueId> swapped_stores_;
 
-    // Memory accesses swap bytes for free.
-    void find_byte_swaps() {
+    // A converted word whose sole reader is a store can stay in an FPR.
+    std::unordered_map<std::uint32_t, Register> converted_words_;
+
+    void find_indexed_accesses() {
         const auto swaps = [&](mir::ValueId id) {
             const auto& item = value(id);
             return item.kind == mir::ValueKind::Intrinsic && item.intrinsic == mir::IntrinsicOperation::Bswap &&
@@ -139,6 +141,13 @@ private:
             const bool global = item.kind == mir::ValueKind::GlobalStore;
             if (!global && item.kind != mir::ValueKind::PointerStore) continue;
             const auto stored = item.operands[global ? 0 : 1];
+            if (options_.machine_combine && subtarget_.has_feature("fp-graphics") &&
+                uses_[stored.value] == 1 && value(stored).kind == K::Cast &&
+                value(stored).cast == mir::CastOperation::FloatToSignedInteger && bits_of(stored) == 32 &&
+                access_alignment(item, value(stored).type) >= 4) {
+                converted_words_.emplace(stored.value, new_floating(64));
+                continue;
+            }
             const auto data = viewed(stored);
             if (uses_[data.value] != 1 || !swaps(data) || reversed_.contains(data.value)) continue;
             for (auto id = stored;; id = value(id).operands[0]) {
@@ -161,7 +170,7 @@ private:
                 [](const Subtarget&, unsigned width, bool) { return width == 32; },
                 [](const auto&, const auto&, const auto&) { return false; });
         find_fused_comparisons();
-        find_byte_swaps();
+        find_indexed_accesses();
         if (options_.machine_combine && floating_reassociation(options_) && options_.finite_math_only &&
             !options_.floating_environment.traps && subtarget_.has_feature("fp-graphics"))
             find_inverse_roots();
@@ -953,11 +962,11 @@ private:
         }
         if (!write) load_bytes(fp, slot, bytes, false, false);
     }
-    void reversed_access(Opcode op, Register data, const Address& a, bool vol) {
+    void indexed_access(Opcode op, Register data, const Address& a, bool vol) {
         const bool indexed = a.kind == Address::Kind::Indexed;
         const auto at = indexed ? a.index : address_register(a);
         auto insn = target(op);
-        const bool write = op == Opcode::Sthbrx || op == Opcode::Stwbrx;
+        const bool write = op == Opcode::Sthbrx || op == Opcode::Stwbrx || op == Opcode::Stfiwx;
         insn.may_load = !write;
         insn.may_store = write;
         insn.has_side_effects = vol;
@@ -999,7 +1008,7 @@ private:
             return;
         }
         if (reversed_.contains(item.id.value))
-            reversed_access(bytes == 2 ? Opcode::Lhbrx : Opcode::Lwbrx, to, a, item.is_volatile_access);
+            indexed_access(bytes == 2 ? Opcode::Lhbrx : Opcode::Lwbrx, to, a, item.is_volatile_access);
         else if (floating_register(to) && access_alignment(item, item.type) < 4)
             unaligned_float(to, a, bytes, false, item.is_volatile_access);
         else load_bytes(to, a, bytes, false, item.is_volatile_access);
@@ -1010,10 +1019,12 @@ private:
             const auto source = c.pair ? *c.pair : reg(c.scalar);
             return quantized_access(source, a, false, c.gqr, !c.pair, item.is_volatile_access);
         }
+        if (const auto it = converted_words_.find(data.value); it != converted_words_.end())
+            return indexed_access(Opcode::Stfiwx, it->second, a, item.is_volatile_access);
         const auto bytes = (bits_of(data) + 7) / 8;
         if (const auto swap = swapped_stores_.find(item.id.value); swap != swapped_stores_.end()) {
             const auto op = bytes == 2 ? Opcode::Sthbrx : Opcode::Stwbrx;
-            reversed_access(op, reg(swap->second), a, item.is_volatile_access);
+            indexed_access(op, reg(swap->second), a, item.is_volatile_access);
             return;
         }
         const auto from = reg(data);
@@ -1441,12 +1452,7 @@ private:
         const auto slot = transfer_slot();
         const auto to = new_register(32);
         if (subtarget_.has_feature("fp-graphics")) {
-            const auto addr = address_register(slot);
-            auto save = target(Opcode::Stfiwx);
-            save.uses = {converted, addr};
-            save.operands = {register_operand(converted), immediate_operand(0), register_operand(addr)};
-            save.may_store = true;
-            emit(std::move(save));
+            indexed_access(Opcode::Stfiwx, converted, slot, false);
             load_bytes(to, slot, 4, false, false);
         } else {
             store(converted, slot, 8);
@@ -1493,7 +1499,11 @@ private:
             else copy(to, result);
             return;
         }
-        case C::FloatToSignedInteger: copy(to, signed_word(from)); return;
+        case C::FloatToSignedInteger:
+            if (const auto it = converted_words_.find(item.id.value); it != converted_words_.end())
+                define(Opcode::Fctiwz, it->second, {from});
+            else copy(to, signed_word(from));
+            return;
         case C::FloatToUnsignedInteger: copy(to, unsigned_word(from)); return;
         default: move(to, from); return;
         }

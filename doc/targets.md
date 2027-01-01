@@ -2339,6 +2339,11 @@ With `-ffast-math`, finite values and all traps masked, division by a
 square root can multiply by the refined reciprocal directly. This also
 applies to paired singles and can change the last bits of the quotient.
 
+With `-mfp-graphics` and `-fmachine-combine`, a conversion to a signed
+32-bit integer followed by a word-aligned store can use `fctiwz` and
+`stfiwx` directly. This avoids a trip through the stack when the store
+is the only use of the result.
+
 ### PowerPC small data
 
 `-mdata-bases=ppc-sda,ppc-sda2` selects small data. `ppc-sda` puts writable

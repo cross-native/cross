@@ -62,8 +62,10 @@ inline bool data_register(machine::Register r) {
     return r.kind == machine::RegisterKind::Physical && (r.id == 2 || r.id == 13);
 }
 inline bool memory(Opcode opcode) { return opcode >= Opcode::Lbz && opcode <= Opcode::PsqSt; }
-// Byte-reversed accesses, which have only the indexed form.
-inline bool reversed_memory(Opcode opcode) { return opcode >= Opcode::Lhbrx && opcode <= Opcode::Stwbrx; }
+// These accesses have only the indexed form.
+inline bool indexed_memory(Opcode opcode) {
+    return (opcode >= Opcode::Lhbrx && opcode <= Opcode::Stwbrx) || opcode == Opcode::Stfiwx;
+}
 Opcode access(bool load, bool fp, unsigned bytes);
 
 } // namespace cross::powerpc

@@ -41,7 +41,7 @@ Op describe(const Word& i, Costs costs) {
     if (i.kind != machine::InstructionKind::Target || i.has_side_effects || i.is_volatile_access ||
         i.frame_effect || i.local_program || i.patch) return {Stop};
     const auto op = decode_opcode(i.opcode);
-    if (memory(op) || reversed_memory(op)) return {Memory, costs[i.may_store ? Store : Load], 1, false, i.may_store};
+    if (memory(op) || indexed_memory(op)) return {Memory, costs[i.may_store ? Store : Load], 1, false, i.may_store};
     if (op == Opcode::Mtctr) return {System, costs[ToCounter], 1, true};
     if (op == Opcode::Mfcr || op == Opcode::Cror || op == Opcode::Creqv || op == Opcode::Crxor ||
         op == Opcode::Mflr || op == Opcode::Mtlr) return {System, costs[Special], 1, true};

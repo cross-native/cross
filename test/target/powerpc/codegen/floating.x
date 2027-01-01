@@ -9,6 +9,12 @@ struct Pair { f64 x; f64 y; };
 }
 
 [[noinline]] global f64 mix(i32 a, f32 f, f64 g, u32 b) { return (f64)a + (f64)f * g + (f64)b; }
+[[noinline]] global void put_word(i32 *p, u32 i, f32 x) { p[i] = (i32)x; }
+[[noinline]] global i32 keep_word(i32 *p, f64 x) {
+    i32 n = (i32)x;
+    *p = n;
+    return n;
+}
 [[noinline]] global i32 signed_word(f32 x) { return (i32)x; }
 // Callers do not pass what a private function does not read.
 [[noinline]] static u32 unread(f64 x, u32 y) { return y + 1u32; }
@@ -64,6 +70,10 @@ global i32 test() {
     if (through_pointer(5) != 47) return 14;
     if (root(2.0f64) != 1.4142135623730951f64) return 9;
     if (unread(2.5f64, 6u32) + unread(1.0f64, 7u32) != 15u32) return 10;
+    i32 words[2] = { 11, 22 };
+    put_word(words, 1, -29.75f32);
+    if (words[0] != 11 || words[1] != -29) return 15;
+    if (keep_word(words, 42.75f64) != 42 || words[0] != 42) return 16;
     return 0;
 }
 

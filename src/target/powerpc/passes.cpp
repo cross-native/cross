@@ -932,9 +932,9 @@ void optimize_selected(native::FunctionLowering& lowering) {
             continue;
         }
         if (op != Opcode::Addi && op != Opcode::Addis && op != Opcode::PatchLoad &&
-            op != Opcode::InitialExec && op != Opcode::GotLoad && !memory(op) && !reversed_memory(op)) continue;
+            op != Opcode::InitialExec && op != Opcode::GotLoad && !memory(op) && !indexed_memory(op)) continue;
         const std::uint16_t base = i.may_store ? 1 : 0;
-        if (base >= i.uses.size() || (reversed_memory(op) && i.uses.size() == base + 1U)) continue;
+        if (base >= i.uses.size() || (indexed_memory(op) && i.uses.size() == base + 1U)) continue;
         using C = machine::OperandConstraint;
         i.constraints.push_back({C::Role::Use, base, C::Kind::Subset, 1, {}});
     }

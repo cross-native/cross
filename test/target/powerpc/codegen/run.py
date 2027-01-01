@@ -77,6 +77,12 @@ for level in ("-O2", "-Os"):
     if level == "-O2":
         assert saves.count("\tstw ") >= 7
 
+for combine in ("-fmachine-combine", "-fno-machine-combine"):
+    text = subprocess.check_output([cc, *target, f"-mabi={abi}", "-O2", combine, "-S", root / "floating.x",
+                                    "-o", "-"], text=True)
+    put = text.split("\nput_word:\n")[1].split(".size")[0]
+    assert "stfiwx " in put and ("lwz " not in put) == (combine == "-fmachine-combine"), put
+
 model = root.parents[2] / "middle/floating_environment/environments.xm"
 text = subprocess.check_output([cc, *target, f"-mabi={abi}", "-O2", f"--model={model}", "-mprofile=trapping-fp",
                                 "-ffp-exception-behavior=strict", "-S", root / "floating.x", "-o", "-"], text=True)
