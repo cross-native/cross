@@ -43,6 +43,15 @@ bool frame(native::FunctionLowering& lowering, bool& scratch) {
             return reg.kind == machine::RegisterKind::Physical && reg.id != ra &&
                    !native::naked_writable(entity, selected.result_registers, reg.id, facts(bits));
         };
+        // TAIL forms the address of a distant function in t1.
+        const auto t1 = hard_register(6, bits);
+        if (!undeclared(t1)) for (auto& block : f.blocks) {
+            auto& jump = block.instructions.back();
+            if (jump.kind == machine::InstructionKind::IndirectBranch &&
+                std::holds_alternative<machine::SymbolOperand>(jump.operands.front()) &&
+                std::ranges::find(jump.uses, t1.id, &machine::Register::id) == jump.uses.end())
+                jump.clobbers.push_back(t1);
+        }
         machine::for_each_instruction(f, [&](const auto& i) {
             if ((!memory && i.may_store) || std::ranges::any_of(i.defs, undeclared) ||
                 std::ranges::any_of(i.clobbers, undeclared))

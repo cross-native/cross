@@ -349,7 +349,7 @@ private:
             return;
         }
         case Opcode::J:
-            if (std::holds_alternative<machine::SymbolOperand>(i.operands.front())) text = "tail";
+            if (std::ranges::find(i.clobbers, 6U, &machine::Register::id) != i.clobbers.end()) text = "tail";
             line(text + " " + branch_target(i.operands[0]));
             return;
         case Opcode::Jr: case Opcode::Call: case Opcode::Jalr: line(text + " " + arg(0)); return;

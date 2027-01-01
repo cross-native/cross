@@ -2782,7 +2782,10 @@ both `x8`. Assembly output uses ABI names. A function may declare
 Machine built-ins such as `$::_add(d, a, b)` operate on integer
 registers of the selected width. In a naked function `$::_ret()`
 returns through x1. Declare any scratch registers with `clobber` as
-usual. A naked function cannot require storage on the stack.
+usual. A naked function cannot require storage on the stack. `goto F;`
+forms the address of `F` in `t1` if the clobbers list `t1` and neither
+a bound object nor a parameter of `F` holds it. Otherwise it is a `j`,
+which reaches 1 MiB, and the linker reports a target farther away.
 
 System instructions include `$::_ecall()`, `$::_ebreak()`,
 `$::_wfi()`, `$::_mret()` and `$::_sret()`. Set up the environment
