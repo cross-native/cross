@@ -34,14 +34,26 @@ struct Op {
     Unit unit;
     unsigned latency{}, interval{1};
     bool serial{}, store{};
-    Mask reads{}, writes{};
+    Mask reads{}, writes{}, data{}, base{};
+    int offset{}, bytes{};
 };
 
 Op describe(const Word& i, Costs costs) {
     if (i.kind != machine::InstructionKind::Target || i.has_side_effects || i.is_volatile_access ||
         i.frame_effect || i.local_program || i.patch) return {Stop};
     const auto op = decode_opcode(i.opcode);
-    if (memory(op) || indexed_memory(op)) return {Memory, costs[i.may_store ? Store : Load], 1, false, i.may_store};
+    if (memory(op) || indexed_memory(op)) {
+        Op result{Memory, costs[i.may_store ? Store : Load], 1, false, i.may_store};
+        if (costs[Readback] && memory(op) && !quantized(op) && !i.operands.empty()) {
+            if (const auto* d = std::get_if<machine::ImmediateOperand>(&i.operands.back())) {
+                result.offset = static_cast<int>(d->value);
+                result.bytes = op == Opcode::Lfd || op == Opcode::Stfd ? 8 :
+                               op == Opcode::Lbz || op == Opcode::Stb ? 1 :
+                               op == Opcode::Lhz || op == Opcode::Lha || op == Opcode::Sth ? 2 : 4;
+            }
+        }
+        return result;
+    }
     if (op == Opcode::Mtctr) return {System, costs[ToCounter], 1, true};
     if (op == Opcode::Mfcr || op == Opcode::Cror || op == Opcode::Creqv || op == Opcode::Crxor ||
         op == Opcode::Mflr || op == Opcode::Mtlr) return {System, costs[Special], 1, true};
@@ -61,10 +73,18 @@ Op describe(const Word& i, Costs costs) {
     }
     if (op < Opcode::Lis || op > Opcode::CntlzwRecord) return {Stop};
     switch (op) {
-    case Opcode::Mulli: case Opcode::Mullw: case Opcode::MullwRecord: case Opcode::Mulhw: case Opcode::Mulhwu:
+    case Opcode::Mulli: {
+        auto n = costs[MultiplyImmediate];
+        if (const auto step = costs[MultiplyBits]) {
+            const auto x = static_cast<unsigned>(std::get<machine::ImmediateOperand>(i.operands.back()).value);
+            n += static_cast<unsigned>(std::bit_width(std::min(x, ~x))) / step;
+        }
+        return {Complex, n, n};
+    }
+    case Opcode::Mullw: case Opcode::MullwRecord: case Opcode::Mulhw: case Opcode::Mulhwu:
     case Opcode::Divw: case Opcode::Divwu: {
-        const auto n = costs[op == Opcode::Divw || op == Opcode::Divwu ? Divide : op == Opcode::Mulli ?
-                             MultiplyImmediate : op == Opcode::Mulhwu ? MultiplyHighUnsigned : Multiply];
+        const auto n = costs[op == Opcode::Divw || op == Opcode::Divwu ? Divide :
+                             op == Opcode::Mulhwu ? MultiplyHighUnsigned : Multiply];
         return {Complex, n, n};
     }
     case Opcode::Adde: case Opcode::Addme: case Opcode::Addze: case Opcode::Subfe: case Opcode::Subfze:
@@ -75,7 +95,13 @@ Op describe(const Word& i, Costs costs) {
 
 struct Pipeline {
     unsigned cycle{}, slots{}, complete{}, branch{};
-    unsigned head{}, retired{};
+    unsigned head{}, retired{}, tail{};
+    struct Pending {
+        Mask base{};
+        int begin{}, end{};
+        unsigned drain{};
+    };
+    std::array<Pending, Graph::capacity> stores{};
     std::array<unsigned, Graph::capacity> queue{};
     std::array<unsigned, Stop> busy{}, station{};
     std::array<unsigned, 64> ready{};
@@ -94,8 +120,19 @@ struct Pipeline {
         // reservation station. Other units can pass it in the meantime.
         dispatch = std::max(dispatch, station[unit]);
         auto time = std::max(dispatch, busy[unit]);
-        for (auto m = op.reads; m; m &= m - 1)
+        for (auto m = op.reads & ~op.data; m; m &= m - 1)
             time = std::max(time, ready[static_cast<unsigned>(std::countr_zero(m))]);
+        // The store queue can accept the address before the data arrives.
+        if (op.data) {
+            const auto at = ready[static_cast<unsigned>(std::countr_zero(op.data))];
+            if (at > costs[StoreData]) time = std::max(time, at - costs[StoreData]);
+        }
+        if (op.store) time = std::max(time, stores[tail].drain);
+        else if (op.base) {
+            for (const auto& s : std::span(stores).first(costs[StoreEntries]))
+                if (op.base == s.base && op.offset < s.end && op.offset + op.bytes > s.begin)
+                    time = std::max(time, s.drain);
+        }
         if (op.serial) time = std::max(time, complete);
         return {unit, costs[QueueSize] ? dispatch : time, time};
     }
@@ -105,13 +142,14 @@ struct Pipeline {
         if (dispatch != cycle) slots = 0;
         cycle = dispatch;
         ++slots;
-        station[unit] = std::max(dispatch + 1, time);
+        station[unit] = time + 1;
         busy[unit] = time + op.interval;
         if (costs[IntegerUnits] == 1 && (unit == Integer || unit == Complex)) {
             busy[Integer] = busy[Complex] = busy[unit];
             station[Integer] = station[Complex] = station[unit];
         }
-        const auto done = time + op.latency;
+        auto done = time + op.latency;
+        if (op.data) done = std::max(done, ready[static_cast<unsigned>(std::countr_zero(op.data))]);
         for (auto m = op.writes; m; m &= m - 1)
             ready[static_cast<unsigned>(std::countr_zero(m))] = done;
         if (op.writes & control) branch = done + costs[BranchLookahead];
@@ -130,6 +168,15 @@ struct Pipeline {
             retired = 0;
         }
         ++retired;
+        // Keep addresses of pending stores until they drain. Reusing a
+        // base register invalidates the corresponding address comparison.
+        if (op.store && costs[StoreEntries]) {
+            stores[tail] = {op.base, op.offset, op.offset + op.bytes, complete + costs[Readback]};
+            if (++tail == costs[StoreEntries]) tail = 0;
+        }
+        if (op.writes)
+            for (auto& s : std::span(stores).first(costs[StoreEntries]))
+                if (op.writes & s.base) s.base = 0;
         queue[head] = complete;
         if (++head == costs[QueueSize]) head = 0;
     }
@@ -171,6 +218,13 @@ bool reorder(std::span<Op> ops, At word_at, const Subtarget& cpu, const Word* en
         };
         if (!collect(word.uses, op.reads) || !collect(word.defs, op.writes) ||
             !collect(word.clobbers, op.writes)) return false;
+        if (op.store && costs[StoreData] && !word.uses.empty()) {
+            const auto data = word.uses.front();
+            if ((!f || !data_register(data)) && std::ranges::count(word.uses, data) == 1)
+                op.data = value(data.id);
+        }
+        if (op.bytes && !word.uses.empty() && (!f || !data_register(word.uses.back())))
+            op.base = value(word.uses.back().id);
         original.issue(op, width, costs, control);
     }
     const auto region = std::span<const Op>(ops);

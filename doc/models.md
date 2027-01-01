@@ -2757,6 +2757,17 @@ otherwise.
   integer multiply and any divide keep their unit busy for the whole latency.
 * `double-interval` is the number of cycles before the floating-point unit
   accepts another instruction after a double-precision multiply.
+* Optional `multiply-bits` (1 to 32) gives the number of multiplier bits
+  processed per cycle. For `mulli`, `multiply-immediate` is then the time
+  for the first group, including the sign bit. Each further group costs
+  one cycle. Without this setting all immediates take the same time.
+* Optional `store-data` (0 to 255, default 0) allows the data to arrive
+  this many cycles after issuing a store address. With a completion queue,
+  `store-entries` (1 to 64) limits the number of outstanding stores.
+  A store drains `store-readback` cycles (0 to 255, default 0) after it
+  completes. Loads with overlapping displacements from the same unchanged
+  base wait for the store to drain. Without `store-entries` the scheduler
+  does not track pending stores.
 * Optional `carry` gives the latency of instructions that read the carry,
   with `alu` as the default. They wait for earlier instructions to finish,
   as do condition register operations and transfers to special registers.

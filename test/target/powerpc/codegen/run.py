@@ -98,7 +98,8 @@ if abi == "x":
                 re.findall(r"^(\S+)  latency: ([0-9-]+)  issue: ([0-9-]+)", costs, re.M)}
 
     costs = timings("broadway")
-    assert costs["mulhwu"] == ("2-5", "2-5") and costs["adde"] == ("2", "2")
+    assert costs["mulli"] == ("2-3", "2-3") and costs["mullw"] == ("2-5", "2-5")
+    assert costs["mulhwu"] == ("2-6", "2-6") and costs["adde"] == ("2", "2")
     assert costs["fdivs"] == ("18", "18") and costs["fcmpu"] == ("3", "2")
     assert timings("603")["adde"] == ("1", "1")
 

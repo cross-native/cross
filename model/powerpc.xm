@@ -449,7 +449,8 @@ cpu "750" {
     # Broadway timings. The second completion slot takes an integer
     # operation or a load. Floating results forward before retirement.
     schedule = ["integer-units=2", "alu=1", "load=2", "store=2",
-                "multiply=5", "multiply-high-unsigned=5", "multiply-immediate=2", "divide=20",
+                "store-entries=3", "store-data=2", "store-readback=1", "divide=20",
+                "multiply=5", "multiply-high-unsigned=6", "multiply-immediate=2", "multiply-bits=8",
                 "float=3", "double-multiply=4", "double-interval=2", "convert-interval=2",
                 "float-divide=18", "double-divide=32", "special=2", "carry=2", "to-counter=2",
                 "completion-entries=6", "completion-width=2", "float-completion=2",
@@ -478,6 +479,7 @@ cpu "750" {
     instruction "subfze." { latency = 2; issue = 2; }
     instruction "subfzeo" { latency = 2; issue = 2; }
     instruction "subfzeo." { latency = 2; issue = 2; }
+    instruction "mulli" { latency = 3; issue = 3; minimum_latency = 2; minimum_issue = 2; }
     instruction "mullw" { latency = 5; issue = 5; minimum_latency = 2; minimum_issue = 2; }
     instruction "mullw." { latency = 5; issue = 5; minimum_latency = 2; minimum_issue = 2; }
     instruction "mullwo" { latency = 5; issue = 5; minimum_latency = 2; minimum_issue = 2; }
@@ -492,8 +494,8 @@ cpu "750" {
     instruction "divwuo." { latency = 20; issue = 20; }
     instruction "mulhw" { latency = 5; issue = 5; minimum_latency = 2; minimum_issue = 2; }
     instruction "mulhw." { latency = 5; issue = 5; minimum_latency = 2; minimum_issue = 2; }
-    instruction "mulhwu" { latency = 5; issue = 5; minimum_latency = 2; minimum_issue = 2; }
-    instruction "mulhwu." { latency = 5; issue = 5; minimum_latency = 2; minimum_issue = 2; }
+    instruction "mulhwu" { latency = 6; issue = 6; minimum_latency = 2; minimum_issue = 2; }
+    instruction "mulhwu." { latency = 6; issue = 6; minimum_latency = 2; minimum_issue = 2; }
     instruction "fdiv" { latency = 32; issue = 32; }
     instruction "fdiv." { latency = 32; issue = 32; }
     instruction "fdivs" { latency = 18; issue = 18; }
