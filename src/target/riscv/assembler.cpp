@@ -644,7 +644,7 @@ std::optional<Encoding> RiscV::compressed(Assembler& as, Text n, const Args& a) 
 void RiscV::fix(Assembler& as, Reloc r, ExpressionId expr) {
     as.add_fixup(kind(r), expr, loc);
     if (state.relax && (r == Call || r == CallPlt || (r >= PcHi && r <= TpAdd) ||
-                        (r >= DescHi && r <= DescCall)))
+                        r == DescHi))
         as.add_fixup(kind(Relax), as.constant(0,loc), loc);
 }
 

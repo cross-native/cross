@@ -561,6 +561,7 @@ struct Options {
     // which applies without a script.
     std::string image_format;
     std::optional<std::string> image_layout;
+    bool relax{true};
     bool gc_sections{};
     bool print_gc_sections{};
     // `-z dead-reloc-in-nonalloc=GLOB=VALUE`, in order; the last match wins.

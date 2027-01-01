@@ -237,6 +237,7 @@ add_library(cross_target_objects OBJECT
     src/target/powerpc/target.cpp
     src/target/riscv/target.cpp
     src/target/riscv/assembler.cpp
+    src/target/riscv/linker.cpp
     src/target/x86_64/assembler.cpp
     src/target/x86_64/linker.cpp
     src/target/x86_64/manual_endpoint.cpp
@@ -20408,6 +20409,16 @@ if(BUILD_TESTING)
     set_tests_properties(cross_riscv_abi_layouts PROPERTIES
         LABELS "check.unit;arch.riscv;feature.abi;feature.model")
     if(Python3_Interpreter_FOUND)
+        cross_target_tests(cross_dynamic "${CMAKE_SOURCE_DIR}/test/target/riscv/dynamic.py"
+            ARCHS riscv LABELS feature.linker feature.tls SKIP_RETURN_CODE 77
+            ARGS "$<TARGET_FILE:cross_as>" "$<TARGET_FILE:cross_ld>")
+        foreach(producer cross gcc clang)
+            foreach(mode no-relax)
+                cross_target_tests(cross_links_${mode}_${producer} "${CMAKE_SOURCE_DIR}/test/target/riscv/link.py"
+                    ARCHS riscv LABELS feature.assembly feature.linker SKIP_RETURN_CODE 77
+                    ARGS "$<TARGET_FILE:cross_as>" "$<TARGET_FILE:cross_ld>" "${producer}" "${mode}")
+            endforeach()
+        endforeach()
         foreach(peer cross riscv64-linux-gnu-as llvm-mc)
             cross_target_tests(cross_assembly_${peer} "${CMAKE_SOURCE_DIR}/test/target/riscv/assembly.py"
                 ARCHS riscv LABELS feature.assembly SKIP_RETURN_CODE 77

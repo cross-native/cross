@@ -31,6 +31,8 @@ using linker::Format;
 
 // GNU ld's target emulations.
 constexpr std::array emulations{
+    Format{"elf32lriscv", false, false, 0x1000, false, 243},
+    Format{"elf64lriscv", true, false, 0x1000, false, 243},
     Format{"elf_x86_64", true, false, 0x1000, false, 62},
     Format{"i386pep", true, false, 0x1000, false, linker::coff_amd64},
     Format{"elf32btsmip", false, true, 0x10000, true}, Format{"elf32ltsmip", false, false, 0x10000, true},
@@ -92,6 +94,7 @@ void print_help() {
   --defsym SYMBOL=EXPR    define SYMBOL as the script expression EXPR
   -Ttext=ADDR, -Tdata=ADDR, -Tbss=ADDR, --section-start=NAME=ADDR
                           place an output section at ADDR
+  --[no-]relax            enable or disable optional section relaxation
   --gc-sections           remove unreferenced sections
   --print-gc-sections     list the sections --gc-sections removes
   --gc-keep-exported      keep sections with global symbols of default or
@@ -349,6 +352,8 @@ public:
                 options.strip_debug = true;
             } else if (argument == "-S" || argument == "--strip-debug") {
                 options.strip_debug = true;
+            } else if (argument == "--relax" || argument == "--no-relax") {
+                options.relax = argument == "--relax";
             } else if (argument == "--gc-sections") {
                 options.gc_sections = true;
             } else if (argument == "--no-gc-sections") {

@@ -3,6 +3,7 @@
 #include "target/riscv/target.hpp"
 
 #include "target/riscv/assembler.hpp"
+#include "target/riscv/linker.hpp"
 #include "target/subtarget.hpp"
 #include "target/target.hpp"
 
@@ -117,6 +118,7 @@ TargetInfo make_target() {
     t.elf_abi_tags = {{"single"}, {"double"}, {"embedded", 32}};
     t.data_base_registers = {"x3"};
     t.integrated_assembler = &riscv::assemble;
+    t.linker = &riscv::make_linker_target;
     t.elf_machine = 243;
     return t;
 }

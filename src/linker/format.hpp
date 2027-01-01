@@ -18,6 +18,8 @@ struct Format {
 };
 
 inline constexpr std::array elf_formats{
+    Format{"elf32-littleriscv", false, false, 0x1000, false, 243},
+    Format{"elf64-littleriscv", true, false, 0x1000, false, 243},
     Format{"elf64-x86-64", true, false, 0x1000, false, 62},
     Format{"elf64-littleaarch64", true, false, 0x10000, false, 183},
     Format{"elf32-tradbigmips", false, true, 0x10000, true},

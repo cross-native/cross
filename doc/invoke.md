@@ -1402,7 +1402,14 @@ A single top-level image can define the file format.
 | AArch64 | Little-endian ELF64 | ELF executable, static PIE, shared library or NRO |
 | PowerPC | Big-endian ELF32 | ELF executable, static PIE, shared library, DOL or RPX |
 | ARM | Little-endian ELF32 | ELF executable, static PIE, shared library, GBA, DS or 3DSX image |
+| RISC-V | Little-endian ELF32 or ELF64 | ELF executable, PIE, shared library or binary image |
 | MIPS | ELF32 or ELF64, either byte order, o32, n64 or EABI32 | ELF executable, o32 and n64 PIE or shared library, Z64, PS-X EXE, PBP or PRX |
+
+RISC-V objects must agree on the ELF class, floating-point convention,
+E and TSO flags and stack alignment. The linker combines ISA attributes
+and accepts calls, PC-relative address pairs, GOT references, local-exec
+and initial-exec TLS. Use `-mabi=lp64d` with an RV64 double-float Linux
+sysroot. Supply startup code and libraries explicitly.
 
 MIPS inputs can come from `cc -c`, `as`, GNU as, GCC and Clang.
 Supply shared libraries explicitly. x86-64 ELF handles static address,
@@ -1483,7 +1490,7 @@ absolute symbols unless named as entry or required by `-u` or `EXTERN`.
 | `-r`, `-i`, `--relocatable` | Produce a relocatable object. |
 | `-pie`, `--pie`, `-no-pie`, `--no-pie` | Write a position-independent executable, or (the default) an executable for its link addresses. |
 | `-E`, `--export-dynamic` | Make the executable’s visible definitions available for dynamic lookup, including by libraries loaded later. |
-| `-shared`, `--shared` | Write an x86-64, ARM, AArch64, MIPS (o32 or n64) or PowerPC ELF shared library from PIC objects or a Windows DLL from AMD64 COFF. |
+| `-shared`, `--shared` | Write an x86-64, ARM, AArch64, MIPS (o32 or n64), RISC-V or PowerPC ELF shared library from PIC objects or a Windows DLL from AMD64 COFF. |
 | `--dll`, `-dll` | Write a [Windows DLL](#windows-dlls). |
 | `--out-implib FILE` | Write a short import library for the DLL. |
 | `--output-def FILE` | Write the DLL's exports and ordinals as a module definition file. |
@@ -1502,7 +1509,7 @@ absolute symbols unless named as entry or required by `-u` or `EXTERN`.
 | `-s`, `--strip-all` | Omit the final symbol table and debug sections. Keep sample probe maps. |
 | `-S`, `--strip-debug` | Omit debug sections and keep symbols and sample probe maps. |
 | `-z dead-reloc-in-nonalloc=GLOB=VALUE` | Replace [removed addresses](#debugging-data-of-removed-code) in matching nonallocated inputs with the low bytes of a nonnegative integer. Last match wins. |
-| `-z max-page-size=SIZE` | The alignment of loadable segments in the file: by default 4 KiB on x86-64 and ARM, 64 KiB on AArch64 and PowerPC, and on MIPS 64 KiB for ELF64, the `ts` emulations and `trad` formats, otherwise 4 KiB. |
+| `-z max-page-size=SIZE` | The alignment of loadable segments in the file: by default 4 KiB on x86-64, ARM and RISC-V, 64 KiB on AArch64 and PowerPC, and on MIPS 64 KiB for ELF64, the `ts` emulations and `trad` formats, otherwise 4 KiB. |
 
 | Output | Emulations | Formats |
 | --- | --- | --- |
@@ -1510,6 +1517,7 @@ absolute symbols unless named as entry or required by `-u` or `EXTERN`.
 | x86-64 ELF | `elf_x86_64` | `elf64-x86-64` |
 | AArch64 ELF | `aarch64linux`, `aarch64elf` | `elf64-littleaarch64` |
 | PowerPC ELF | `elf32ppclinux`, `elf32ppc`, `elf32ppcsim`, `elf32ppceabi` | `elf32-powerpc` |
+| RISC-V ELF | `elf32lriscv`, `elf64lriscv` | `elf32-littleriscv`, `elf64-littleriscv` |
 | ARM ELF | `armelf`, `armelf_linux_eabi` | `elf32-littlearm` |
 | MIPS ELF | `elf32btsmip`, `elf32ltsmip`, `elf32ebmip`, `elf32elmip`, `elf64btsmip`, `elf64ltsmip` | `elf32-bigmips`, `elf32-littlemips`, `elf32-tradbigmips`, `elf32-tradlittlemips` and their `elf64-` counterparts |
 
