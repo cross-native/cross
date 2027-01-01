@@ -177,6 +177,27 @@ bool eliminate_redundant_extensions(machine::Function& f, unsigned step) {
         native::replace_with_copy(i);
         changed = true;
     }
+    // CA only connects words of a chain in the same block. The
+    // physical output otherwise keeps a dead high word and its inputs.
+    for (auto& block : f.blocks) {
+        bool carry = false, removed = false;
+        for (auto& i : block.instructions | std::views::reverse) {
+            if (i.defs.size() != 2 || i.defs.back() != hard(ca)) continue;
+            const auto result = i.defs.front();
+            const bool extended = !i.uses.empty() && i.uses.back() == hard(ca);
+            if (!carry && extended && result.kind == machine::RegisterKind::Virtual && !uses[result.id] &&
+                !i.has_side_effects && !i.patch) {
+                i = {};
+                removed = true;
+            } else carry = extended;
+        }
+        if (removed) {
+            std::erase_if(block.instructions, [](const auto& i) {
+                return i.kind == InstructionKind::Target && i.opcode.empty();
+            });
+            changed = true;
+        }
+    }
     return changed;
 }
 

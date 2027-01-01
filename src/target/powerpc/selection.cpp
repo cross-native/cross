@@ -1203,8 +1203,13 @@ private:
                 immediate(B::Add, hi, ah, high);
                 return true;
             }
-            if (fits(low) && (high == 0 || high == ~0U)) {
-                with_carry(define(Opcode::Addic, lo, {a}, {static_cast<std::uint64_t>(low)}), false);
+            if (high == 0 || high == ~0U) {
+                if (fits(low))
+                    with_carry(define(Opcode::Addic, lo, {a}, {static_cast<std::uint64_t>(low)}), false);
+                else if (op == B::Add)
+                    with_carry(define(Opcode::Addc, lo, {a, b}), false);
+                else
+                    with_carry(define(Opcode::Subfc, lo, {b, a}), false);
                 with_carry(define(high ? Opcode::Addme : Opcode::Addze, hi, {ah}), true);
                 return true;
             }

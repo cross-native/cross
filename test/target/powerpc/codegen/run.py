@@ -143,6 +143,12 @@ if abi == "x":
     dot = text.split("\ndot:\n")[1].split(".size")[0]
     assert dot.count("\tfmuls ") == 4 and len(set(re.findall(r"%f[0-9]+", dot))) <= 3, dot
 
+    delta = text.split("\nlow_delta:\n")[1].split(".size")[0]
+    assert "subfe" not in delta, delta
+    for name, op in (("offset", "addze"), ("below", "addme")):
+        body = text.split(f"\n{name}:\n")[1].split(".size")[0]
+        assert f"\t{op} " in body, body
+
     # Starting the load before the independent add can hide a cycle
     # when the first dispatch group has just one slot available.
     for flag in ("-fschedule-insns2", "-fno-schedule-insns2"):

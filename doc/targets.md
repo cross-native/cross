@@ -2433,6 +2433,11 @@ reinterpret its bits as `f32` can use `lfs`. The reverse operation can
 use `stfs` when the store is the only reader of the word. Both require
 word alignment and a nonvolatile access.
 
+For a 64-bit sum or difference, only the low word needs to pass a
+carry to another instruction. The compiler can discard an unused high
+word. A constant with a high word of zero or all ones after accounting
+for the sign of the operation can use `addze` or `addme`.
+
 ### PowerPC small data
 
 `-mdata-bases=ppc-sda,ppc-sda2` selects small data. `ppc-sda` puts writable

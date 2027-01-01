@@ -44,7 +44,14 @@
     return x[0]*y[0] + x[1]*y[1] + x[2]*y[2] + x[3]*y[3];
 }
 
+[[noinline]] global u32 low_delta(u64 a, u64 b) { return (u32)(a - (b << 7)); }
+[[noinline]] global u64 offset(u64 a) { return a + 0x10000u64; }
+[[noinline]] global u64 below(u64 a) { return a - 0x10000u64; }
+
 global i32 test() {
+    if (low_delta(4u64, 0x100000001u64) != 0xffffff84u32) return 6;
+    if (offset(0xffffffffu64) != 0x10000ffffu64 || below(0x100000001u64) != 0xffff0001u64) return 7;
+    if (offset(7u64) != 0x10007u64 || below(0x10007u64) != 7u64) return 8;
     f32 x[4] = {1.0f32, 2.0f32, 3.0f32, 4.0f32};
     if (dot(x, x) != 30.0f32) return 5;
     u32 answers[8] = { 13, 17, 52, 4, 9, 3, 169, 2 };
