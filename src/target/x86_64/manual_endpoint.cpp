@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/x86_64/manual_endpoint.hpp"
 
-#include <algorithm>
 #include <array>
 #include <charconv>
 #include <limits>
+#include <unordered_map>
 #include <vector>
 
 namespace cross::x86_64 {
@@ -211,11 +211,14 @@ std::span<const RegisterView> register_views() noexcept {
 }
 
 const RegisterView* find_register_view(std::string_view name) noexcept {
-    const auto& views = view_table();
-    const auto found = std::find_if(views.begin(), views.end(), [name](const RegisterView& view) {
-        return view.name == name;
-    });
-    return found == views.end() ? nullptr : &*found;
+    static const auto by_name = [] {
+        std::unordered_map<std::string_view, const RegisterView*> index;
+        index.reserve(view_table().size());
+        for (const auto& view : view_table()) index.emplace(view.name, &view);
+        return index;
+    }();
+    const auto found = by_name.find(name);
+    return found == by_name.end() ? nullptr : found->second;
 }
 
 bool shares_register_storage(const RegisterView& left, const RegisterView& right) noexcept {
