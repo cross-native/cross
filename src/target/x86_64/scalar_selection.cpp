@@ -224,7 +224,7 @@ void SimdSelection::bit_operation(Diagnostics& diagnostics) {
             form(Op::SimdTestl, {imm(bits - 1), r(count)}).defs = {flags()};
             branch(Op::FlagsNe, loop);
             wide_form(Op::SimdSubl, {imm(bits)}, r(count), true);
-            wide_form(Op::SimdShrl, {imm(std::countr_zero(width))}, r(count), true);
+            wide_form(Op::SimdShrl, {imm(static_cast<unsigned>(std::countr_zero(width)))}, r(count), true);
             store_integer(target, count);
             return;
         }
