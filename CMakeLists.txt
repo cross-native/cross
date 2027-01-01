@@ -155,6 +155,8 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
              "${CMAKE_CURRENT_SOURCE_DIR}/model/arm_instructions.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/arm_neon.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/arm_thumb.xm"
+             "${CMAKE_CURRENT_SOURCE_DIR}/model/riscv.xm"
+             "${CMAKE_CURRENT_SOURCE_DIR}/model/riscv_instructions.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/powerpc.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/powerpc_instructions.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/lib/format.x")
@@ -187,6 +189,8 @@ cross_model_text(CROSS_ARM_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/arm.xm")
 cross_model_text(CROSS_ARM_NEON_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/arm_neon.xm")
 cross_model_text(CROSS_ARM_THUMB_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/arm_thumb.xm")
 cross_model_text(CROSS_ARM_INSTRUCTIONS_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/arm_instructions.xm")
+cross_model_text(CROSS_RISCV_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/riscv.xm")
+cross_model_text(CROSS_RISCV_INSTRUCTIONS_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/riscv_instructions.xm")
 cross_model_text(CROSS_POWERPC_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/powerpc.xm")
 cross_model_text(CROSS_POWERPC_INSTRUCTIONS_MODEL
                  "${CMAKE_CURRENT_SOURCE_DIR}/model/powerpc_instructions.xm")
@@ -231,6 +235,7 @@ add_library(cross_target_objects OBJECT
     src/target/powerpc/instructions.cpp
     src/target/powerpc/linker.cpp
     src/target/powerpc/target.cpp
+    src/target/riscv/target.cpp
     src/target/x86_64/assembler.cpp
     src/target/x86_64/linker.cpp
     src/target/x86_64/manual_endpoint.cpp
@@ -20396,6 +20401,18 @@ if(BUILD_TESTING)
                 "${CMAKE_SOURCE_DIR}/test/model/abi_dsl.y")
     set_tests_properties(cross_abi_rules PROPERTIES
         LABELS "check.unit;arch.independent;feature.abi")
+    add_test(NAME cross_riscv_abi_layouts
+        COMMAND $<TARGET_FILE:cross_abi_layouts_test> riscv
+                "${CMAKE_SOURCE_DIR}/test/target/riscv/abi_layouts.txt")
+    set_tests_properties(cross_riscv_abi_layouts PROPERTIES
+        LABELS "check.unit;arch.riscv;feature.abi;feature.model")
+    if(Python3_Interpreter_FOUND)
+        cross_target_tests(cross_isa_model "${CMAKE_SOURCE_DIR}/test/target/riscv/model.py"
+            ARCHS riscv LABELS feature.model feature.options ARGS "$<TARGET_FILE:cross_cc>")
+        cross_target_tests(cross_abi_peers "${CMAKE_SOURCE_DIR}/test/target/riscv/abi.py"
+            ARCHS riscv LABELS feature.abi feature.model SKIP_RETURN_CODE 77
+            ARGS "$<TARGET_FILE:cross_abi_layouts_test>" "${CMAKE_SOURCE_DIR}/test/target/riscv/abi_layouts.txt")
+    endif()
     # How aapcs64 and the AArch64 Cross ABI place example signatures.
     add_test(NAME cross_aarch64_abi_layouts
         COMMAND $<TARGET_FILE:cross_abi_layouts_test> aarch64

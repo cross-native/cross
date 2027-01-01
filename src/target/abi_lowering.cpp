@@ -576,6 +576,21 @@ std::optional<LoweredValue> lower_value(const AbiEntry& abi,
             return result;
         }();
         if (attempt) {
+            if (!depth && !rule->required_member_bank.empty() &&
+                std::ranges::none_of(attempt->pieces, [&](const auto& piece) {
+                    return piece.bank && piece.bank->canonical_name == rule->required_member_bank;
+                })) continue;
+            // Test the complete candidate without consuming either bank.
+            if (!depth && allocation && rule->require_argument_bank_capacity) {
+                auto cursors = allocation->cursors;
+                for (const auto& piece : attempt->pieces) {
+                    auto& next = cursors[piece.bank->cursor];
+                    next = (next + attempt->cursor_alignment - 1) & ~(attempt->cursor_alignment - 1);
+                }
+                if (std::ranges::any_of(attempt->pieces, [&](const auto& piece) {
+                        return cursors[piece.bank->cursor]++ >= piece.bank->arguments.size();
+                    })) continue;
+            }
             if (!depth && use == RuleUse::VariadicArgument && abi.variadic_stack_slot_bytes)
                 attempt->force_stack = true;
             return attempt;

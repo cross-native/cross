@@ -150,7 +150,7 @@ private:
            backfill_units)
     RECORD(AbiRule, canonical_name, matches, action, bank, min_bits, max_bits, unit_bits, short_unit_first, carrier_bits,
            extension, promotion, max_elements, min_alignment, element_kinds, cursor_alignment, cursor_alignment_value,
-           partial_before_stack, cursor_advance, argument_limit, requires_unused_banks, stack_alignment,
+           partial_before_stack, require_argument_bank_capacity, required_member_bank, cursor_advance, argument_limit, requires_unused_banks, stack_alignment,
            stack_alignment_value, stack_size, stack_low_bytes, max_stack_alignment, merge_banks, merge_full_chunk_banks,
            padding_bank, member_banks, members, require_natural_alignment, require_result_bank_capacity,
            uniform_members, max_members, required_features, forbidden_features, arguments,
@@ -192,7 +192,7 @@ private:
            readonly, literal, external)
     RECORD(InitTableEntry, canonical_name, source, section, priority_section, invert_priority, abi)
     RECORD(CpuEntry, canonical_name, source, architecture, inherits, previous, first_source,
-           first_inherits, features, schedule, issue_width, in_order, per_site_indirect_prediction,
+           first_inherits, features, feature_spelling, address_bits, schedule, issue_width, in_order, per_site_indirect_prediction,
            indirect_miss_cost, function_alignment, hazard_stages, operand_names, instructions, caches, memories)
     RECORD(CpuCache, name, source_line, level, kind, size, line, ways, fully_associative, replacement)
     RECORD(CpuMemory, name, source_line, size, address, code, data)
@@ -218,7 +218,7 @@ private:
     RECORD(HazardFact, resource, stage, operand, when_operand, when_values, stage_name)
     RECORD(OperandCondition, operand, values)
     RECORD(ModelInstruction, name, mnemonic, architecture, origin, line, shipped, operands, fixed_bits,
-           fields, encoded, x86, compressed, thumb_bytes, features, excludes, reads, writes, hazards,
+           fields, encoded, x86, compressed, thumb_bytes, encoding_bytes, features, excludes, reads, writes, hazards,
            control, branch_condition, operation, delay_slot, likely, privileged, volatile_effect,
            undefines_memory, hazard_resources, hazard_uses, hazard_writes, latency, issue, keeps,
            distinct, builtin, no_builtin, unexposed, alias, alias_entry, macro, expands, otherwise,

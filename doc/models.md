@@ -693,6 +693,8 @@ A `rule` block places values:
 | `padding_bank` | text | none | no |
 | `require_natural_alignment` | boolean | `false` | no |
 | `require_result_bank_capacity` | boolean | `false` | no |
+| `require_argument_bank_capacity` | boolean | `false` | no |
+| `required_member_bank` | text | none | no |
 | `uniform_members` | boolean | `false` | no |
 | `partial_before_stack` | boolean | `false` | no |
 | `max_members` | integer | no limit | no |
@@ -824,6 +826,16 @@ an argument between registers and the stack only if the stack argument
 area is still empty. If a previous argument used stack space or no piece
 fits in registers, the rule uses `"exhaust"` and aligns the whole value
 on the stack.
+
+A `"flatten"` rule with `required_member_bank` must list that bank in
+`member_banks`. At least one piece of the complete value must use that
+bank. Otherwise classification continues with the next rule.
+
+With `require_argument_bank_capacity`, a rule for a whole argument
+tests the pieces against the current argument cursors after alignment.
+Each piece must fit the corresponding bank. Failure skips the rule
+without consuming registers or stack space. This test precedes
+`register_failure` and counts consecutive positions on each cursor.
 
 A result's `"flatten"` rule can set `require_result_bank_capacity = true`.
 After flattening and merging, the rule applies only if every piece fits
@@ -2546,6 +2558,24 @@ The conditional mnemonics are not entries: the assembler forms them from
 `bc`, `bclr`, and `bcctr`, and from `tw` and `twi`
 ([invoke.md](invoke.md#assembling)).
 
+### RISC-V instructions
+
+An encoding has 16 or 32 bits. `gpr` and `fpr` encode x0 through x31
+and f0 through f31. `cgpr` and `cfpr` restrict these ranges to 8 through
+15 and encode the low three bits. `sreg` encodes s0 through s7 in order.
+`uN` and `sN` denote unsigned and signed fields of N bits. `bN` is a
+signed PC-relative field in halfwords. `mem` is an integer base with
+a signed 12-bit byte displacement, `base` an address with displacement
+zero, and `prefetch` a signed seven-bit displacement in 32-byte units.
+`cm1`, `cm2`, `cm4` and `cm8` use compact base registers. `sp4` and
+`sp8` fix the base to x2. Their suffix is the displacement unit in bytes.
+
+`rm`, `csr`, `fence` and `fli` encode rounding modes, CSR numbers,
+predecessor or successor masks, and floating-point constant indices.
+`rlist` and `spimm` encode the Zcmp register list and stack adjustment
+above the space needed to save the list. The atomic `order` operand
+encodes the acquire and release suffixes in bits one and zero.
+
 ## CPU entries
 
 A `cpu` entry describes a processor: the instruction-set features it
@@ -2728,6 +2758,21 @@ describe integer loads of 8, 16, 32, and 64 bits separately from register
 moves. A zero latency leaves the load cost unspecified. On MIPS, the issue
 cost of a load or store is the time for which it keeps the data cache from
 the next load or store, and that of another instruction holds the pipeline.
+
+A CPU entry can specify `address_bits` to limit its use as an architecture
+CPU to triples of that width. A CPU can also give a list of strings
+`feature_spelling`. Its name then serves as a prefix for compact feature
+selections. An exact CPU name takes precedence. With several matching
+prefixes the longest wins. Each list item names a target feature,
+optionally followed by colon-separated versions. A leading `!` marks a
+base. The first feature must be a base and the others must be non-base
+features. Single letters may run together in list order. A longer name
+starts after `_`. Names must be distinct. The longest matching name wins.
+A version suffix is a decimal major number or a major and minor number
+separated by `p`. It must match a listed version, ignoring the minor
+number when omitted. For example, `["!i:2p1", "m:2p0", "zba:1p0"]`
+accepts the suffix `i2p1m_zba`. Each selection enables the named feature
+and its prerequisites in addition to the prefix CPU's features.
 
 `-march=NAME` (`m.arch`) selects the entry whose `features` and `available`
 properties decide which instructions are legal; explicit `-mFEATURE` and

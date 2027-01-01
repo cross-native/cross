@@ -10,6 +10,7 @@
 #include "target/arm/target.hpp"
 #include "target/mips/target.hpp"
 #include "target/powerpc/target.hpp"
+#include "target/riscv/target.hpp"
 #include "target/x86_64/target.hpp"
 
 #include <algorithm>
@@ -40,6 +41,7 @@ const std::vector<const TargetInfo*>& all_targets() {
         &mipsel_target(),
         &mips_target(),
         &powerpc_target(),
+        &riscv_target(),
         &x86_64_target(),
     };
     return targets;

@@ -9,7 +9,7 @@ the selected target. The model files that define ABIs, manglings, option
 presets, and profiles are described in [models.md](models.md).
 
 Choose [x86-64](#x86-64), [MIPS](#mips), [AArch64](#aarch64),
-[ARM](#arm) or [PowerPC](#powerpc) for the triples, ABIs and options of
+[ARM](#arm), [PowerPC](#powerpc) or [RISC-V](#risc-v) for the triples, ABIs and options of
 that target. See also [object formats](#object-formats),
 [bit-fields](#bit-fields), [bit intrinsics](#bit-intrinsics) and
 [limits](#limits-on-all-targets). [consoles.md](consoles.md) describes the
@@ -2516,6 +2516,38 @@ multiplies by a power of two before storing; the load scale in bits 24–29
 divides by a power of two. For example, `gqr1=0x02060206` lets a load
 compute `(f32)*p * 0.25f32` from an `i8` and a store compute
 `(i8)(x * 4.0f32)`. Declare only values maintained by the program.
+
+## RISC-V
+
+Use a little-endian `riscv32-*` or `riscv64-*` triple. The ELF profiles
+are `riscv32-elf`, `riscv64-elf`, `riscv32-linux` and `riscv64-linux`.
+The defaults are RV32IMAC or RV64IMAFDC with Zicsr and Zifencei.
+`cc` supports preprocessing and model queries. It has no RISC-V code
+generator. For example, inspect the extensions with
+
+```sh
+cc -target riscv32-unknown-elf -march=rv32imac_zba_zbb --print-features
+```
+
+The CPU models include `hazard3`, `sifive-u74`, `sifive-p550`,
+`rva20u64`, `rva22u64` and `rva23u64`. The RVA models describe user
+mode. A feature in a profile does not guarantee an instruction form.
+The table covers scalar instructions. It has no vector forms.
+
+The default ABI `x` uses the integer convention for the selected width.
+The C models `ilp32` and `lp64` pass up to eight words in x10 through
+x17, with the remainder on the stack. Results start at x10. A value
+of two words can occupy the last register and the first stack slot.
+Larger integer-convention values travel indirectly. The stack alignment
+is 16 bytes. `ilp32e` uses x10 through x15 and four-byte alignment.
+
+The suffixes `f` and `d` select the hardware floating-point conventions
+`ilp32f`, `ilp32d`, `lp64f` and `lp64d`. Named arguments and results use
+f10 through f17 and f10 through f11 respectively for eligible values
+up to 32 or 64 bits per floating-point member. A record of at most
+two such members, or one such member and an integer or pointer fitting
+a word, can use both banks. If a bank lacks space, the whole argument
+uses the integer convention. Unnamed arguments use that convention too.
 
 ## Bit-fields
 

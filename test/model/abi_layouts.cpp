@@ -274,6 +274,37 @@ private:
     std::ostringstream out_;
 };
 
+std::string riscv_listing(const ModelRegistry& registry) {
+    std::string output = "# Copyright (C) 2026 Cross contributors\n"
+                         "# SPDX-License-Identifier: GPL-3.0-or-later\n";
+    for (const auto width : {32U, 64U}) {
+        Listing list(registry, "riscv", width == 32 ? "riscv32-unknown-elf" : "riscv64-unknown-elf");
+        const auto word = integer(std::uint16_t(width)), pair = integer(std::uint16_t(2 * width));
+        const auto f = floating(32), d = floating(64), i = integer(32);
+        const auto mixed = record({f, i}), two = record({f, f});
+        const auto large = record({word, word, word});
+        for (const auto* abi : {"ilp32", "ilp32e", "ilp32f", "ilp32d", "lp64", "lp64f", "lp64d"}) {
+            if (std::string_view(abi).starts_with("ilp") != (width == 32)) continue;
+            const auto count = std::string_view(abi) == "ilp32e" ? 6U : 8U;
+            list.signature(abi, {word, pair, i}, pair);
+            list.signature(abi, join({repeat(word, count - 1), {pair, i}}));
+            list.signature(abi, {word, pair, i}, word, 1);
+            list.signature(abi, {large, word}, large);
+            list.signature(abi, {mixed, record({i, f}), two, d}, mixed);
+            if (!std::string_view(abi).ends_with('d') && !std::string_view(abi).ends_with('f')) continue;
+            list.signature(abi, {record({i, i}), union_of({i, f}), record({record({f}), i})}, two);
+            list.signature(abi, join({repeat(f, 7), {two, f, f}}));
+            list.signature(abi, join({repeat(word, 8), {mixed, f}}));
+            list.signature(abi, join({repeat(f, 8), {mixed, i}}));
+            list.signature(abi, {f, d, f, d}, d, 2);
+            list.signature(abi, {record({d, d}), record({i, d})}, record({d, d}));
+            list.signature(abi, repeat(f, 9), f);
+        }
+        output += list.text();
+    }
+    return output;
+}
+
 std::string aarch64_listing(const ModelRegistry& registry) {
     Listing list(registry, "aarch64", "aarch64-unknown-linux-gnu");
     list.features({"armv8-a", "fp", "simd"});
@@ -417,6 +448,9 @@ int main(int argc, char** argv) {
     if (count == 2 && args[0] == "aarch64") {
         listing = aarch64_listing(model_registry());
         expected = args[1];
+    } else if (count == 2 && args[0] == "riscv") {
+        listing = riscv_listing(model_registry());
+        expected = args[1];
     } else if (count == 3 && args[0] == "custom") {
         Diagnostics diagnostics(std::cerr);
         ModelRegistry registry;
@@ -424,7 +458,7 @@ int main(int argc, char** argv) {
         listing = custom_listing(registry);
         expected = args[2];
     } else {
-        std::cerr << "usage: abi_layouts aarch64 EXPECTED | custom MODEL EXPECTED [--write]\n";
+        std::cerr << "usage: abi_layouts aarch64|riscv EXPECTED | custom MODEL EXPECTED [--write]\n";
         return 2;
     }
     if (write) {

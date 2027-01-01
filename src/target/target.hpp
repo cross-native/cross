@@ -216,6 +216,8 @@ struct AbiRule {
     // stack alignment, counted in `stack_slot_bytes` positions.
     bool cursor_alignment_value{};
     bool partial_before_stack{};
+    bool require_argument_bank_capacity{};
+    std::string required_member_bank;
     unsigned cursor_advance{};
     // Zero means unlimited.  This makes leading-argument conventions model
     // data without giving the common interpreter an architecture name.
@@ -1339,6 +1341,7 @@ struct InstructionModel {
     std::vector<SelectedInstruction> selected;
     // Encoded forms that the backend prices separately from their mnemonic.
     std::vector<std::string_view> costed_forms{};
+    unsigned short_instruction_bits{};
 };
 
 // A machine instruction built-in name that no form gives, and why: an

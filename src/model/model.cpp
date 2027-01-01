@@ -2185,7 +2185,7 @@ private:
                      "member_banks",
                      "members", "padding_bank",
                      "require_natural_alignment", "require_result_bank_capacity", "uniform_members",
-                     "partial_before_stack",
+                     "partial_before_stack", "require_argument_bank_capacity", "required_member_bank",
                      "max_members", "copy", "variadic_functions"})) {
                 return std::nullopt;
             }
@@ -2354,6 +2354,9 @@ private:
                     block.properties, "uniform_members")) {
                 rule.uniform_members = *value;
             }
+            rule.require_argument_bank_capacity =
+                bool_property(block.properties, "require_argument_bank_capacity").value_or(false);
+            rule.required_member_bank = text_property(block.properties, "required_member_bank").value_or("");
             if (const auto value = bool_property(block.properties, "partial_before_stack")) {
                 rule.partial_before_stack = *value;
             }
@@ -3119,6 +3122,11 @@ private:
                 fail(rule_line,
                      rule_model +
                          " uses flatten-only merge/alignment properties");
+                return false;
+            }
+            if (!rule.required_member_bank.empty() && (rule.action != AbiRuleAction::Flatten ||
+                std::ranges::find(rule.member_banks, rule.required_member_bank) == rule.member_banks.end())) {
+                fail(rule_line, rule_model + " requires a bank outside member_banks");
                 return false;
             }
             if (rule.require_result_bank_capacity &&
@@ -4022,7 +4030,7 @@ private:
         const std::vector<AbiNestedBlock>& blocks, unsigned line) {
         if (!known_properties(properties,
                               {"architecture", "inherits", "features",
-                               "issue_width", "in_order", "per_site_indirect_prediction",
+                               "feature_spelling", "address_bits", "issue_width", "in_order", "per_site_indirect_prediction",
                                "indirect_miss_cost", "function_alignment", "hazard_stages", "operand_names", "schedule"})) {
             return std::nullopt;
         }
@@ -4045,6 +4053,38 @@ private:
                 return std::nullopt;
             }
             result.features = std::move(*features);
+        }
+        result.address_bits = unsigned_property(properties, "address_bits").value_or(0);
+        if (auto spelling = list_property(properties, "feature_spelling")) {
+            std::set<std::string_view> names;
+            bool base = false;
+            for (std::string_view token : *spelling) {
+                const bool initial = token.starts_with('!');
+                if (initial) token.remove_prefix(1);
+                base |= initial;
+                const auto extension = token.substr(0, token.find(':'));
+                bool valid = names.insert(extension).second && (!initial || extension.size() == 1) &&
+                    std::ranges::any_of(target->subtargets->features, [&](const auto& f) {
+                        return f.name == extension && f.selectable;
+                    });
+                while (valid && token.find(':') != token.npos) {
+                    token.remove_prefix(token.find(':') + 1);
+                    auto v = token.substr(0, token.find(':'));
+                    const auto p = v.find('p');
+                    valid = !v.empty() && p != 0 && p != v.size()-1 &&
+                        v.substr(0, p).find_first_not_of("0123456789") == v.npos &&
+                        (p == v.npos || v.substr(p+1).find_first_not_of("0123456789") == v.npos);
+                }
+                if (!valid) {
+                    fail(properties.at("feature_spelling").line, "invalid feature spelling for '" + std::string(extension) + "'");
+                    return std::nullopt;
+                }
+            }
+            if (!base) {
+                fail(properties.at("feature_spelling").line, "a feature spelling needs a base marked with '!'");
+                return std::nullopt;
+            }
+            result.feature_spelling = std::move(*spelling);
         }
         for (const std::string property : {"hazard_stages", "operand_names"}) {
             auto values = list_property(properties, property);

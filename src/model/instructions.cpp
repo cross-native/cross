@@ -735,11 +735,13 @@ public:
         } else if (entry_.thumb_bytes) {
             if (total != 16 && total != 32) return fail(line, "a Thumb encoding must have 16 or 32 bits");
             entry_.thumb_bytes = total / 8;
-        } else if (total != model_.instruction_bits) {
+        } else if (total != model_.instruction_bits &&
+                   !(total && total == model_.short_instruction_bits)) {
             return fail(line, "the encoding has " + std::to_string(total) + " bits; " +
                                   std::string(target_.architecture) + " instructions have " +
                                   std::to_string(model_.instruction_bits));
         }
+        entry_.encoding_bytes = total / 8;
         // Bits from the most significant down.
         unsigned next = total;
         // The slices of each part of each operand, by operand * 3 + part.
@@ -801,7 +803,7 @@ public:
                 continue;
             }
             const bool fixed_base = memory && ((entry_.compressed && type.maximum == 0) ||
-                                                (entry_.thumb_bytes && type.minimum == type.maximum));
+                                                (type.minimum == type.maximum));
             if ((!placed[index * 3 + (memory ? 1 : 0)] && !fixed_base && (memory || !single)) ||
                 (memory && !single && !placed[index * 3 + 2])) {
                 return fail(line, "the encoding does not place operand '" + operand.name + "'");

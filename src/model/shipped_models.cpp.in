@@ -53,6 +53,12 @@ constexpr std::string_view powerpc_model[] = {
 constexpr std::string_view powerpc_instructions_model[] = {
 @CROSS_POWERPC_INSTRUCTIONS_MODEL@};
 
+constexpr std::string_view riscv_model[] = {
+@CROSS_RISCV_MODEL@};
+
+constexpr std::string_view riscv_instructions_model[] = {
+@CROSS_RISCV_INSTRUCTIONS_MODEL@};
+
 constexpr std::array sources{
     ShippedModelSource{"shipped:common.xm", common_model},
     ShippedModelSource{"shipped:aarch64.xm", aarch64_model},
@@ -66,6 +72,8 @@ constexpr std::array sources{
     ShippedModelSource{"shipped:arm_instructions.xm", arm_instructions_model, "arm"},
     ShippedModelSource{"shipped:arm_neon.xm", arm_neon_model, "arm"},
     ShippedModelSource{"shipped:arm_thumb.xm", arm_thumb_model, "arm"},
+    ShippedModelSource{"shipped:riscv.xm", riscv_model},
+    ShippedModelSource{"shipped:riscv_instructions.xm", riscv_instructions_model, "riscv"},
     ShippedModelSource{"shipped:powerpc.xm", powerpc_model},
     ShippedModelSource{"shipped:powerpc_instructions.xm", powerpc_instructions_model, "powerpc"},
 };

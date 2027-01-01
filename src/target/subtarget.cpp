@@ -282,6 +282,71 @@ const SubtargetTable* subtarget_table_for(const TargetInfo& target) {
     return target.subtargets;
 }
 
+// A prefix CPU can spell a base and an ordered sequence of short
+// extensions, followed by separator-delimited names. Versions are exact.
+static std::optional<CpuSelection> compact_cpu(
+    const TargetInfo& target, std::string_view text, std::string& error) {
+    const CpuEntry* prefix = nullptr;
+    for (const auto& cpu : model_registry().cpus()) {
+        if (cpu.architecture == target.architecture && !cpu.feature_spelling.empty() &&
+            text.starts_with(cpu.canonical_name) &&
+            (!prefix || cpu.canonical_name.size() > prefix->canonical_name.size())) prefix = &cpu;
+    }
+    if (!prefix) return {};
+    CpuSelection result{prefix->canonical_name, {}};
+    auto rest = text.substr(result.cpu.size());
+    std::unordered_set<std::string_view> seen;
+    bool base = true, long_names = false;
+    std::size_t order = 0;
+    while (!rest.empty()) {
+        const bool separated = !base && rest.front() == '_';
+        if (separated) rest.remove_prefix(1);
+        std::string_view best;
+        std::size_t next{};
+        for (std::size_t i = 0; i < prefix->feature_spelling.size(); ++i) {
+            std::string_view item = prefix->feature_spelling[i];
+            if (item.starts_with('!') != base) continue;
+            if (base) item.remove_prefix(1);
+            const auto name = item.substr(0, item.find(':'));
+            if ((name.size() > 1 && !separated) || (long_names && name.size() == 1)) continue;
+            if (rest.starts_with(name) && name.size() > best.substr(0, best.find(':')).size()) {
+                best = item;
+                next = i + 1;
+            }
+        }
+        const auto name = best.substr(0, best.find(':'));
+        if (name.empty() || next <= order || !seen.insert(name).second ||
+            !find_feature(*target.subtargets, name)) {
+            error = "invalid or repeated extension at '" + std::string(rest) + "' in '" + std::string(text) + "'";
+            return {};
+        }
+        long_names = name.size() != 1;
+        order = long_names ? 0 : next;
+        rest.remove_prefix(name.size());
+        if (!rest.empty() && rest.front() >= '0' && rest.front() <= '9') {
+            auto length = std::min(rest.find_first_not_of("0123456789"), rest.size());
+            if (length + 1 < rest.size() && rest[length] == 'p' &&
+                rest[length + 1] >= '0' && rest[length + 1] <= '9')
+                length = std::min(rest.find_first_not_of("0123456789", length + 1), rest.size());
+            const auto version = rest.substr(0, length);
+            bool accepted = false;
+            while (best.find(':') != best.npos) {
+                best.remove_prefix(best.find(':') + 1);
+                const auto candidate = best.substr(0, best.find(':'));
+                if (version == candidate || version == candidate.substr(0, candidate.find('p'))) accepted = true;
+            }
+            if (!accepted) {
+                error = "unsupported version '" + std::string(version) + "' of '" + std::string(name) + "'";
+                return {};
+            }
+            rest.remove_prefix(length);
+        }
+        result.modifiers.push_back({std::string(name), true});
+        base = false;
+    }
+    return result;
+}
+
 std::optional<CpuSelection> parse_cpu_selection(
     const TargetInfo& target, std::string_view text, std::string& error) {
     // The longest prefix, so that a name with a '+', such as octeon+, stays
@@ -289,7 +354,11 @@ std::optional<CpuSelection> parse_cpu_selection(
     auto end = text.size();
     while (!find_cpu(target, text.substr(0, end))) {
         end = text.substr(0, end).rfind('+');
-        if (end == std::string_view::npos) return std::nullopt;
+        if (end == std::string_view::npos) return compact_cpu(target, text, error);
+    }
+    if (!find_cpu(target, text.substr(0, end))->feature_spelling.empty()) {
+        error = "missing base feature in '" + std::string(text) + "'";
+        return {};
     }
     CpuSelection result{std::string(text.substr(0, end)), {}};
     const auto* table = subtarget_table_for(target);
@@ -360,6 +429,10 @@ bool normalize_subtarget_options(const TargetInfo& target,
     }
     const auto arch = cpu_selection->cpu;
     const auto* cpu = find_cpu(target, arch);
+    if (cpu->address_bits && cpu->address_bits != target.address_bits(options.target)) {
+        diagnostics.command_error("CPU '" + arch + "' has the wrong address width for '" + options.target + "'");
+        return false;
+    }
 
     auto* tune_option = [&]() -> ResolvedOption* {
         const auto found = options.resolved_options.find("m.tune");
