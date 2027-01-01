@@ -212,7 +212,7 @@ std::vector<std::uint8_t> write_coff(Assembler& as,
         part.characteristics = section.characteristics;
         part.alignment = section.alignment;
         part.size = section.size;
-        part.number = number[index];
+        part.number = static_cast<std::uint16_t>(number[index]);
         part.selection = section.selection;
         if (section.selection == coff::comdat_select_associative && section.group) {
             const auto* base = as.base_symbol(symbols[section.group->value]);
@@ -221,7 +221,7 @@ std::vector<std::uint8_t> write_coff(Assembler& as,
                                  symbols[section.group->value].name + "'");
                 return {};
             }
-            part.associated = number[base->section->value];
+            part.associated = static_cast<std::uint16_t>(number[base->section->value]);
         }
         if (!section.zero_fill) part.data = as.section_contents(SectionId{static_cast<std::uint32_t>(index)});
         part.relocations = relocations[index];

@@ -225,7 +225,7 @@ struct Link::OutputState {
         const auto data = std::span<const std::uint8_t>(bytes).subspan(lo->value - base(), hi->value - lo->value);
         if (algorithm.name == "sum16le") {
             std::uint64_t total = 0;
-            for (std::size_t i = 0; i < data.size(); ++i) total += data[i] << ((i & 1) * 8);
+            for (std::size_t i = 0; i < data.size(); ++i) total += std::uint64_t{data[i]} << ((i & 1) * 8);
             while (total >> 16) total = (total & 0xffff) + (total >> 16);
             return Value{total};
         }
