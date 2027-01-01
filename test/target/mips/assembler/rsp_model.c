@@ -75,6 +75,21 @@ static void matrix(void) {
     store(2112, mask);
 }
 
+// Powers of four all use the first significand of the lookup table.
+// This isolates the exponent and high/low latch from the approximation.
+static void divider(void) {
+    for (unsigned i = 0; i < 4; i++) {
+        unsigned input = i == 1 ? word(258) : i == 2 ? word(262) : half(256);
+        unsigned value = 0x7fffc000;
+        while (input > 1) {
+            input /= 4;
+            value >>= i < 2 ? 2 : 1;
+        }
+        put(512 + 4*i, value);
+        put(514 + 4*i, value >> 16);
+    }
+}
+
 static int element(int e, int i) {
     if (e < 2) return i;
     if (e < 4) return (i & 6) + (e & 1);
@@ -89,15 +104,15 @@ static int64_t sign48(int64_t x) {
 
 // A stream descriptor contains the six-bit function, source vector,
 // selector and destination lane. Record result and ACC_LO at each step,
-// then all three slices of the accumulator and the two flag registers.
+// and all three flag registers, then all three slices of the accumulator.
 static int stream(void) {
     int64_t acc[8] = {0};
-    unsigned vco = 0, vcc = 0;
+    unsigned vco = 0, vcc = 0, vce = 0;
     int r[8];
     for (int i = 0; i < 8; i++) r[i] = sample(256, i);
     for (int step = 0; step < d[32]; step++) {
         const uint8_t *p = d + 64 + 4*step;
-        unsigned op = p[0], carry = 0, cond = 0;
+        unsigned op = p[0], carry = 0, cond = 0, extra = 0;
         for (int i = 0; i < 8; i++) {
             unsigned bit = 1u << i;
             int x = r[i], y = sample(256 + 16*p[1], element(p[2], i));
@@ -107,7 +122,7 @@ static int stream(void) {
             if (op < 16) {
                 int64_t term;
                 switch (op & 7) {
-                case 0: term = 2LL*x*y + (op == 0 ? 32768 : 0); break;
+                case 0: case 1: term = 2LL*x*y + (op < 8 ? 32768 : 0); break;
                 case 4: term = u*v >> 16; break;
                 case 5: term = (int64_t)x*v; break;
                 case 6: term = (int64_t)u*y; break;
@@ -116,7 +131,9 @@ static int stream(void) {
                 }
                 acc[i] = sign48(term + (op >= 8 ? acc[i] : 0));
                 int64_t middle = floor_div(acc[i], 65536);
-                if (op == 4 || op == 6) dst = acc[i] & 65535;
+                if (op == 1 || op == 9)
+                    dst = middle < 0 ? 0 : middle > 32767 ? 65535 : middle;
+                else if (op == 4 || op == 6) dst = acc[i] & 65535;
                 else if (op == 12 || op == 14)
                     dst = middle != clip(middle) ? (middle < 0 ? 0 : 65535) : acc[i] & 65535;
                 else dst = clip(middle);
@@ -141,6 +158,32 @@ static int stream(void) {
                     if (select) cond |= bit;
                     a = select ? x : y;
                     break;
+                case 36: {
+                    // Finish a double-width comparison with unsigned low halves.
+                    int lo = !!(vcc & bit), hi = !!(vcc & (bit << 8));
+                    if (!ne) {
+                        if (c) lo = u+v <= (vce & bit ? 65536u : 0u);
+                        else hi = u >= v;
+                    }
+                    if (lo) cond |= bit;
+                    if (hi) cond |= bit << 8;
+                    a = c ? (lo ? -y : x) : (hi ? y : x);
+                    break;
+                }
+                case 37: case 38: {
+                    int opposite = (x < 0) != (y < 0);
+                    int lo = opposite ? x+y <= (op == 37 ? 0 : -1) : y < 0;
+                    int hi = opposite ? y < 0 : x >= y;
+                    if (op == 37) {
+                        if (opposite) carry |= bit;
+                        if (opposite && x+y == -1) extra |= bit;
+                        else if (opposite ? x+y != 0 : x != y) carry |= bit << 8;
+                    }
+                    if (lo) cond |= bit;
+                    if (hi) cond |= bit << 8;
+                    a = opposite ? (lo ? (op == 37 ? -y : ~y) : x) : (hi ? y : x);
+                    break;
+                }
                 case 39: a = vcc & bit ? x : y; break;
                 case 40: a = x & y; break;
                 case 41: a = ~(x & y); break;
@@ -159,10 +202,12 @@ static int stream(void) {
             put(1552 + step*32 + i*2, acc[i]);
         }
         if (op == 16 || op == 17 || op == 20 || op == 21 ||
-            (op >= 32 && op <= 35) || op == 39) vco = carry;
-        if (op >= 32 && op <= 35) vcc = cond;
-        put(512 + 4*step, vco);
-        put(514 + 4*step, vcc);
+            (op >= 32 && op <= 39)) vco = carry;
+        if (op >= 32 && op <= 38) vcc = cond;
+        if (op >= 36 && op <= 38) vce = extra;
+        put(512 + 6*step, vco);
+        put(514 + 6*step, vcc);
+        put(516 + 6*step, vce);
     }
     for (int i = 0; i < 8; i++)
         for (int j = 0; j < 3; j++)
@@ -174,6 +219,7 @@ int main(int argc, char **argv) {
     if (argc != 2 || fread(d, 1, sizeof d, stdin) != sizeof d) return 1;
     if (!strcmp(argv[1], "resample")) resample();
     else if (!strcmp(argv[1], "matrix")) matrix();
+    else if (!strcmp(argv[1], "divider")) divider();
     else if (!strcmp(argv[1], "stream")) {
         if (stream()) return 2;
     } else return 3;

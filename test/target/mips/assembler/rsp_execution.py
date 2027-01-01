@@ -45,14 +45,17 @@ def check(name, data, case):
 
 
 def stream(rng):
-    ops = {0: 'vmulf', 4: 'vmudl', 5: 'vmudm', 6: 'vmudn', 7: 'vmudh', 8: 'vmacf',
+    ops = {0: 'vmulf', 1: 'vmulu', 4: 'vmudl', 5: 'vmudm', 6: 'vmudn', 7: 'vmudh',
+           8: 'vmacf', 9: 'vmacu',
            12: 'vmadl', 13: 'vmadm', 14: 'vmadn', 15: 'vmadh', 16: 'vadd', 17: 'vsub',
            19: 'vabs', 20: 'vaddc', 21: 'vsubc', 32: 'vlt', 33: 'veq', 34: 'vne',
-           35: 'vge', 39: 'vmrg', 40: 'vand', 41: 'vnand', 42: 'vor', 43: 'vnor',
+           35: 'vge', 36: 'vcl', 37: 'vch', 38: 'vcr', 39: 'vmrg', 40: 'vand',
+           41: 'vnand', 42: 'vor', 43: 'vnor',
            44: 'vxor', 45: 'vnxor', 51: 'vmov'}
     order = list(ops)
     rng.shuffle(order)
-    order = [0, 8, 8, 20, 16, 21, 32, 39] + order + rng.choices(order, k=7)
+    order = [0, 8, 8, 20, 16, 21, 32, 39, 37, 36] + order + rng.choices(order, k=6)
+    assert len(order) <= (256-64)//4
     code = ['''
 typedef i16 V [[ext_vector_type(8)]];
 global void run() {
@@ -60,9 +63,10 @@ global void run() {
     V *dst = (V *)1536;
     u16 *flags = (u16 *)512;
     V r = p[0], a;
-    u32 co, cc;
+    u32 co, cc, ce;
     $::_ctc2(0, 0);
     $::_ctc2(0, 1);
+    $::_ctc2(0, 2);
 ''']
     descriptor = bytearray()
     for i, op in enumerate(order):
@@ -76,8 +80,10 @@ global void run() {
     dst[{2*i+1}] = a;
     $::_cfc2(co, 0);
     $::_cfc2(cc, 1);
-    flags[{2*i}] = (u16)co;
-    flags[{2*i+1}] = (u16)cc;
+    $::_cfc2(ce, 2);
+    flags[{3*i}] = (u16)co;
+    flags[{3*i+1}] = (u16)cc;
+    flags[{3*i+2}] = (u16)ce;
 ''')
     for i in range(3):
         code.append(f'    $::_vsar(a, {8+i}); ((V *)3584)[{i}] = a;\n')
@@ -101,6 +107,28 @@ for name in ('resample', 'matrix'):
             struct.pack_into('>II', data, 16, rng.randrange(32 << 16), rng.randrange(4 << 16))
             check(name, data, case)
 if mode == 'execute':
+    # Interleave high and low halves of both operations on the shared divider.
+    Path('divider.x').write_text('''
+typedef i16 V [[ext_vector_type(8)]];
+global void run() {
+    V x = *(V *)256, r = x;
+    $::_vrcp(r, 0, x, 8);
+    $::_vrsqh(r, 1, x, 9);
+    $::_vrcpl(r, 2, x, 10);
+    $::_vrcph(r, 3, x, 11);
+    $::_vrsql(r, 4, x, 12);
+    $::_vrcph(r, 5, x, 8);
+    $::_vrsq(r, 6, x, 8);
+    $::_vrsqh(r, 7, x, 8);
+    *(V *)512 = r;
+    $::_break();
+}
+''')
+    build('divider.x')
+    for case in range(32):
+        data = bytearray(rng.randbytes(4096))
+        struct.pack_into('>HII', data, 256, 4**(case % 8), 4**(case % 16), 4**(15-case % 16))
+        check('divider', data, case)
     for program in range(16):
         descriptor = stream(rng)
         for case in range(16):
