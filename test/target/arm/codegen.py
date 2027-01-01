@@ -145,6 +145,7 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
             if target == "armv7" and level == "-O2":
                 steps = body_of("steps")
                 assert "sbcs " in steps and "bmi " not in steps and "bpl " not in steps
+                assert "\tstr " in body_of("stitch") and "strne " not in body_of("stitch")
             pair = text.split("pick:")[1].split(".size")[0]
             assert pair.count("\tcmp ") + pair.count("\ttst ") == 1
             assert "\tbeq " not in pair and "\tbne " not in pair

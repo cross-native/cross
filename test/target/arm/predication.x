@@ -48,6 +48,7 @@ global volatile u32 seed = 5;
 
 [[noinline]] global u32 steps(u64 x, u64 y, i32 n, i32 m) {
     u32 bits = 0;
+    if (!y) return 0;
     for (; n > m; --n) {
         u64 d = x - y;
         if (d >> 63 == 0) {
@@ -65,8 +66,22 @@ global volatile u32 seed = 5;
     return bits ^ (u32)x ^ (u32)(x >> 32);
 }
 
+[[noinline]] global u32 stitch(u32 *next, u32 *order, i32 n) {
+    u32 first = 0, last = 0;
+    while (n > 0) {
+        u32 item = *order++;
+        if (last) next[last] = item;
+        else first = item;
+        last = item;
+        n--;
+    }
+    return first;
+}
+
 global i32 test_main() {
     if (steps(0x123456789u64, 0xabcdef129u64, 32, 0) != 0xdd4f5737u32) return 8;
+    u32 next[5] = {0};
+    if (stitch(next, data, 3) != 3 || next[3] != 1 || next[1] != 4) return 9;
     u32 x = seed;
     if (clip(-12, -4, 4) != -4 || clip(17, -4, 4) != 4 || clip(1, -4, 4) != 1) return 1;
     if (adjust(9, x) != 32 || adjust(7, 6) != 7) return 2;

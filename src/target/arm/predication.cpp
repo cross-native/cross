@@ -189,7 +189,12 @@ void predicate_arms(machine::Function& f, const Subtarget& cpu, const CompilerOp
             const bool exits = other && returns(arm) && returns(taken);
             // If the taken arm falls through to the join, it can
             // precede the other arm and reuse its explicit branch.
-            if (first && join && !adjacent && taken.instructions.back().opcode.empty() && end.opcode == Op::B) {
+            // The extra jump can cost as much as the old test if we
+            // also need an IT or put memory traffic on both paths.
+            const auto memory = [](const Instruction& i) { return i.may_load || i.may_store; };
+            if (first && join && !adjacent && !cpu.has_feature("thumb") &&
+                taken.instructions.back().opcode.empty() && end.opcode == Op::B &&
+                std::ranges::none_of(arm.instructions, memory) && std::ranges::none_of(taken.instructions, memory)) {
                 const auto second = cost(taken, false);
                 if (second && pays(*first, *second)) {
                     const auto dest = f.layout.begin() + static_cast<std::ptrdiff_t>(n + 1);
