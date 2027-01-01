@@ -1,6 +1,7 @@
 # Copyright (C) 2026 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Updates of several fields of a word are one, and a field goes in with one insertion."""
+import os
 import re
 import subprocess
 import sys
@@ -15,7 +16,10 @@ INSERT = {"aarch64": r"\t(?:bfi|bfxil) ", "arm": r"\tbfi ", "mips": r"\tins\t", 
 
 
 def bodies(*flags):
-    text = subprocess.check_output([cc, "-target", *TARGET, "-S", "-O2", *flags, source, "-o", "-"], text=True)
+    # Poison freed storage on glibc. Emitting a bit move can grow the
+    # value array while the destination type is still needed.
+    text = subprocess.check_output([cc, "-target", *TARGET, "-S", "-O2", *flags, source, "-o", "-"],
+                                   text=True, env=dict(os.environ, MALLOC_PERTURB_="153"))
     text = re.sub(r"^\t\.word\s\S+\s*# ", "\t", text, flags=re.M)
     return dict(re.findall(r"^(\w+):\n(.*?)^(?:\.end|\.size)", text, re.M | re.S))
 

@@ -108,7 +108,8 @@ bool replace_values(ManagedFunction& function, const hir::Module& module, const 
         for (const auto id : block.values) {
             if (!plans.empty() && plans.back().first == id) {
                 Emitter to(function, module, values, id);
-                replacements.add(id, to.convert(emit(to, plans.back().second), function.values[id.value].type));
+                const auto result = emit(to, plans.back().second);
+                replacements.add(id, to.convert(result, function.values[id.value].type));
                 plans.pop_back();
             }
             values.push_back(id);
