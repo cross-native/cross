@@ -6841,8 +6841,12 @@ private:
             for (const auto* form : find_instruction_forms(
                      target, entry->instruction)) {
                 if (form->operands.front().value_bits != bits) continue;
-                conflict = subtarget_.form_conflict(*form);
-                if (conflict) continue;
+                if (const auto rejected = subtarget_.form_conflict(*form)) {
+                    // A CPU override of an otherwise usable instruction is
+                    // more specific than another ISA variant's requirements.
+                    if (!conflict || rejected->unavailable) conflict = rejected;
+                    continue;
+                }
                 auto form_value = value;
                 form_value.kind = ValueKind::MachineInstruction;
                 form_value.instruction_form =

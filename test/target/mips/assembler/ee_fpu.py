@@ -53,3 +53,8 @@ for opt in ('-O0', '-O2', '-Os'):
     expr = 'global f32 calc(in f32 a, in f32 b) { return a * b; }'
     assert 0x46000002 in [x & 0xffe0003f for x in compile_unit(expr, *flags, opt)]
     assert all(x >> 26 != 17 for x in compile_unit(expr, profile, opt))
+
+# The added EE variant must not mask the ordinary ISA requirement.
+reason = compile_unit('global f32 root(in f32 a) { return $::sqrt(a); }',
+                      '-target', 'mipsel-unknown-elf', '-march=mips1', reject=True)
+assert "requires feature 'mips2'" in reason, reason
