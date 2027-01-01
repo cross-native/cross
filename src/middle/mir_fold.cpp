@@ -38,7 +38,8 @@ void make_integer_constant(ManagedValue& value, UInt128 integer) {
 
 bool fold_literal_cast(ManagedValue& value, const hir::Module& module,
                        CastOperation operation, const ManagedValue& input) {
-    if (input.kind != ValueKind::ConstantInteger) return false;
+    // A vector is a view of its bits, no integer constant itself.
+    if (input.kind != ValueKind::ConstantInteger || vector_type(module, value.type)) return false;
     const auto folded = fold_integer_cast(
         operation, {input.integer, input.integer_high},
         type_bits(module, input.type), type_bits(module, value.type));

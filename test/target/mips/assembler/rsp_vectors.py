@@ -160,6 +160,12 @@ global V next(in V a) { return (a >> 5) - 79; }
 assert asm.count('\tlqv\t') == 2 and asm.count('\t.quad ') == 1, asm
 assert 'mtc2' not in asm and 'vxor\t' in asm
 
+# A caller that passes constants has the function optimized once more.
+compile_vectors('''
+[[noinline]] static void gain(in V *p, in u32 n) { do { *p = *p * 13 ^ 77; ++p; } while (--n); }
+global void run() { gain((V *)512, *(u32 *)496); }
+''')
+
 asm = compile_vectors('''
 global V gather(in V v, in i16 *p) {
     v[1]=p[5];

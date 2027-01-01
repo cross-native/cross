@@ -4,6 +4,8 @@
 #include "middle/mir_mul_div.hpp"
 #include "middle/mir_transform.hpp"
 #include "middle/mir_share.hpp"
+#include "middle/mir_types.hpp"
+#include "middle/mir_vector_unit.hpp"
 
 #include "common/diagnostic.hpp"
 #include "common/integer_semantics.hpp"
@@ -543,6 +545,13 @@ private:
         }
     }
 
+    // The bits of a vector constant, which a packed unit loads whole.
+    bool vector_literal(const ManagedValue& value) const {
+        return value.kind == ValueKind::Cast && value.cast == CastOperation::Reinterpret &&
+            vector_type(module_, value.type) && packed_vector_unit(subtarget_) &&
+            function_.values[value.operands.front().value].kind == ValueKind::ConstantInteger;
+    }
+
     // Diagnoses the operations on wide integers this pass does not split,
     // before it changes anything.
     bool supported() {
@@ -556,7 +565,8 @@ private:
         for (const auto& block : function_.blocks) {
             for (const auto id : block.values) {
                 const auto& value = function_.values[id.value];
-                if ((!wide(value.type) && !wide_operand(value)) || native_numeric_boundary(value)) continue;
+                if ((!wide(value.type) && !wide_operand(value)) || native_numeric_boundary(value) ||
+                    vector_literal(value)) continue;
                 switch (value.kind) {
                 case ValueKind::Parameter:
                 case ValueKind::Undefined:
@@ -2699,6 +2709,12 @@ private:
             return;
         }
         if (!wide(value.type) && !wide_operand(value)) {
+            keep(id);
+            return;
+        }
+        if (vector_literal(value)) {
+            const auto bits = add(function_.values[value.operands.front().value]);
+            function_.values[id.value].operands = {bits};
             keep(id);
             return;
         }
