@@ -63,3 +63,14 @@ asm = compile_vectors('global void flood(in V *a, in V *b) {\n' +
                       ''.join(f' b[{i}]=x{i};\n' for i in range(36)) + '}\n', True)
 offsets = re.findall(r'\t[ls]qv\t[^\n]*?,(\d+)\(\$sp\)', asm)
 assert offsets and all(int(offset) % 16 == 0 for offset in offsets), asm
+
+# An edge into a join can need a non-coalesced copy while ACC_LO is live.
+compile_vectors('''
+global V join(in V x, in V y, in i16 *q) {
+    V r, save = x;
+    $::_vmulf(r,x,y,0);
+    if (*q) { $::_lsv(x,2,*q); }
+    $::_vmacf(r,x,save,0);
+    return r;
+}
+''')

@@ -109,3 +109,70 @@ if mode == 'execute':
             if case < 2:
                 data[256:384] = (b'\x80\0\x7f\xff' if case else b'\0\0\xff\xff') * 32
             check('stream', data, program * 16 + case)
+
+
+def transfers(name, source):
+    Path('transfer.x').write_text('typedef i16 V [[ext_vector_type(8)]];\n' + source)
+    build('transfer.x')
+    for i in range(16):
+        data = bytearray(rng.randbytes(4096))
+        struct.pack_into('>I', data, 16, i if name == 'unaligned' else 256)
+        if i % 2 == 0:
+            data[288:290] = bytes(2)
+        Path('input').write_bytes(data)
+        run(runner, 'imem', 'input', 'output')
+        if name == 'unaligned':
+            data[527-i:543-i] = data[256+i:272+i]
+        elif name == 'alias':
+            data[256:260] = bytes.fromhex('002a0011')
+            data[32:36] = bytes.fromhex('00000011')
+            data[512:528] = data[272:288]
+            data[514:516] = bytes.fromhex('0011')
+        else:
+            x = struct.unpack_from('>8h', data, 256)
+            y = struct.unpack_from('>8h', data, 272)
+            q, = struct.unpack_from('>h', data, 288)
+            for j in range(8):
+                z = q if q and j == 1 else x[j]
+                dot = x[j] * (y[j] + z)
+                clipped = max(-32768, min(32767, (dot + 16384) // 32768))
+                struct.pack_into('>h', data, 512 + 2*j, clipped)
+        assert data == Path('output').read_bytes(), (name, i)
+
+
+if mode == 'execute':
+    transfers('unaligned', '''
+typedef V U [[aligned(1)]];
+global void run() {
+    u32 i = *(u32 *)16;
+    U *a = (U *)(256 + i);
+    U *b = (U *)(512 + (15-i));
+    *b = *a;
+    $::_break();
+}
+''')
+    transfers('alias', '''
+global void run() {
+    i16 *p = (i16 *)256;
+    i16 *q = (i16 *)*(u32 *)16;
+    V v = *(V *)272;
+    p[0] = 17;
+    $::_lsv(v, 2, q[0]);
+    p[0] = 42;
+    $::_ssv(v, 2, q[1]);
+    *(u32 *)32 = (u32)p[1];
+    *(V *)512 = v;
+    $::_break();
+}
+''')
+    transfers('branch', '''
+global void run() {
+    V x = *(V *)256, y = *(V *)272, r, save = x;
+    i16 *q = (i16 *)288;
+    $::_vmulf(r,x,y,0);
+    if (*q) { $::_lsv(x,2,*q); }
+    $::_vmacf(r,x,save,0);
+    *(V *)512 = r;
+    $::_break();
+}
+''')

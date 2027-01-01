@@ -186,11 +186,12 @@ bool MachineLowerer::materialize_phi_edges(machine::Function& function, bool dis
             return r.mode.bits >= 8 && r.mode.bits % 8 == 0 && homes[r.id] &&
                 function.stack_slots[homes[r.id]->value].size >= r.mode.bits / 8U;
         }
-        return r.mode.bits <= 64 && (storage(r) || homes[r.id] || formed_value(function, r));
+        return (r.mode.bits <= 64 || (r.mode.bits == 128 && subtarget_.has_feature(Feature::Rsp))) &&
+            (storage(r) || homes[r.id] || formed_value(function, r));
     };
     const auto location = [&](R r) -> Location {
         if (storage(r) || formed_value(function, r)) return r;
-        const auto bits = function.virtual_register_classes[r.id] == Class::Memory
+        const auto bits = function.virtual_register_classes[r.id] == Class::Memory || r.mode.bits == 128
             ? r.mode : r.mode.bits <= 32 ? machine::i32 : machine::i64;
         return Slot{*homes[r.id], 0, bits};
     };
@@ -221,7 +222,7 @@ bool MachineLowerer::materialize_phi_edges(machine::Function& function, bool dis
         slot.id = {static_cast<std::uint32_t>(function.stack_slots.size())};
         slot.kind = machine::StackSlotKind::Spill;
         slot.location = function.location;
-        slot.size = slot.alignment = mode.bits <= 32 ? 4U : 8U;
+        slot.size = slot.alignment = mode.bits == 128 ? 16U : mode.bits <= 32 ? 4U : 8U;
         slot.name = "$phi.cycle";
         function.stack_slots.push_back(slot);
         return Slot{slot.id, 0, mode};
@@ -325,7 +326,7 @@ bool MachineLowerer::materialize_phi_edges(machine::Function& function, bool dis
             copy_storage.reuse_dead_sources = true;
             copy_storage.unit_bytes = [&](R r) {
                 if (r.id >= fpr_physical_base && r.id < fcc0.value)
-                    return subtarget_.has_feature(Feature::Fp64) ? 8U : 4U;
+                    return subtarget_.has_feature(Feature::Rsp) ? 16U : subtarget_.has_feature(Feature::Fp64) ? 8U : 4U;
                 return subtarget_.has_feature(Feature::Mips3) ? 8U : 4U;
             };
             const auto temporary = [&](machine::IntegerMode mode, bool floating) -> std::optional<R> {
@@ -373,7 +374,7 @@ bool MachineLowerer::materialize_phi_edges(machine::Function& function, bool dis
                 if (src && dst) {
                     op.defs = {*dst};
                     op.uses = {*src};
-                    if (!storage(*src)) {
+                    if (!storage(*src) || (src->mode.bits == 128 && subtarget_.has_feature(Feature::Rsp))) {
                         op.kind = K::Copy;
                         op.opcode = {};
                     } else {
@@ -408,9 +409,9 @@ bool MachineLowerer::materialize_phi_edges(machine::Function& function, bool dis
                 } else {
                     auto dst = std::get<Slot>(to);
                     auto part = src;
-                    const bool pair = dst.mode.bits == 64 && !subtarget_.has_feature(Feature::Mips3);
-                    const auto width = pair ? machine::i32 : dst.mode;
-                    const unsigned words = pair ? 2 : 1;
+                    const bool split = dst.mode.bits > subtarget_.selected_integer_bits();
+                    const auto width = split ? machine::i32 : dst.mode;
+                    const unsigned words = split ? dst.mode.bits / 32 : 1;
                     dst.mode = width;
                     if (auto* mem = std::get_if<Slot>(&part)) mem->mode = width;
                     auto reg = temporary(width, false);
