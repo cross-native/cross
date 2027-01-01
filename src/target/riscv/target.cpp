@@ -161,6 +161,23 @@ TargetInfo make_target() {
     };
     t.selected_integer_bits = [](const Subtarget& cpu) { return cpu.abi_info().address_bits; };
     t.cost_model.integer_register_bits = t.selected_integer_bits;
+    t.cost_model.register_pressure = [](const Subtarget& cpu, const CompilerOptions&, const RegisterPressureQuery&) {
+        RegisterPressureModel model;
+        model.spills_around_loops = true;
+        model.integer = {"integer", cpu.selected_integer_bits(), 0, {}, 2};
+        const unsigned count = cpu.has_feature("e") ? 16 : 32;
+        for (unsigned i = 5; i < count; ++i) model.integer.registers.push_back(riscv::integer_names[i]);
+        if (cpu.has_feature("f")) {
+            model.floating = {"floating", cpu.has_feature("d") ? 64U : 32U, 0, {}};
+            for (const auto name : riscv::floating_names) model.floating.registers.push_back(name);
+        }
+        return model;
+    };
+    t.cost_model.cheaper_zero_branch = true;
+    t.cost_model.base_displacement = [](std::uint64_t, std::int64_t n) { return n >= -2048 && n < 2048; };
+    t.cost_model.indexed_address = [](const Subtarget& cpu, std::uint64_t scale, unsigned) {
+        return scale == 1 || (cpu.has_feature("zba") && (scale == 2 || scale == 4 || scale == 8)) ? 1U : 2U;
+    };
     t.modular_shift_counts = true;
     t.language_features = {{"variadics", {}}, {"integer128", {}}, {"atomics", "m.a"}};
     t.lock_free_atomic_widths = {{8, {"a"}}, {16, {"a"}}, {32, {"a"}}, {64, {"a", "rv64"}}};

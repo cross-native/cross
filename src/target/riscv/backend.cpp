@@ -10,6 +10,7 @@
 #include "backend/native/variable_locations.hpp"
 #include "backend/native/word_offsets.hpp"
 #include "middle/known_extension.hpp"
+#include "middle/shrink_wrap.hpp"
 #include "target/riscv/emission.hpp"
 #include "target/riscv/machine.hpp"
 
@@ -271,6 +272,23 @@ native::InstructionConstraints constraints(const machine::Instruction& i) {
     return result;
 }
 
+void share_tails(machine::Function& f, bool speed) {
+    using Kind = machine::InstructionKind;
+    native::CrossjumpPolicy policy;
+    policy.is_phi = phi;
+    policy.condition_is_pure = [](const auto&) { return false; };
+    bool sibling = false;
+    machine::for_each_instruction(f, [&](const auto& i) { sibling |= i.must_tail || i.tail_transfer; });
+    policy.eligible = [sibling](const auto& i) {
+        return i.kind != Kind::Scratch && i.kind != Kind::ConditionalBranch && i.kind != Kind::Call &&
+               i.opcode != Opcode::Builtin && !(sibling && i.kind == Kind::Return);
+    };
+    policy.instruction_cost = [](const auto& i) { return i.kind == Kind::Branch ? 0U : 1U; };
+    if (speed) native::share_rare_tails(policy, f);
+    const unsigned leave = f.frame.program ? static_cast<unsigned>(f.frame.program->epilogue.size()) : 0;
+    (void)native::crossjump_final_tails(f, std::move(policy), machine::framed_blocks(f), leave);
+}
+
 class Backend final : public native::FunctionBackend {
 public:
     Backend() : FunctionBackend(facts(0)) {}
@@ -327,6 +345,36 @@ private:
         policy.track_fixed_operands = policy.read_bound_registers = lowering.entity.naked;
         policy.coalesce_colored_copies = options.register_allocation;
         policy.leave_wanted_registers = options.register_allocation;
+        if (options.register_allocation && !lowering.entity.naked) {
+            const bool speed = options.optimize_for == OptimizationGoal::Speed;
+            const bool size = options.optimize_for == OptimizationGoal::Size ||
+                              options.optimize_for == OptimizationGoal::MinimumSize;
+            policy.price_loop_phi_copies = speed && options.cprop_registers;
+            policy.price_loop_spills = speed;
+            policy.split_reload_regions = speed;
+            policy.schedule_reloads = speed && options.schedule_insns2;
+            policy.loop_constants = options.move_loop_invariants;
+            policy.prioritize_dispatch_base = speed;
+            policy.prioritize_spill_cost = !f.jump_tables.empty();
+            policy.keep_region_reloads = speed || (size && options.peephole2);
+            if (speed) policy.lending_phi = Opcode::Phi;
+            policy.fewer_saves = size;
+            policy.exchange = size ? native::AllocationPolicy::Exchange::Size : native::AllocationPolicy::Exchange::Speed;
+            policy.call_split = [speed](const native::CallSplitCosts& c) {
+                return speed ? c.use_weight + c.hottest_use >= 2 * c.call_weight : c.uses + 1 >= 2 * c.calls;
+            };
+            if (lowering.subtarget.has_feature("zca"))
+                policy.preferred_uses = [](const auto& i) -> std::vector<std::size_t> {
+                    switch (decode(i.opcode)) {
+                    case Opcode::Add: case Opcode::Addw: case Opcode::And: case Opcode::Or: case Opcode::Xor:
+                        return {0, 1};
+                    case Opcode::Addi: case Opcode::Addiw: case Opcode::Sub: case Opcode::Subw:
+                    case Opcode::Andi: case Opcode::Slli: case Opcode::Srli: case Opcode::Srai:
+                        return {0};
+                    default: return {};
+                    }
+                };
+        }
         policy.is_phi = phi;
         policy.constraints = constraints;
         if (options.rematerialize) policy.is_rematerializable = materialization;
@@ -405,9 +453,32 @@ private:
             }
             if (!finish_allocation(f, file, entity, *abi, hir_module, cpu, options, d, base(f), Opcode::Xor,
                                    constraints)) return false;
+            const bool enabled = options.register_allocation && !entity.naked;
+            const bool speed = options.optimize_for == OptimizationGoal::Speed;
+            if (enabled && options.reorder_blocks) {
+                (void)native::thread_jumps(f);
+                (void)native::schedule_block_layout(f, options.optimize_for);
+                constexpr native::BranchTests tests{[](const machine::Instruction&) { return false; },
+                    [](machine::Instruction& i) { std::get<machine::ImmediateOperand>(i.operands[0]).value ^= 1; }};
+                native::improve_fallthroughs(f, speed, tests);
+            }
             native::settle_resolved_locations(f);
             native::physicalize_registers(f);
-            if (options.reorder_blocks && !entity.naked) native::gain_fallthroughs(f);
+            if (enabled && options.cprop_registers) {
+                const auto copy = [](const auto& i) {
+                    return native::plain_copy(i) && i.clobbers.empty() && i.defs[0].id < 32 && i.uses[0].id < 32;
+                };
+                const auto barrier = [](const auto& i) {
+                    return i.kind == machine::InstructionKind::Call || i.opcode == Opcode::Builtin ||
+                           i.opcode == Opcode::RecordCopyLoop;
+                };
+                native::elide_redundant_physical_copies(f, {32, copy, barrier});
+            }
+            if (enabled && options.crossjumping) share_tails(f, speed);
+            if (options.reorder_blocks && !entity.naked) {
+                if (speed) native::gain_fallthroughs(f);
+                else (void)native::compact_fallthroughs(f);
+            }
             final_words(f, facts(hir_module.address_bits, cpu.has_feature("e")), options.debug_info.has_value(), d);
             relax_branches(f);
         }

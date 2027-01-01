@@ -62,8 +62,7 @@ native::RegisterFile registers(const Subtarget& cpu, const CompilerOptions& opti
         gprs.order.push_back({static_cast<std::uint16_t>(i)});
         if (i < 8 || (i >= 10 && i <= 17) || i >= 28) tails.insert(i);
     }
-    const bool compact = cpu.has_feature("zca") &&
-        (options.optimize_for == OptimizationGoal::Size || options.optimize_for == OptimizationGoal::MinimumSize);
+    const bool compact = cpu.has_feature("zca") && options.register_allocation;
     if (compact) std::stable_partition(gprs.order.begin(), gprs.order.end(), [](auto r) {
         return r.first >= 8 && r.first <= 15;
     });

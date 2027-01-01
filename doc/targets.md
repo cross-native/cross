@@ -2738,13 +2738,16 @@ operations. Each indirect argument and result travels as a single
 pointer to all four words.
 
 Zicond enables branchless integer selections. With compressed
-instructions, `-Os` and `-Oz` prefer the short register encodings in
+instructions, register allocation prefers the short encodings in
 `x8` through `x15` and `f8` through `f15`. Zcmp can combine eligible
 saves and returns into `cm.push` and `cm.popret`. Absolute symbol
 accesses can use the low twelve address bits as a load or store
 displacement. For distant frame slots the compiler splits the offset
 between the base adjustment and the access itself. A register that
 holds a constant or the high bits of an address serves later uses.
+The allocator prices repeated reloads in loops and can keep reloads
+across several uses. Block layout favors fall-through paths, and
+`-fcrossjumping` can merge equal sequences after allocation.
 
 Without M the compiler expands division and remainder in integer code.
 Without M or Zmmul it also expands multiplication. These operations
