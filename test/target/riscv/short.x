@@ -11,6 +11,10 @@ global volatile i32 word = 10;
 [[noinline]] global u32 from_byte(in const u8 *v) { return *v; }
 [[noinline]] global bool same(u32 a, u32 b) { return a == b; }
 
+[[noinline]] global u32 sum_bytes(in const u8 *p) {
+    return (u32)p[1] + p[7] + p[13];
+}
+
 [[noinline]] global i32 distant(u8 n) {
     volatile u8 a[3000];
     a[0] = 53;
@@ -19,6 +23,11 @@ global volatile i32 word = 10;
 }
 
 global i32 test_main() {
+    u8 bytes[14] = {0};
+    bytes[1] = 2;
+    bytes[7] = 3;
+    bytes[13] = 5;
+    if (sum_bytes(bytes) != 10) return 4;
     if (distant(3) != 56) return 3;
     i16 h = -32000;
     u8 b = 253;

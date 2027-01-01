@@ -2721,7 +2721,9 @@ uses the integer convention. Unnamed arguments use that convention too.
 On RV64 the compiler keeps 32-bit integers sign-extended in registers,
 including unsigned integers. Unsigned widening clears the upper word.
 With Zba, an unsigned word index can extend and scale in the address
-addition. The compiler can also use signed byte and halfword loads
+addition. With `-fcombine-addresses`, loads and stores absorb signed
+12-bit displacements from address calculations. The compiler can
+also use signed byte and halfword loads
 and omit masks and shifts when the high bits already have the
 required value. At speed settings, loop-invariant constants can move
 to the loop preheader when register pressure permits. On RV64,

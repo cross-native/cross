@@ -8,6 +8,7 @@
 #include "backend/native/machine_transform.hpp"
 #include "backend/native/register_allocation.hpp"
 #include "backend/native/variable_locations.hpp"
+#include "backend/native/word_offsets.hpp"
 #include "middle/known_extension.hpp"
 #include "target/riscv/emission.hpp"
 #include "target/riscv/machine.hpp"
@@ -88,25 +89,51 @@ bool materialization(const machine::Instruction& i) {
     return i.opcode == Opcode::Constant || i.opcode == Opcode::Address || i.opcode == Opcode::High;
 }
 
-void simplify(native::FunctionLowering& lowering) {
-    auto& f = lowering.selected.function;
-    const auto& options = lowering.options;
-    if (options.cprop_registers && simplify_extensions(f, lowering.module.address_bits))
-        (void)native::propagate_word_copies(f, Opcode::Phi);
-    if (options.machine_cse) {
-        (void)native::eliminate_redundant_expressions(f, [](const auto& i) {
-            const auto op = decode(i.opcode);
-            // Two calls can both return a word in a0. Only virtual
-            // inputs identify the same value at both instructions.
-            return ((op >= Opcode::Add && op <= Opcode::Rorw) || op == Opcode::Low) &&
-                std::ranges::all_of(i.uses, [](auto r) { return r.kind == machine::RegisterKind::Virtual; });
-        });
+bool phi(const machine::Instruction& i) { return i.opcode == Opcode::Phi; }
+
+bool virtual_inputs(const machine::Instruction& i) {
+    return std::ranges::all_of(i.uses, [](auto r) { return r.kind == machine::RegisterKind::Virtual; });
+}
+
+template<class Word>
+bool fold_offsets(machine::Function& f) {
+    const auto displaced = [](const auto& i) {
+        const unsigned base = i.may_store ? 1 : 0;
+        return memory(decode(i.opcode)) && i.uses.size() == base + 1 && i.operands.size() == base + 2 &&
+               std::holds_alternative<machine::ImmediateOperand>(i.operands.back());
+    };
+    const auto delta = [](const auto& i) -> std::optional<Word> {
+        if (i.opcode != Opcode::Addi) return {};
+        return static_cast<Word>(std::get<machine::ImmediateOperand>(i.operands.back()).value);
+    };
+    bool changed = native::fold_word_offsets<Word>(f, delta, displaced, [](const auto&, auto n) { return fits(n); });
+    // A local already has a base and displacement. Keep the slot visible
+    // until frame placement, which can split an out-of-range offset.
+    std::vector<std::optional<machine::StackSlotOperand>> slots(f.virtual_registers.size());
+    for (auto& block : f.blocks) for (auto& i : block.instructions) {
+        if (i.opcode == Opcode::StackAddress && i.uses.empty() &&
+            i.defs.front().kind == machine::RegisterKind::Virtual)
+            slots[i.defs.front().id] = std::get<machine::StackSlotOperand>(i.operands.front());
+        if (!displaced(i)) continue;
+        const auto base = i.uses.back();
+        if (base.kind != machine::RegisterKind::Virtual || !slots[base.id]) continue;
+        auto slot = *slots[base.id];
+        const auto n = std::int64_t(slot.offset) + std::int64_t(std::get<machine::ImmediateOperand>(i.operands.back()).value);
+        if (n < 0 || n > INT32_MAX) continue;
+        slot.offset = static_cast<std::int32_t>(n);
+        i.uses.pop_back();
+        i.operands.pop_back();
+        i.operands.back() = slot;
+        changed = true;
     }
-    (void)native::eliminate_dead_definitions(f, {}, true);
-    if (!options.move_loop_invariants || options.optimize_for != OptimizationGoal::Speed) return;
+    return changed;
+}
+
+bool hoist(native::FunctionLowering& lowering) {
+    auto& f = lowering.selected.function;
     native::LoopConstantPolicy policy;
     policy.is_constant = materialization;
-    policy.is_phi = [](const auto& i) { return i.opcode == Opcode::Phi; };
+    policy.is_phi = phi;
     policy.bank = [&](machine::Register r) -> std::optional<unsigned> {
         if (r.kind != machine::RegisterKind::Virtual) return {};
         return f.virtual_register_classes[r.id] == machine::VirtualRegisterClass::Floating ? 1U : 0U;
@@ -118,7 +145,60 @@ void simplify(native::FunctionLowering& lowering) {
         policy.capacity.push_back(colors > 3 ? colors - 3 : 0);
     }
     policy.prioritize_latch = true;
-    (void)native::hoist_loop_constants(f, policy);
+    policy.price_backedges = true;
+    return native::hoist_loop_constants(f, policy);
+}
+
+enum class Pass { Copies, Extensions, Offsets, Expressions, Loads, Dead, Constants };
+using Stage = native::MachineStage;
+constexpr native::MachinePassInfo passes[] = {
+    {Pass::Copies, Stage::Canonicalization, "propagate-copies"},
+    {Pass::Extensions, Stage::Canonicalization, "simplify-extensions"},
+    {Pass::Offsets, Stage::Canonicalization, "fold-address-offsets"},
+    {Pass::Expressions, Stage::Canonicalization, "eliminate-redundant-expressions"},
+    {Pass::Loads, Stage::Canonicalization, "eliminate-redundant-loads"},
+    {Pass::Dead, Stage::Canonicalization, "eliminate-dead-machine-values"},
+    {Pass::Constants, Stage::ControlFlow, "hoist-loop-constants"},
+};
+
+void optimize(native::FunctionLowering& lowering) {
+    const auto& options = lowering.options;
+    const bool enabled = options.register_allocation && !lowering.entity.naked;
+    const auto bits = lowering.module.address_bits;
+    native::MachineFunctionPassManager manager;
+    manager.add(passes[0], [&](auto& f) {
+        return options.cprop_registers && native::propagate_word_copies(f, Opcode::Phi);
+    });
+    manager.add(passes[1], [&](auto& f) {
+        if (!enabled || !options.cprop_registers || !simplify_extensions(f, bits)) return false;
+        (void)native::propagate_word_copies(f, Opcode::Phi);
+        return true;
+    });
+    manager.add(passes[2], [&](auto& f) {
+        return enabled && options.combine_addresses &&
+            (bits == 64 ? fold_offsets<std::uint64_t>(f) : fold_offsets<std::uint32_t>(f));
+    });
+    manager.add(passes[3], [&](auto& f) {
+        return enabled && options.machine_cse && native::eliminate_redundant_expressions(f, [](const auto& i) {
+            const auto op = decode(i.opcode);
+            // Calls can return different words through the same register.
+            return ((op >= Opcode::Add && op <= Opcode::FmvDX) || op == Opcode::Low || materialization(i)) &&
+                   virtual_inputs(i);
+        });
+    });
+    manager.add(passes[4], [&](auto& f) {
+        return enabled && options.machine_load_cse && native::eliminate_redundant_loads(f, [](const auto& i) {
+            return memory(decode(i.opcode)) && !i.is_volatile_access && virtual_inputs(i);
+        });
+    });
+    manager.add(passes[5], [&](auto& f) {
+        return options.register_allocation && native::eliminate_dead_definitions(f, {}, true);
+    });
+    manager.add(passes[6], [&](auto&) {
+        return enabled && options.move_loop_invariants && options.optimize_for == OptimizationGoal::Speed &&
+               hoist(lowering);
+    });
+    (void)manager.run(lowering.selected.function, lowering.printer, lowering.diagnostics, phi);
 }
 
 native::InstructionConstraints constraints(const machine::Instruction& i) {
@@ -178,19 +258,18 @@ private:
                                        const AbiEntry& abi) const override {
         return registers(cpu, options, abi);
     }
-    std::span<const native::MachinePassInfo> selected_passes() const override { return {}; }
+    std::span<const native::MachinePassInfo> selected_passes() const override { return passes; }
     std::optional<unsigned> lower_function(native::FunctionLowering& lowering) const override {
         const auto& options = lowering.options;
         auto& f = lowering.selected.function;
         native::widen_integer_registers(f);
-        if (options.cprop_registers) (void)native::propagate_word_copies(f, Opcode::Phi);
-        if (options.register_allocation && !lowering.entity.naked) simplify(lowering);
+        optimize(lowering);
         native::AllocationPolicy policy;
         policy.enabled = options.register_allocation || lowering.entity.naked;
         policy.track_fixed_operands = policy.read_bound_registers = lowering.entity.naked;
         policy.coalesce_colored_copies = options.register_allocation;
         policy.leave_wanted_registers = options.register_allocation;
-        policy.is_phi = [](const auto& i) { return i.opcode == Opcode::Phi; };
+        policy.is_phi = phi;
         policy.constraints = constraints;
         if (options.rematerialize) policy.is_rematerializable = materialization;
         native::place_implicit_defs(f, policy.is_phi);

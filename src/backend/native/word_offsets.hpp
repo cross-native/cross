@@ -4,15 +4,17 @@
 
 #include "backend/native/function_selector.hpp"
 
+#include <type_traits>
+
 namespace cross::native {
 
-// Collect byte displacements on a 32-bit address, modulo its width.
+// Collect byte displacements on an address, modulo its width.
 // Targets supply the plain, nonrelocatable forms that accept a new offset.
-template<class Delta, class Displaced, class Fits>
+template<class Word = std::uint32_t, class Delta, class Displaced, class Fits>
 bool fold_word_offsets(machine::Function& f, Delta delta, Displaced displaced, Fits fits) {
     struct OffsetSum {
         machine::Register base;
-        std::uint32_t offset;
+        Word offset;
     };
     std::vector<std::optional<OffsetSum>> sums(f.virtual_registers.size());
     bool changed = false;
@@ -30,8 +32,8 @@ bool fold_word_offsets(machine::Function& f, Delta delta, Displaced displaced, F
         const auto r = i.uses[base];
         if (r.kind != machine::RegisterKind::Virtual || !sums[r.id]) continue;
         const auto& a = *sums[r.id];
-        const auto offset = static_cast<std::int32_t>(a.offset +
-            static_cast<std::uint32_t>(std::get<machine::ImmediateOperand>(i.operands[base + 1]).value));
+        const auto offset = static_cast<std::make_signed_t<Word>>(a.offset +
+            static_cast<Word>(std::get<machine::ImmediateOperand>(i.operands[base + 1]).value));
         if (!fits(i, offset)) continue;
         i.uses[base] = a.base;
         i.operands[base] = register_operand(a.base);

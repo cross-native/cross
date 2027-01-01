@@ -69,6 +69,8 @@ for level in ("-O2", "-Os", "-Oz"):
     assert ",sp,2047" in frame and "ra,0(" not in frame
     if level == "-O2":
         assert "czero.eqz" in text and "czero.nez" in text
+        fields = text.split("sum_bytes:", 1)[1].split(".size", 1)[0]
+        assert "addi " not in fields and all(f",{n}(" in fields for n in (1, 7, 13))
         half = text.split("from_half:", 1)[1].split(".size", 1)[0]
         assert "lh " in half and "slli " not in half
         for name in ("from_byte", "same"):
