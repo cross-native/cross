@@ -401,7 +401,10 @@ or two bytes per entry for longer distances. A backward destination
 needs a forward entry that branches to it.
 
 With `-fmachine-combine`, arithmetic, logical and comparison instructions
-can take a shifted register directly. ARMv6 also supports extending a byte
+can take a shifted register directly. An integer comparison can use an
+equivalent bound that fits in the instruction. For example, `x > 2047`
+can use a comparison against 2048 and the greater-or-equal condition.
+ARMv6 also supports extending a byte
 or halfword while adding it. ARMv7-A adds bit-field extraction and
 insertion. On ARMv7-A the compiler can load an integer with `movw` and
 `movt`. It keeps a literal load when two instructions would be needed

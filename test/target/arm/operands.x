@@ -18,6 +18,9 @@
 [[noinline]] global u32 insert(u32 x, u32 y) { return (x & ~0xff00u32) | ((y & 255) << 8); }
 [[noinline]] global u32 add_half(u32 x, u32 y) { return x + (y & 65535); }
 [[noinline]] global u32 negative(i32 x) { return x < -97 ? 5 : 1; }
+[[noinline]] global u32 above(i32 x) { return x > 2047 ? 5 : 1; }
+[[noinline]] global u32 below(i32 x) { return x < -2047 ? 5 : 1; }
+[[noinline]] global u32 within(u32 x) { return x <= 65535 ? 5 : 1; }
 [[noinline]] global u32 different(u32 x, u32 y) { return (x ^ y) ? 17 : 2; }
 
 [[noinline]] global u32 repeated(u32 x, u32 n) {
@@ -99,5 +102,8 @@ global i32 test_main() {
     i32 low;
     if (extended_shift(x) != 15 || extended_shift(~x) != -16) return 20;
     if (kept_shift(x, &low) != 30 || low != 0x78 || kept_shift(~x, &low) != -31 || low != -0x79) return 21;
+    if (above(2047) != 1 || above(2048) != 5 || above(-1) != 1) return 22;
+    if (below(-2048) != 5 || below(-2047) != 1 || below(2147483647) != 1) return 23;
+    if (within(65535) != 5 || within(65536) != 1 || within(0xffffffffu32) != 1) return 24;
     return different(x, x) != 2 || different(x, 0) != 17;
 }

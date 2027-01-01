@@ -1089,12 +1089,27 @@ private:
             const auto top = static_cast<unsigned>(*literal) << unused;
             n = sign ? static_cast<unsigned>(static_cast<std::int32_t>(top) >> unused) : top >> unused;
         }
-        if (n && encoding.modified(*n)) define(Op::Cmp, hard(apsr), {a}, {*n});
-        else if (!encoding.t16 && n && encoding.modified(-*n)) define(Op::Cmn, hard(apsr), {a}, {static_cast<std::uint64_t>(-*n)});
-        else {
-            const auto b = promoted(right, sign);
-            define(Op::Cmp, hard(apsr), {a, b});
+        if (n) {
+            const auto immediate = [&](unsigned bound) {
+                if (encoding.modified(bound)) define(Op::Cmp, hard(apsr), {a}, {bound});
+                else if (!encoding.t16 && encoding.modified(-bound)) define(Op::Cmn, hard(apsr), {a}, {-bound});
+                else return false;
+                return true;
+            };
+            if (immediate(*n)) return test;
+            // An adjacent inclusive or exclusive bound can save a literal
+            // and its register. Never wrap past the end of the input range.
+            if (options_.machine_combine && test != Eq && test != Ne) {
+                const bool up = test == Gt || test == Le || test == Hi || test == Ls;
+                const auto max = sign ? 0x7fffffffU : 0xffffffffU;
+                if (*n != (up ? max : ~max) && immediate(up ? *n + 1 : *n - 1)) {
+                    if (up) return sign ? (test == Gt ? Ge : Lt) : (test == Hi ? Cs : Cc);
+                    return sign ? (test == Ge ? Gt : Le) : (test == Cs ? Hi : Ls);
+                }
+            }
         }
+        const auto b = promoted(right, sign);
+        define(Op::Cmp, hard(apsr), {a, b});
         return test;
     }
     unsigned flags(mir::ValueId id) {

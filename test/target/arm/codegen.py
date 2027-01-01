@@ -109,6 +109,8 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
             for name, load, extend in (("half_load", "ldrsh", "sxth"), ("byte_load", "ldrsb", "sxtb")):
                 assert "\t" + load + " " in body_of(name) and extend not in body_of(name)
             assert "\tcmn " in body_of("negative")
+            for name, op, bound in (("above", "cmp", 2048), ("below", "cmn", 2048), ("within", "cmp", 65536)):
+                assert re.search(rf"\t{op} r[0-9]+,#{bound}\n", body_of(name)), body_of(name)
             # A single-use XOR compared with zero is already a comparison
             # in MIR. Without that fold, select TEQ directly on the inputs.
             assert "\tcmp " in body_of("different") and "\teor " not in body_of("different")
@@ -307,6 +309,7 @@ check("armv7", "cortex-a9", source / "operands.x", "-O2", ("-fno-machine-combine
 text = (work / "plain.s").read_text()
 assert "\tlsl " in text.split("scaled:")[1].split(".size")[0]
 assert "\tbfi " not in text and "\tmovt " not in text
+assert "#2048" not in text.split("\nabove:")[1].split(".size")[0]
 
 for flag, guarded in (("-fno-if-conversion", False), ("-fif-conversion-limit=1", False),
                       ("-mtune=arm7tdmi", False), ("-mtune=cortex-a9", True)):
