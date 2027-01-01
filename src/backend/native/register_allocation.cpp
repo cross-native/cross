@@ -3393,11 +3393,18 @@ void color_home_slots(machine::Function& function, const machine::Function& memo
     if (function.calls_returns_twice) return;
     const LivenessIdentity slot_of = home ? home : virtual_identity;
     const auto live = compute_liveness(memory, used.size(), slot_of, is_phi);
+    const auto copies = phi_copies(function, memory, is_phi, slot_of);
+    std::vector<bool> copied(used.size());
+    for (const auto& [ends, weight] : copies) copied[ends.first] = copied[ends.second] = true;
+
+    // A group takes its lowest member's turn. Only a home in a PHI
+    // copy can take a color before a lower-numbered neighbor.
     std::vector<std::vector<std::uint32_t>> neighbors(used.size());
     const auto conflict = [&](std::size_t a, std::size_t b) {
         if (a == b) return;
+        if (a < b) std::swap(a, b);
         neighbors[a].push_back(static_cast<std::uint32_t>(b));
-        neighbors[b].push_back(static_cast<std::uint32_t>(a));
+        if (copied[a]) neighbors[b].push_back(static_cast<std::uint32_t>(a));
     };
     const auto together = [&](const std::vector<std::size_t>& ids) {
         for (std::size_t i = 0; i < ids.size(); ++i)
@@ -3456,7 +3463,7 @@ void color_home_slots(machine::Function& function, const machine::Function& memo
     const auto shares = [&](const machine::StackSlot& slot) {
         return slot.kind == machine::StackSlotKind::Spill && slot.name != "$phi.cycle" && !slot.elided && used[slot.id.value];
     };
-    const HomeGroups groups(used.size(), phi_copies(function, memory, is_phi, slot_of), [&](std::uint32_t a, std::uint32_t b) {
+    const HomeGroups groups(used.size(), copies, [&](std::uint32_t a, std::uint32_t b) {
         const auto &x = function.stack_slots[a], &y = function.stack_slots[b];
         return !shares(x) || !shares(y) || x.size != y.size || x.alignment != y.alignment || conflicts(a, b);
     });
