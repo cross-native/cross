@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -26,13 +27,15 @@ public:
     template<class Successors, class Predecessors>
     Dominance(std::size_t count, std::uint32_t entry, const Successors& successors,
               const Predecessors& predecessors)
-        : reachable_(count), idom_(count, none), children_(count),
-          enter_(count), exit_(count) {
+        : idom_(count, none), offsets_(count + 1), enter_(count, none), exit_(count) {
         if (entry >= count) return;
-        std::vector<std::uint32_t> order{entry}, number(count, none), parent(count, none);
-        std::vector<std::pair<std::uint32_t, std::size_t>> stack{{entry, 0}};
-        reachable_[entry] = true;
-        number[entry] = 0;
+        std::vector<std::uint32_t> order, parent(count, none);
+        order.reserve(count);
+        order.push_back(entry);
+        std::vector<std::pair<std::uint32_t, std::size_t>> stack;
+        stack.reserve(count);
+        stack.emplace_back(entry, 0);
+        enter_[entry] = 0;
         while (!stack.empty()) {
             auto& [block, next] = stack.back();
             const auto& edges = successors(block);
@@ -41,15 +44,14 @@ public:
                 continue;
             }
             const auto child = edges[next++].value;
-            if (child >= count || reachable_[child]) continue;
-            reachable_[child] = true;
+            if (child >= count || reachable(child)) continue;
             parent[child] = block;
-            number[child] = static_cast<std::uint32_t>(order.size());
+            enter_[child] = static_cast<std::uint32_t>(order.size());
             order.push_back(child);
             stack.emplace_back(child, 0);
         }
 
-        auto semi = number;
+        auto semi = enter_;
         std::vector<std::uint32_t> ancestor(count, none), label(count), path;
         for (auto block : order) label[block] = block;
         // The label of least semidominator number on the linked DFS path.
@@ -68,7 +70,7 @@ public:
         for (std::size_t i = order.size(); --i != 0;) {
             const auto w = order[i];
             for (const auto edge : predecessors(w)) {
-                if (edge.value < count && reachable_[edge.value])
+                if (reachable(edge.value))
                     semi[w] = std::min(semi[w], semi[eval(edge.value)]);
             }
             const auto s = order[semi[w]];
@@ -86,27 +88,39 @@ public:
             const auto w = order[i];
             if (idom_[w] != order[semi[w]]) idom_[w] = idom_[idom_[w]];
         }
+        // Each non-root block occurs once, in increasing block order.
+        // The write cursors finish at the start of the next child list.
+        for (auto id : idom_)
+            if (id != none) ++offsets_[id + 1];
+        std::uint32_t size = 0;
+        for (auto& offset : offsets_) {
+            const auto length = offset;
+            offset = size;
+            size += length;
+        }
+        children_.resize(size);
         for (std::uint32_t block = 0; block < count; ++block)
-            if (idom_[block] != none) children_[idom_[block]].push_back(block);
+            if (idom_[block] != none) children_[offsets_[idom_[block] + 1]++] = block;
+
+        // Replace DFS numbers with dominator subtree intervals.
         std::uint32_t clock = 0;
-        std::vector<std::pair<std::uint32_t, std::size_t>> walk{{entry, 0}};
+        stack.emplace_back(entry, offsets_[entry]);
         enter_[entry] = clock++;
-        while (!walk.empty()) {
-            const auto [block, next] = walk.back();
-            if (next < children_[block].size()) {
-                ++walk.back().second;
-                const auto child = children_[block][next];
+        while (!stack.empty()) {
+            auto& [block, next] = stack.back();
+            if (next < offsets_[block + 1]) {
+                const auto child = children_[next++];
                 enter_[child] = clock++;
-                walk.push_back({child, 0});
+                stack.emplace_back(child, offsets_[child]);
                 continue;
             }
-            exit_[block] = clock++;
-            walk.pop_back();
+            exit_[block] = clock;
+            stack.pop_back();
         }
     }
 
     [[nodiscard]] bool reachable(std::uint32_t block) const {
-        return block < reachable_.size() && reachable_[block];
+        return block < enter_.size() && enter_[block] != none;
     }
     [[nodiscard]] bool dominates(std::uint32_t dominator, std::uint32_t block) const {
         return reachable(dominator) && reachable(block) &&
@@ -117,15 +131,14 @@ public:
         return idom_[block];
     }
     // Dominator-tree children in increasing block order.
-    [[nodiscard]] const std::vector<std::uint32_t>& children(std::uint32_t block) const {
-        return children_[block];
+    [[nodiscard]] std::span<const std::uint32_t> children(std::uint32_t block) const {
+        return std::span(children_).subspan(offsets_[block], offsets_[block + 1] - offsets_[block]);
     }
 
 private:
     static constexpr auto none = std::numeric_limits<std::uint32_t>::max();
-    std::vector<bool> reachable_;
     std::vector<std::uint32_t> idom_;
-    std::vector<std::vector<std::uint32_t>> children_;
+    std::vector<std::uint32_t> offsets_, children_;
     std::vector<std::uint32_t> enter_;
     std::vector<std::uint32_t> exit_;
 };

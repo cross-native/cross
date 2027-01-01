@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <unordered_set>
 #include <utility>
@@ -540,8 +541,12 @@ public:
     [[nodiscard]] bool dominates(BlockId dominator, BlockId block) const;
     [[nodiscard]] std::optional<BlockId> immediate_dominator(
         BlockId block) const;
-    [[nodiscard]] const std::vector<BlockId>& children(BlockId block) const;
-    [[nodiscard]] std::size_t block_count() const { return children_.size(); }
+    [[nodiscard]] auto children(BlockId block) const {
+        const auto ids = block.value < count_ ? dominance_.children(block.value)
+                                              : std::span<const std::uint32_t>{};
+        return ids | std::views::transform([](auto id) { return BlockId{id}; });
+    }
+    [[nodiscard]] std::size_t block_count() const { return count_; }
     // The blocks that no other block dominates: the entry, then those that
     // an external entry reaches without passing through the entry.
     [[nodiscard]] const std::vector<BlockId>& roots() const { return roots_; }
@@ -549,7 +554,7 @@ public:
 
 private:
     Dominance dominance_;
-    std::vector<std::vector<BlockId>> children_;
+    std::uint32_t count_;
     std::vector<BlockId> roots_;
 };
 

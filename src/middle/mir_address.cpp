@@ -780,7 +780,8 @@ void eliminate_fully_redundant_expressions(
         }
         auto& values = function.blocks[block_id.value].values;
         values.insert(values.begin(), phis.begin(), phis.end());
-        auto children = dominators.children(block_id);
+        const auto nested = dominators.children(block_id);
+        std::vector<BlockId> children(nested.begin(), nested.end());
         std::sort(children.begin(), children.end(), [&](BlockId left, BlockId right) {
             return rank[left.value] > rank[right.value];
         });

@@ -598,8 +598,6 @@ std::optional<UInt128> unsigned_upper_bound_at_exit(const ManagedFunction& funct
 }
 namespace {
 
-const std::vector<BlockId> empty_children;
-
 bool strict_subset(const std::unordered_set<std::uint32_t>& left,
                    const std::unordered_set<std::uint32_t>& right) {
     if (left.size() >= right.size()) return false;
@@ -710,15 +708,11 @@ Dominance function_dominance(const ManagedFunction& function) {
 
 DominatorTree::DominatorTree(const ManagedFunction& function)
     : dominance_(function_dominance(function)),
-      children_(function.blocks.size()),
+      count_(static_cast<std::uint32_t>(function.blocks.size())),
       roots_{function.entry} {
-    const auto count = static_cast<std::uint32_t>(children_.size());
-    for (std::uint32_t block = 0; block < count; ++block)
-        for (const auto child : dominance_.children(block))
-            children_[block].push_back(BlockId{child});
     // The virtual root that precedes the entry and the external entries.
-    if (dominance_.reachable(count)) {
-        for (const auto child : dominance_.children(count))
+    if (dominance_.reachable(count_)) {
+        for (const auto child : dominance_.children(count_))
             if (child != function.entry.value) roots_.push_back(BlockId{child});
     }
 }
@@ -734,17 +728,12 @@ bool DominatorTree::dominates(BlockId dominator, BlockId block) const {
 std::optional<BlockId> DominatorTree::immediate_dominator(
     BlockId block) const {
     const auto dominator = dominance_.immediate_dominator(block.value);
-    return dominator && *dominator < children_.size()
+    return dominator && *dominator < count_
         ? std::optional<BlockId>(BlockId{*dominator}) : std::nullopt;
 }
 
 bool DominatorTree::root(BlockId block) const {
     return std::ranges::find(roots_, block) != roots_.end();
-}
-
-const std::vector<BlockId>& DominatorTree::children(BlockId block) const {
-    return block.value < children_.size() ? children_[block.value]
-                                          : empty_children;
 }
 
 bool reducible_control_flow(const ManagedFunction& function,

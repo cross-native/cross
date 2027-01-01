@@ -714,8 +714,7 @@ bool sink_partially_dead_stores(ManagedFunction& function, const hir::Module& hi
         const auto block = pending.back();
         pending.pop_back();
         order.push_back(block);
-        const auto& children = dominators.children(block);
-        pending.insert(pending.end(), children.rbegin(), children.rend());
+        for (const auto child : dominators.children(block) | std::views::reverse) pending.push_back(child);
     }
     for (const auto from : order) {
         for (auto position = function.blocks[from.value].values.size(); position-- > 0;) {
