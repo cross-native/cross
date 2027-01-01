@@ -575,6 +575,8 @@ private:
                 skip += static_cast<unsigned>(e.stack_delta);
                 continue;
             }
+            if (e.operation == F::Restore)
+                skip += static_cast<unsigned>(e.transfers.front().offset);
             advance();
             if (e.operation == F::CopyBase) {
                 bytes.push_back(0x90 | e.base.id);
@@ -666,6 +668,13 @@ private:
             std::string text = e.operation == F::Save ? "stmdb r13!,{" : "ldmia r13!,{";
             if (floating(e.transfers.front().reg.id)) text.insert(0, "v");
             else if (encoding.thumb) text = e.operation == F::Save ? "push {" : "pop {";
+            if (encoding.t16) {
+                const auto extra = static_cast<unsigned>(e.transfers.front().offset) / 4;
+                for (unsigned r = 4 - extra; r < 4; ++r) {
+                    if (text.back() != '{') text += ',';
+                    text += name(hard(r));
+                }
+            }
             // A list of D registers moves two words at a time.
             const auto first = e.transfers.front().reg.id;
             const bool doubles = floating(first) && first % 2 == 0 && e.transfers.size() % 2 == 0;

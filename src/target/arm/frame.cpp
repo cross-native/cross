@@ -85,7 +85,10 @@ bool frame(native::FunctionLowering& lowering) {
     const bool interrupt = lowering.abi.interrupt_return != InterruptReturn::Ordinary;
     if (interrupt && t16) return error("an exception return requires ARM or Thumb-2 state");
     bool link = false;
+    unsigned results = 0;
     machine::for_each_instruction(f, [&](const auto& i) {
+        if (pop_link && i.kind == machine::InstructionKind::Return)
+            for (auto r : i.uses) if (r.id < 4) results = std::max(results, r.id + 1);
         if (i.must_tail || i.tail_transfer ||
             (i.kind == machine::InstructionKind::Return && !i.operands.empty())) pop_link = false;
         if (i.opcode == Op::TlsDescriptor ||
@@ -270,11 +273,31 @@ bool frame(native::FunctionLowering& lowering) {
             push.transfers.push_back({*slot->saved_register, offset, slot->id});
             offset += 4;
         }
+        // Pushing disposable low registers can reserve a small local
+        // area. The matching POP clobbers them with the local contents.
+        // Keep only the actual saves in the unwind and debug records.
+        unsigned extra = 0;
+        if (pop_link && !begin && end == saves.size() && !home && !frame.has_frame_pointer &&
+            saves.front()->saved_register->id >= 4 && saves.back()->saved_register->id == lr &&
+            below && below <= 4 * (4 - results)) {
+            extra = below / 4;
+            for (unsigned r = 4 - extra; r < 4; ++r)
+                if (lowering.own.preserved_bits[r] ||
+                    register_reserved(lowering.subtarget.target(), lowering.options, lowering.abi, name(hard(r))))
+                    extra = 0;
+            if (extra) {
+                for (auto& transfer : push.transfers) transfer.offset += static_cast<int>(below);
+                push.stack_delta -= static_cast<int>(below);
+                below = 0;
+            }
+        }
         auto pop = push;
         pop.operation = F::Restore;
         pop.update = machine::FrameUpdate::AfterMemory;
         pop.stack_delta = -push.stack_delta;
         pair(push, pop);
+        for (unsigned r = 4 - extra; r < 4; ++r)
+            program.epilogue.back().clobbers.push_back(hard(r));
     }
     // Each update is one encodable instruction with its own CFA change.
     const auto adjust_stack = [&](unsigned step) {

@@ -55,3 +55,17 @@ for state in ["-marm", "-mthumb"]:
     result = subprocess.run([*flags, "-fasynchronous-unwind-tables"], cwd=work,
                             text=True, capture_output=True)
     assert result.returncode and "asynchronous" in result.stderr
+
+# A T16 push can reserve two local words below the real saves.
+# Unwinding skips them, even when no SUB instruction adjusted SP.
+(work / "small.x").write_text("""
+u32 next(u32 n);
+global u32 frame(u32 x) {
+    volatile u32 n = x;
+    return next(x) + n;
+}
+""")
+subprocess.run([cc, "-target", "thumbv6m-none-eabi", "-Os", "-funwind-tables", "-funwind-format=ehabi",
+                "-c", "small.x", "-o", "small.o"], cwd=work, check=True)
+text = subprocess.check_output([readelf, "-u", "small.o"], text=True, cwd=work)
+assert re.search(r"vsp = vsp \+ 8\b.*pop \{r7, r14\}", text, re.S), text

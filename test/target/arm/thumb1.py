@@ -215,7 +215,7 @@ assert code_lines(plain.encode()) == code_lines(check(comparisons, "-Os", "-fno-
 check(comparisons, "-Os", "-fno-machine-combine")
 
 # Shortening the inner branches puts the outer one in conditional
-# range.
+# range. The local word in frame fits below the saved registers.
 compact = work / "compact.x"
 compact.write_text("""global volatile u32 sum;
 [[noinline]] global u32 read_sum(u32 n) { sum += n; return sum; }
@@ -242,6 +242,7 @@ global i32 test_main() {
 plain = check(compact, "-Os", "-fno-eval-calls")
 body = lambda name: plain.split("\n" + name + ":")[1].split(".size")[0]
 assert ".branch." not in body("near")
+assert "push {r2,r3," in body("frame") and "pop {r2,r3," in body("frame")
 assert "lsrs " in body("nonneg") and "adcs " in body("unary")
 assert code_lines(plain.encode()) == code_lines(check(compact, "-Os", "-fno-eval-calls", "-g").encode())
 check(compact, "-Os", "-ffixed-r3")

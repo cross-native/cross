@@ -369,7 +369,9 @@ beyond its range becomes an inverted test around a jump. At size goals
 the compiler checks the distances again after shortening nearby jumps.
 For jumps beyond the reach of `b` it can use `bl` when the return address
 is saved and the link register is free. Otherwise it loads the destination
-from a nearby word and uses `bx`. Dense switches use tables of Thumb
+from a nearby word and uses `bx`. On cores where `pop` into PC works
+for returns, a push and pop can include extra argument registers to
+allocate and release a small local area. Dense switches use tables of Thumb
 addresses with bit 0 set. Keep at least one of r4–r7 available for the
 frame temporary in nonleaf functions.
 If r12 is fixed, a sibling call needs a free register among r0–r3
