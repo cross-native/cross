@@ -97,6 +97,13 @@ global u32 word = 0xa1b2c3d4u32;
     return sum;
 }
 
+// A store followed by a pointer increment. The final value leaves
+// the loop, including when its entry test rejects the first pass.
+[[noinline]] global u8 *duplicate(u8 *to, in const u8 *from, u32 n) {
+    if (n) do { *to++ = *from++; } while (--n);
+    return to;
+}
+
 // Pointers step ahead of the first access that every pass makes.
 [[noinline]] global void clamp(i32 *p, u32 n, i32 limit) {
     for (u32 i = 0u32; i < n; ++i) if (p[i] > limit) p[i] = limit;
@@ -217,6 +224,9 @@ global i32 test() {
     // The written row feeds later passes.
     if (merge(left + 1, left, left, 5u32) != 2u32 || left[1] != 1u32 || left[2] != 1u32 || left[5] != 1u32) return 23;
     if (pairs(right, 3u32) != 0u32 || pairs(left, 3u32) != 13u32) return 24;
+    u8 copy[6] = { 7, 8 };
+    if (duplicate(copy + 1, copy, 0) != copy + 1 || copy[1] != 8) return 36;
+    if (duplicate(copy + 1, copy, 4) != copy + 5 || copy[4] != 7 || copy[5]) return 37;
     u8 marks[6] = {};
     if (odd_places(marks, merged, 6u32) != 13u32) return 25;
     if (marks[0] != 0u8 || marks[1] != 0u8 || marks[2] != 1u8 || marks[3] != 0u8 || marks[4] != 0u8) return 26;

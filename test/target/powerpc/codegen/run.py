@@ -71,6 +71,7 @@ for name, op, offset in (("far_read", "lwz", -32768), ("far_write", "stw", 32764
 for name in ("last_byte", "read_last"):
     assert bodies[name].count("\taddis ") == 1 and ",-32768" in bodies[name], bodies[name]
 assert bodies["bounds"].count("\taddis ") == 2 and bodies["bounds"].count("\taddi ") == 1, bodies["bounds"]
+assert all("\t" + op + " " in bodies["duplicate"] for op in ("lbzu", "stbu", "bdnz")), bodies["duplicate"]
 # The inner loop has separate tests on entry and after each output.
 assert len(re.findall(r"\tcmplwi [^\n]+,7$", bodies["expand"], re.M)) == 2, bodies["expand"]
 assert "rlwinm" not in bodies["narrow_sum"], bodies["narrow_sum"]

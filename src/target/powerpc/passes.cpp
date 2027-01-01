@@ -403,6 +403,12 @@ void lower_table_addresses(machine::Function& f, bool pic) {
 }
 
 // The two inputs of a loop-carried word and the add which steps it.
+bool displaced(const machine::Instruction& i) {
+    if (!memory(decode_opcode(i.opcode))) return false;
+    const unsigned base = i.may_store ? 1 : 0;
+    return i.uses.size() > base && std::holds_alternative<machine::ImmediateOperand>(i.operands[base + 1]);
+}
+
 struct Induction {
     machine::Instruction* phi;
     machine::Instruction* add;
@@ -427,7 +433,7 @@ std::vector<Induction> inductions(machine::Block& header, machine::Block& latch)
 
 // A top-tested loop executes its test once more than its body. Counting
 // tests, modulo 2^32, handles both zero trips and a full turn of CTR.
-bool count_loops(machine::Function& f, bool speed) {
+bool count_loops(machine::Function& f, bool speed, bool updates) {
     using I = machine::Instruction;
     const auto headers = native::innermost_loop_headers(f);
     const auto depths = native::loop_depths(f);
@@ -498,8 +504,10 @@ bool count_loops(machine::Function& f, bool speed) {
                    std::get<machine::BlockOperand>(before.back().operands[condition == 6 ? 1 : 2]).target == header.id
                 ? &branch_test : nullptr;
         };
-        for (const auto& iv : inductions(header, latch)) {
+        const auto counters = inductions(header, latch);
+        for (const auto& iv : counters) {
             if (cmp.uses.front() != (top ? iv.current : iv.next) || !virt(iv.first) || !iv.step) continue;
+            if (iv.first.id >= def.size()) continue;
             const bool dedicated = uses[iv.current.id] == 1U + top && uses[iv.next.id] == 1U + !top;
             if (!speed && (!dedicated || iv.step != ~0U)) continue;
             const bool down = iv.step >> 31;
@@ -586,6 +594,29 @@ bool count_loops(machine::Function& f, bool speed) {
                     source = tmp;
                 }
             }
+            // An exit phi can keep the end address instead of keeping
+            // the unadjusted cursor live across an updating access.
+            if (speed && updates && !top && header.id == back) {
+                for (const auto& cursor : counters) {
+                    if (cursor.step != 1 || !virt(cursor.first) || uses[cursor.current.id] != 2 ||
+                        uses[cursor.next.id] != 2 ||
+                        !std::ranges::any_of(code, [&](const I& i) {
+                            return displaced(i) && i.uses[i.may_store ? 1 : 0] == cursor.current;
+                        })) continue;
+                    for (auto& phi : f.blocks[eq.value].instructions) {
+                        if (phi.opcode != Opcode::Phi) break;
+                        for (unsigned n = 0; n < phi.uses.size(); ++n) {
+                            if (phi.uses[n] != cursor.next ||
+                                std::get<machine::BlockOperand>(phi.operands[2 * n]).target != back) continue;
+                            const auto end = native::clone_register(f, cursor.current);
+                            make(Opcode::Add, end, {cursor.first, source},
+                                 {register_operand(cursor.first), register_operand(source)});
+                            phi.uses[n] = end;
+                            phi.operands[2 * n + 1] = register_operand(end);
+                        }
+                    }
+                }
+            }
             make(Opcode::Mtctr, hard(ctr), {source}, {register_operand(source)});
             branch.uses = {hard(ctr)};
             cmp = {};
@@ -605,12 +636,6 @@ bool count_loops(machine::Function& f, bool speed) {
             code.insert(code.end() - 1, std::make_move_iterator(init.begin()), std::make_move_iterator(init.end()));
     }
     return changed;
-}
-
-bool displaced(const machine::Instruction& i) {
-    if (!memory(decode_opcode(i.opcode))) return false;
-    const unsigned base = i.may_store ? 1 : 0;
-    return i.uses.size() > base && std::holds_alternative<machine::ImmediateOperand>(i.operands[base + 1]);
 }
 
 // Fold field and element offsets together before choosing a cursor for
@@ -904,7 +929,7 @@ void optimize_selected(native::FunctionLowering& lowering) {
     const auto phi = [](const machine::Instruction& i) { return i.opcode == Opcode::Phi; };
     passes.add(pass_infos[9], [&](machine::Function& f) {
         if (!options.machine_combine || !options.register_allocation || lowering.entity.naked ||
-            !count_loops(f, options.optimize_for == OptimizationGoal::Speed)) return false;
+            !count_loops(f, options.optimize_for == OptimizationGoal::Speed, options.peephole2)) return false;
         // The limit of a replaced comparison may have no other reader.
         (void)native::eliminate_dead_definitions(f, {}, true);
         return true;

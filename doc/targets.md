@@ -2538,6 +2538,13 @@ Atomics wider than 32 bits are unsupported.
 
 ### PowerPC addressing
 
+When optimizing for speed, a counted loop can use an updating load or
+store even when the caller needs the final pointer. For a pointer that
+advances one byte per iteration, the compiler can add the count to the
+initial address before the loop. This leaves the loop free to update
+the pointer before each access. The transformation needs both
+`-fmachine-combine` and `-fpeephole2`.
+
 ELF thread-local objects use local-exec or initial-exec addressing. On
 entry, `r2` must point 0x7000 bytes past the start of the current thread's
 TLS block. A profile that uses `r2` for small data cannot also use TLS.
