@@ -80,16 +80,20 @@ std::uint64_t FunctionEmitter::immediate_at(const Instruction& instruction, std:
     return std::get<machine::ImmediateOperand>(instruction.operands[index]).value;
 }
 
-std::string FunctionEmitter::symbol(const machine::SymbolOperand& operand) const {
-    auto text = assembly_symbol(format_, operand.name);
+std::string FunctionEmitter::symbol(const machine::SymbolOperand& operand, std::string_view suffix) const {
+    const bool local = operand.jump_table || operand.patch_cell ||
+                       (operand.label && !hir_.labels.at(operand.label->value).is_global);
+    auto text = local && format_ == ObjectFormat::MachO
+                    ? operand.name.substr(1) : assembly_symbol(format_, operand.name);
     if (facts_.needs_symbol_quotes && facts_.needs_symbol_quotes(text)) text = '"' + text + '"';
+    text += suffix;
     if (operand.addend > 0) text += '+' + std::to_string(operand.addend);
     if (operand.addend < 0) text += std::to_string(operand.addend);
     return text;
 }
 
 std::string FunctionEmitter::own_label(std::string_view name) const {
-    return ".Lcross." + std::string(facts_.label_name) + '.' + stem_ + '.' + std::string(name);
+    return assembly_local_prefix(format_) + "cross." + std::string(facts_.label_name) + '.' + stem_ + '.' + std::string(name);
 }
 
 std::string FunctionEmitter::block_label(machine::BlockId block) const {
@@ -224,7 +228,9 @@ bool FunctionEmitter::emit_function(const machine::Function& function) {
         return false;
     }
     if (!directives->empty()) out_ << *directives << '\n';
-    out_ << ".type " << symbol_name << ",@function\n" << symbol_name << ":\n";
+    if (format_ == ObjectFormat::Elf) out_ << ".type " << symbol_name << ",@function\n";
+    if (format_ == ObjectFormat::MachO && entity.retain) out_ << ".no_dead_strip " << symbol_name << '\n';
+    out_ << symbol_name << ":\n";
     const bool debug_starts = debug_ && tagged_symbol();
     const auto debug_start = debug_starts ? assembly_local_prefix(format_) + "cross.debug.start." + stem_ : symbol_name;
     if (debug_starts) out_ << debug_start << ":\n";
@@ -375,12 +381,13 @@ bool FunctionEmitter::emit_function(const machine::Function& function) {
         for (const auto& label : function.labels) {
             if (label.block != id) continue;
             const auto& label_entity = hir_.labels.at(label.label.value);
-            out_ << hir::local_label_symbol(hir_, label_entity) << ":\n";
+            out_ << hir::local_label_symbol(hir_, label_entity, assembly_local_prefix(format_)) << ":\n";
             if (!label_entity.is_global) continue;
             const auto label_symbol = assembly_symbol(format_, label_entity.link_symbol);
-            out_ << ".globl " << label_symbol << '\n'
-                 << ".type " << label_symbol << ",@function\n"
-                 << label_symbol << ":\n";
+            out_ << ".globl " << label_symbol << '\n';
+            if (format_ == ObjectFormat::MachO) out_ << ".alt_entry " << label_symbol << '\n';
+            else out_ << ".type " << label_symbol << ",@function\n";
+            out_ << label_symbol << ":\n";
         }
         if (cfi_) {
             cfi_frame_.transition(out_, cfi_state_,
@@ -438,7 +445,7 @@ bool FunctionEmitter::emit_function(const machine::Function& function) {
     }
     block_profile.end(out_);
     const auto& part = cold_part ? cold_symbol : symbol_name;
-    out_ << ".size " << part << ", .-" << part << '\n';
+    if (format_ == ObjectFormat::Elf) out_ << ".size " << part << ", .-" << part << '\n';
     block_profile.emit(out_);
     emit_tables(function);
     emit_patch_cells(entity);
@@ -462,7 +469,7 @@ void FunctionEmitter::emit_patch_cells(const hir::Function& entity) {
     out_ << *directive << '\n';
     for (const auto& [id, inst] : patch_cells_) {
         const auto bytes = inst->patch->field_bits / 8;
-        const auto label = patch_cell_label(id);
+        const auto label = patch_cell_label(id, assembly_local_prefix(format_));
         const auto& initial = inst->operands[1];
         out_ << ".p2align " << std::countr_zero(bytes) << '\n' << label << ":\n\t"
              << facts_.data_directives[static_cast<std::size_t>(std::countr_zero(bytes))] << ' '
@@ -494,6 +501,11 @@ void FunctionEmitter::emit_tables(const machine::Function& function) {
     if (function.jump_tables.empty() && literals_.empty()) return;
     const auto& entity = hir_.function(function.source);
     const auto split = !entity.section && own_section(entity, options_);
+    const bool inline_tables = format_ == ObjectFormat::MachO && entity.mergeable;
+    if (inline_tables) {
+        for (std::size_t index = 0; index < function.jump_tables.size(); ++index)
+            emit_jump_table(function, index);
+    }
     LiteralPoolSections sections(out_, format_, options_, diagnostics_, function, entity, split);
     for (const unsigned bytes : {16U, 8U, 4U}) {
         for (std::size_t index = 0; index < literals_.size(); ++index) {
@@ -506,7 +518,7 @@ void FunctionEmitter::emit_tables(const machine::Function& function) {
             if (bytes == 16) out_ << '\t' << directive << ' ' << hex(entry.words[1]) << '\n';
         }
     }
-    if (!function.jump_tables.empty() && !sections.select()) return;
+    if (inline_tables || function.jump_tables.empty() || !sections.select()) return;
     for (std::size_t index = 0; index < function.jump_tables.size(); ++index) emit_jump_table(function, index);
 }
 

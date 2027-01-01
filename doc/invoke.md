@@ -1338,7 +1338,7 @@ and the syntax for each target.
 | --- | --- | --- |
 | [x86-64](assembly.md#x86-64-assembly) | AT&T or Intel | ELF, COFF or Mach-O by triple |
 | [MIPS](assembly.md#mips-assembly) | GNU | ELF |
-| [AArch64](assembly.md#aarch64-assembly) | GNU | Little-endian ELF64 |
+| [AArch64](assembly.md#aarch64-assembly) | GNU or Apple | Little-endian ELF64 or Mach-O |
 | [ARM](assembly.md#arm-assembly) | GNU, unified A32 and Thumb | Little-endian ELF32 |
 | [PowerPC](assembly.md#powerpc-assembly) | GNU | Big-endian ELF32 |
 

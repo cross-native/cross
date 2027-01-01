@@ -32,8 +32,8 @@ bool reaches_through_got(const hir::Module& module, const CompilerOptions& optio
     return false;
 }
 
-std::string patch_cell_label(std::uint32_t identity) {
-    return ".Lcross.patch.value." + std::to_string(identity);
+std::string patch_cell_label(std::uint32_t identity, std::string_view prefix) {
+    return std::string(prefix) + "cross.patch.value." + std::to_string(identity);
 }
 
 } // namespace cross::native

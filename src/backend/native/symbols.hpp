@@ -24,6 +24,6 @@ namespace cross::native {
                                        const machine::SymbolOperand& symbol);
 
 // The label of the cell that holds a patchable value.
-[[nodiscard]] std::string patch_cell_label(std::uint32_t identity);
+[[nodiscard]] std::string patch_cell_label(std::uint32_t identity, std::string_view prefix = ".L");
 
 } // namespace cross::native

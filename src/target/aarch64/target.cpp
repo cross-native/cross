@@ -216,7 +216,7 @@ const InstructionModel instruction_model{
 TargetInfo make_target() {
     TargetInfo result;
     result.architecture = "aarch64";
-    result.triple_prefixes = {{"aarch64-", 64}};
+    result.triple_prefixes = {{"aarch64-", 64}, {"arm64-", 64}};
     // AAPCS64: 16-byte alignment for 128-bit scalars, bit-fields from the
     // least significant bit in units of their declared type. With
     // FPCR.DN clear, an operation propagates its first signaling NaN

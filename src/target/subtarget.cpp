@@ -17,6 +17,7 @@ namespace cross {
 
 ObjectFormat format_for_triple(std::string_view triple) {
     if (triple.find("darwin") != std::string_view::npos ||
+        triple.find("macos") != std::string_view::npos ||
         triple.find("apple") != std::string_view::npos) return ObjectFormat::MachO;
     if (triple.find("windows") != std::string_view::npos ||
         triple.find("mingw") != std::string_view::npos) return ObjectFormat::Coff;

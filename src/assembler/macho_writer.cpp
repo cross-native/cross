@@ -14,6 +14,7 @@ namespace {
 constexpr std::uint32_t mh_magic_64 = 0xfeedfacf;
 constexpr std::uint32_t mh_object = 1;
 constexpr std::uint32_t mh_subsections_via_symbols = 0x2000;
+constexpr std::uint32_t lc_build_version = 0x32;
 constexpr std::uint32_t lc_data_in_code = 0x29;
 constexpr std::uint32_t lc_segment_64 = 0x19;
 constexpr std::uint32_t lc_symtab = 0x2;
@@ -65,7 +66,7 @@ std::vector<std::uint64_t> macho_section_addresses(const Assembler& as) {
 
 std::vector<std::uint8_t> write_macho(Assembler& as,
                                       const std::vector<std::vector<Relocation>>& relocations,
-                                      bool subsections_via_symbols,
+                                      bool subsections_via_symbols, MachBuildVersion version,
                                       const std::vector<MachDataRegion>& data_regions) {
     const auto& sections = as.sections();
     const auto& symbols = as.symbols();
@@ -87,7 +88,7 @@ std::vector<std::uint8_t> write_macho(Assembler& as,
     MergedStringTable strings;
     for (std::uint32_t index = 0; index < symbols.size(); ++index) {
         const auto& symbol = symbols[index];
-        if (symbol.type == elf::stt_section) continue;
+        if (symbol.type == elf::stt_section && symbol.name.empty()) continue;
         if (symbol.temporary && !symbol.used_in_relocation) continue;
         const bool registered = symbol.defined() || symbol.binding != Symbol::Binding::Unset ||
                                 symbol.used_in_relocation || symbol.private_extern ||
@@ -157,6 +158,10 @@ std::vector<std::uint8_t> write_macho(Assembler& as,
     // Sizes and offsets.
     std::uint32_t command_count = 1;
     std::uint32_t command_size = 72 + 80 * static_cast<std::uint32_t>(sections.size());
+    if (version.minimum) {
+        ++command_count;
+        command_size += 24;
+    }
     if (!data_entries.empty()) {
         ++command_count;
         command_size += 16;
@@ -229,6 +234,14 @@ std::vector<std::uint8_t> write_macho(Assembler& as,
         out.u32(0);
         next_relocation += 8 * count;
     }
+    if (version.minimum) {
+        out.u32(lc_build_version);
+        out.u32(24);
+        out.u32(1); // PLATFORM_MACOS
+        out.u32(version.minimum);
+        out.u32(version.sdk);
+        out.u32(0);
+    }
     if (!data_entries.empty()) {
         out.u32(lc_data_in_code);
         out.u32(16);
@@ -270,7 +283,10 @@ std::vector<std::uint8_t> write_macho(Assembler& as,
         for (auto relocation = relocations[index].rbegin(); relocation != relocations[index].rend();
              ++relocation) {
             const auto& target = symbols[relocation->symbol.value];
-            const std::uint32_t number = relocation->external ? symbol_index[relocation->symbol.value]
+            const bool addend = as.object().cpu_type == macho::cpu_arm64 &&
+                                relocation->type == macho::arm64_addend;
+            const std::uint32_t number = addend ? static_cast<std::uint32_t>(relocation->addend) & 0xffffffU
+                                         : relocation->external ? symbol_index[relocation->symbol.value]
                                          : target.section ? target.section->value + 1
                                                           : 0;
             out.u32(relocation->offset);

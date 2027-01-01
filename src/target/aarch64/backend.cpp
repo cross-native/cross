@@ -88,6 +88,10 @@ public:
 
     std::string_view architecture() const override { return "aarch64"; }
 
+    void format_directives(std::string& text, const Subtarget& cpu) const override {
+        if (cpu.object_format() == ObjectFormat::MachO) text.insert(0, ".build_version macos, 11, 0\n");
+    }
+
     void function_directives(std::string& text, const Subtarget& cpu) const override {
         std::string enter, leave;
         for (const auto& feature : subtarget_table_for(cpu.target())->features) {
@@ -110,8 +114,11 @@ public:
 
     bool validate_hir(const hir::Module& hir_module, const Subtarget& subtarget,
                       const CompilerOptions& options, Diagnostics& diagnostics) const override {
-        if (subtarget.object_format() != ObjectFormat::Elf) {
-            diagnostics.command_error("AArch64 code generation supports ELF objects only");
+        if (subtarget.object_format() == ObjectFormat::MachO) {
+            if (options.code_model != CodeModel::Small)
+                diagnostics.command_error("AArch64 Mach-O requires -mcmodel=small");
+        } else if (subtarget.object_format() != ObjectFormat::Elf) {
+            diagnostics.command_error("AArch64 code generation supports ELF and Mach-O objects only");
         }
         if (options.code_model == CodeModel::Large && options.position_independent) {
             diagnostics.command_error("AArch64 -mcmodel=large is incompatible with -fpic/-fpie");

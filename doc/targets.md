@@ -1851,14 +1851,18 @@ linker gives `_gp` before such code runs, and its linker script keeps
 
 ## AArch64
 
-AArch64 uses little-endian ELF64, 64-bit pointers and GNU A64 assembly.
-Linux triples select `aarch64-linux` and other supported triples select
-`aarch64-elf`. Darwin and Windows have no code generator.
+AArch64 uses little-endian data, 64-bit pointers and A64 assembly.
+Linux triples select `aarch64-linux`. On Apple Silicon use
+`aarch64-apple-darwin` or `arm64-apple-darwin`. Both accept `macos` in
+place of `darwin`. The `aarch64-darwin` profile uses Mach-O, position-independent
+code, the small code model and a macOS 11.0 minimum. Other AArch64
+triples use ELF64. Windows has no code generator.
 See [A64 assembly](assembly.md#aarch64-assembly) and
 [Linking](invoke.md#linking) for object and executable support.
 
 | Profile | Triple | CPU | ABI |
 | --- | --- | --- | --- |
+| `aarch64-darwin` | `aarch64-apple-darwin` | `generic` (Armv8-A) | `x` |
 | `aarch64-linux` | `aarch64-unknown-linux-gnu` | `generic` (Armv8-A) | `x` |
 | `aarch64-elf` | `aarch64-none-elf` | `generic` (Armv8-A) | `x` |
 | `switch` | `aarch64-none-elf` | `armv8-a+crc+crypto`, `-mtune=cortex-a57 -fpie` | `x` |

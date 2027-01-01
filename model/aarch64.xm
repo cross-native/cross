@@ -3212,6 +3212,21 @@ profile "aarch64-linux" {
     f.vector-interleave = 4;
 }
 
+profile "aarch64-darwin" {
+    inherits = "aarch64-linux";
+    default_for = [
+        "aarch64-apple-*", "aarch64-*-darwin*", "aarch64-*-macos*", "aarch64-macos*",
+        "arm64-apple-*", "arm64-*-darwin*", "arm64-*-macos*", "arm64-macos*"
+    ];
+    target = "aarch64-apple-darwin";
+    reserved_registers = ["x18"];
+    tls_models = [];
+    f.pie = true;
+    f.omit-frame-pointer = false;
+    remove constructors;
+    remove destructors;
+}
+
 # Bare-metal AArch64 ELF.
 profile "aarch64-elf" {
     inherits = "aarch64-linux";

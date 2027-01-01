@@ -58,6 +58,12 @@ public:
 private:
     // --- Operands ---
 
+    std::string page(const machine::SymbolOperand& target, bool low, bool got = false) const {
+        if (format_ == ObjectFormat::MachO)
+            return symbol(target, got ? (low ? "@GOTPAGEOFF" : "@GOTPAGE") : (low ? "@PAGEOFF" : "@PAGE"));
+        return (got ? (low ? ":got_lo12:" : ":got:") : (low ? ":lo12:" : "")) + symbol(target);
+    }
+
     // The register as a value of `bits`: a w view for at most 32.
     std::string name(const Register& value, unsigned bits) {
         return register_name(physical(value), bits);
@@ -223,7 +229,7 @@ private:
             return;
         }
         const auto& target = std::get<machine::SymbolOperand>(second);
-        print(scaled, "[" + base + ", :lo12:" + symbol(target) + "]");
+        print(scaled, "[" + base + ", " + page(target, true) + "]");
     }
 
     // The address of a writeback access whose base and immediates start at
@@ -440,19 +446,19 @@ private:
             return;
         case Opcode::Adrp:
             line("adrp " + def(64) + ", " +
-                 symbol(std::get<machine::SymbolOperand>(instruction.operands[0])));
+                 page(std::get<machine::SymbolOperand>(instruction.operands[0]), false));
             return;
         case Opcode::AdrpGot:
-            line("adrp " + def(64) + ", :got:" +
-                 symbol(std::get<machine::SymbolOperand>(instruction.operands[0])));
+            line("adrp " + def(64) + ", " +
+                 page(std::get<machine::SymbolOperand>(instruction.operands[0]), false, true));
             return;
         case Opcode::AddLow:
-            line("add " + def(64) + ", " + operand(0, 64) + ", :lo12:" +
-                 symbol(std::get<machine::SymbolOperand>(instruction.operands[1])));
+            line("add " + def(64) + ", " + operand(0, 64) + ", " +
+                 page(std::get<machine::SymbolOperand>(instruction.operands[1]), true));
             return;
         case Opcode::LoadGot:
-            line("ldr " + def(64) + ", [" + operand(0, 64) + ", :got_lo12:" +
-                 symbol(std::get<machine::SymbolOperand>(instruction.operands[1])) + "]");
+            line("ldr " + def(64) + ", [" + operand(0, 64) + ", " +
+                 page(std::get<machine::SymbolOperand>(instruction.operands[1]), true, true) + "]");
             return;
         case Opcode::AdrpTlsDescriptor:
         case Opcode::LoadTlsDescriptor:
@@ -1080,11 +1086,13 @@ private:
             return;
         }
         case Opcode::PoolPage:
-            line("adrp " + def(64) + ", " + literal(instruction.operands[0]));
+            line("adrp " + def(64) + ", " + literal(instruction.operands[0]) +
+                 (format_ == ObjectFormat::MachO ? "@PAGE" : ""));
             return;
         case Opcode::PoolLoad:
             line("ldr " + def(std::get<machine::LiteralPoolOperand>(instruction.operands[1]).value.mode.bits) +
-                 ", [" + operand(0, 64) + ", :lo12:" + literal(instruction.operands[1]) + "]");
+                 ", [" + operand(0, 64) + (format_ == ObjectFormat::MachO ? ", " + literal(instruction.operands[1]) + "@PAGEOFF"
+                                                : ", :lo12:" + literal(instruction.operands[1])) + "]");
             return;
         case Opcode::LdrScalar: {
             const auto bytes = scalar_access_bytes(instruction.defs.front());
@@ -1200,12 +1208,14 @@ private:
     // Relative entries use byte offsets from the table or, in a compact
     // table, instruction offsets from a label in the code.
     void emit_jump_table(const machine::Function& function, std::size_t index) override {
-        const auto label = jump_table_label(hir_, function, index);
+        const auto label = own_label("jump.table." + std::to_string(index));
         const bool absolute = options_.code_model == CodeModel::Large;
         const auto& compact = compact_tables_[index];
         const bool scaled = compact.bytes != 0;
         const auto bytes = absolute ? 8U : scaled ? compact.bytes : 4U;
         if (bytes > 1) out_ << ".p2align " << std::countr_zero(bytes) << '\n';
+        const bool in_text = format_ == ObjectFormat::MachO && hir_.function(function.source).mergeable;
+        if (in_text) out_ << ".data_region jt" << bytes * 8 << '\n';
         out_ << label << ":\n";
         const auto base = compact.anchor ? block_label(*compact.anchor) : label + ".base";
         for (const auto entry : function.jump_tables[index].entries) {
@@ -1215,6 +1225,7 @@ private:
                      << block_label(entry) << '-' << base << ")/4\n";
             else out_ << "\t.word " << block_label(entry) << '-' << label << '\n';
         }
+        if (in_text) out_ << ".end_data_region\n";
     }
 
     std::unordered_map<std::uint64_t, std::size_t> vla_starts_;

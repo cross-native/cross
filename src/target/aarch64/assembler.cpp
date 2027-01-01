@@ -869,6 +869,12 @@ OperandTypeId type_id(const ModelOperand& operand) {
 // or a syntax error, which was reported, ends the statement.
 enum class Outcome : std::uint8_t { Parsed, Mismatch, Misfit, Abort };
 
+// Values of the relocation type field in an ARM64 Mach-O object.
+enum MachRelocation : std::uint8_t {
+    unsigned_pointer = 0, subtractor = 1, branch26 = 2, page21 = 3, pageoff12 = 4,
+    got_page = 5, got_pageoff = 6, pointer_to_got = 7, tlvp_page = 8, tlvp_pageoff = 9,
+};
+
 class Aarch64Target final : public assembler::Target {
 public:
     explicit Aarch64Target(const Subtarget& subtarget) : subtarget_(subtarget) {
@@ -881,17 +887,32 @@ public:
     }
 
     [[nodiscard]] assembler::ObjectInfo object() const override {
+        if (subtarget_.object_format() == ObjectFormat::MachO)
+            return {true, false, 0, false, assembler::Format::MachO, assembler::macho::cpu_arm64, 0};
         return {true, false, em_aarch64, true};
+    }
+    std::optional<std::uint8_t> specifier(std::string_view name) const override {
+        if (subtarget_.object_format() != ObjectFormat::MachO) return {};
+        const auto op = lower(name);
+        if (op == "page") return page21;
+        if (op == "pageoff") return pageoff12;
+        if (op == "gotpage") return got_page;
+        if (op == "gotpageoff") return got_pageoff;
+        if (op == "tlvppage") return tlvp_page;
+        if (op == "tlvppageoff") return tlvp_pageoff;
+        if (op == "got") return pointer_to_got;
+        return {};
     }
     [[nodiscard]] std::uint32_t elf_flags() const override { return 0; }
     [[nodiscard]] assembler::FrameFacts frame_facts() const override {
         // LLVM MC's CIE: DW_CFA_def_cfa sp, 0.
         assembler::FrameFacts facts;
         facts.code_alignment = 1;
-        facts.data_alignment = -4;
         facts.return_address = 30;
         facts.initial_instructions = {0x0c, 31, 0};
-        facts.eh_pointer_encoding = 0x1b; // pcrel sdata4
+        const bool macho = subtarget_.object_format() == ObjectFormat::MachO;
+        facts.data_alignment = macho ? -8 : -4;
+        facts.eh_pointer_encoding = macho ? 0x10 : 0x1b; // pcrel absptr or sdata4
         return facts;
     }
     unsigned line_instruction_size() const override { return 4; }
@@ -939,6 +960,9 @@ public:
     void finish(Assembler& as) override;
     bool apply_fixup(Assembler& as, const assembler::Fixup& fixup, std::int64_t value,
                      std::span<std::uint8_t> bytes, bool relocated) const override;
+    bool macho_relocation(Assembler&, assembler::SectionId, const assembler::Fixup&,
+                          std::uint64_t, std::uint64_t, const assembler::Value&, std::int64_t&,
+                          std::vector<assembler::Relocation>&) const override;
     bool explicit_addend(const Assembler& as, std::span<std::uint8_t> field,
                          const assembler::Relocation& record) const override {
         // BFD also writes the low word of a nonzero dynamic addend at the site.
@@ -1119,6 +1143,7 @@ void Aarch64Target::define_alias(Assembler& as, const Statement& statement, Curs
 }
 
 void Aarch64Target::mapping_symbol(Assembler& as, std::string_view name, bool at_start) {
+    if (as.object().format != assembler::Format::Elf) return;
     const auto id = as.temporary_label();
     auto& symbol = as.symbol(id);
     symbol.name = std::string(name);
@@ -1241,7 +1266,8 @@ void Aarch64Target::emit_word(Assembler& as, std::uint32_t word,
                               const std::optional<PendingFixup>& fixup) {
     map(as, Mapping::Code);
     auto& section = as.section(as.current_section());
-    section.alignment = std::max<std::uint64_t>(section.alignment, 4);
+    if (as.object().format == assembler::Format::Elf)
+        section.alignment = std::max<std::uint64_t>(section.alignment, 4);
     as.begin_instruction();
     if (fixup) as.add_fixup(fixup->kind, fixup->expression, fixup->location);
     as.emit_integer(word, 4);
@@ -2377,6 +2403,8 @@ bool Aarch64Target::select(Assembler& as, std::string_view text, SourceLocation 
 }
 
 bool Aarch64Target::directive(Assembler& as, Statement& statement) {
+    // Linker optimization hints are optional.
+    if (as.object().format == assembler::Format::MachO && statement.name == ".loh") return true;
     const auto name = lower(statement.name);
     auto& cursor = statement.operands;
     const auto rest = [&]() {
@@ -2563,6 +2591,89 @@ bool Aarch64Target::apply_fixup(Assembler& as, const assembler::Fixup& fixup, st
                 << slice.shift;
     }
     as.write_integer(bytes, word);
+    return true;
+}
+
+bool Aarch64Target::macho_relocation(
+    Assembler& as, assembler::SectionId section, const assembler::Fixup& fixup,
+    std::uint64_t place, std::uint64_t, const assembler::Value& value, std::int64_t& field,
+    std::vector<assembler::Relocation>& records) const {
+    using namespace assembler::fixup;
+    const auto fail = [&](std::string_view message) {
+        as.error(fixup.location, message);
+        return false;
+    };
+    if (!value.add) return fail("an ARM64 Mach-O relocation needs a symbol");
+    const auto& here = as.section(section);
+    const bool debug = (here.characteristics & assembler::macho::s_attr_debug) != 0;
+    const bool instruction = fixup.kind.value >= FixupKind::target_base;
+    const bool relative = fixup.kind == data4_pc || fixup.kind == data8_pc;
+    const std::uint8_t length = fixup.kind == data8 || fixup.kind == data8_pc ? 3 : 2;
+    auto addend = value.constant;
+    // The field is relative to the defining atom, or to the section's
+    // initial local symbol if no atom precedes the label.
+    const auto base = [&](SymbolId id, int sign) {
+        const auto& symbol = as.symbol(id);
+        if (!symbol.section) return id;
+        const auto start = as.section(*symbol.section).symbol;
+        const auto atom = as.atom(id).value_or(start);
+        const auto offset = static_cast<std::int64_t>(as.address(symbol));
+        if (debug) {
+            addend += sign * (offset + static_cast<std::int64_t>(as.section_address(*symbol.section)));
+            return start;
+        }
+        addend += sign * (offset - static_cast<std::int64_t>(as.address(as.symbol(atom))));
+        return atom;
+    };
+    const auto symbol = base(*value.add, 1);
+    const auto push = [&](std::uint32_t type, SymbolId target, bool pc = false) {
+        const bool external = !debug || !as.symbol(target).section;
+        records.push_back({place, type, target, 0, pc, length, external});
+    };
+    const auto spec = value.specifier;
+    if (!instruction) {
+        if (!relative && fixup.kind != data4 && fixup.kind != data8)
+            return fail("an ARM64 Mach-O relocation requires a 4- or 8-byte field");
+        if (spec == pointer_to_got) {
+            if (value.subtract) {
+                const auto& sub = as.symbol(*value.subtract);
+                if (sub.section != section || as.address(sub) != place)
+                    return fail("expected a GOT pointer relative to the current location");
+            }
+            push(pointer_to_got, symbol, value.subtract.has_value());
+        } else {
+            if (spec) return fail("invalid ARM64 Mach-O data relocation");
+            // Pairs are recorded backwards, like the section's other relocations.
+            push(unsigned_pointer, symbol);
+            if (value.subtract) {
+                push(subtractor, base(*value.subtract, -1));
+            } else if (relative) {
+                push(subtractor, here.symbol);
+                addend -= static_cast<std::int64_t>(place);
+            }
+        }
+        field = addend;
+        return true;
+    }
+    const auto [op, kind] = decode(fixup.kind);
+    if (op != Operator::None || value.subtract) return fail("invalid Mach-O instruction relocation");
+    if ((kind == Field::Branch26 || kind == Field::Call26) && !spec) {
+        push(branch26, symbol, true);
+    } else if (kind == Field::Page21 && (spec == page21 || spec == got_page || spec == tlvp_page)) {
+        push(spec, symbol, true);
+    } else if ((kind == Field::Add12 || ldst(kind)) && spec == pageoff12) {
+        push(spec, symbol);
+    } else if (kind == Field::Ldst64 && (spec == got_pageoff || spec == tlvp_pageoff)) {
+        push(spec, symbol);
+    } else {
+        return fail("invalid or unsupported ARM64 Mach-O instruction relocation");
+    }
+    if (addend) {
+        if (spec >= got_page) return fail("GOT and TLV references do not take addends");
+        if (addend < -8388608 || addend > 8388607)
+            return fail("ARM64 Mach-O instruction addend exceeds 24 signed bits");
+        records.push_back({place, assembler::macho::arm64_addend, symbol, addend, false, 2, false});
+    }
     return true;
 }
 

@@ -124,11 +124,11 @@ execute_process(COMMAND "${CC}" -target aarch64-none-elf -M "${valid}"
 if(NOT status EQUAL 0 OR NOT out MATCHES "^valid[.]o: [^\n]*valid[.]x\n$")
     message(FATAL_ERROR "-M failed for aarch64\n${out}\n${err}")
 endif()
-# A Mach-O or COFF AArch64 triple has no code generator yet.
-execute_process(COMMAND "${CC}" -target aarch64-apple-darwin -S "${valid}" -o "${OUTPUT}/darwin.s"
+# COFF is not supported on AArch64.
+execute_process(COMMAND "${CC}" -target aarch64-pc-windows-msvc -S "${valid}" -o "${OUTPUT}/windows.s"
                 RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
-if(status EQUAL 0 OR NOT err MATCHES "error: AArch64 code generation supports ELF objects only")
-    message(FATAL_ERROR "aarch64-apple-darwin was not rejected\n${out}\n${err}")
+if(status EQUAL 0 OR NOT err MATCHES "error: AArch64 code generation supports ELF and Mach-O objects only")
+    message(FATAL_ERROR "aarch64-pc-windows-msvc was not rejected\n${out}\n${err}")
 endif()
 
 unsupported(tail_variadic 4 25

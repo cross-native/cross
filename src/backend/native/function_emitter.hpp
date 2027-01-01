@@ -93,7 +93,8 @@ protected:
     [[nodiscard]] std::uint32_t physical(const Register& value);
     [[nodiscard]] static const Register& register_at(const Instruction& instruction, std::size_t index);
     [[nodiscard]] static std::uint64_t immediate_at(const Instruction& instruction, std::size_t index);
-    [[nodiscard]] std::string symbol(const machine::SymbolOperand& operand) const;
+    [[nodiscard]] std::string symbol(const machine::SymbolOperand& operand,
+                                     std::string_view suffix = {}) const;
     // A local label of the function being printed.
     [[nodiscard]] std::string own_label(std::string_view name) const;
     [[nodiscard]] std::string block_label(machine::BlockId block) const;

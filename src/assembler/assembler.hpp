@@ -133,6 +133,8 @@ inline constexpr std::uint8_t comdat_select_newest = 7;
 } // namespace coff
 
 namespace macho {
+inline constexpr std::uint32_t cpu_arm64 = 0x0100000c;
+inline constexpr std::uint32_t arm64_addend = 10;
 inline constexpr std::uint32_t s_regular = 0x0;
 inline constexpr std::uint32_t s_zerofill = 0x1;
 inline constexpr std::uint32_t s_cstring_literals = 0x2;

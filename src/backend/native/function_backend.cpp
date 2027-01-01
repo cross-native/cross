@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "backend/native/function_backend.hpp"
+#include "target/assembly_format.hpp"
 #include "middle/mir_slp.hpp"
 
 #include "backend/native/call_interfaces.hpp"
@@ -476,7 +477,7 @@ bool FunctionBackend::prepare_managed(mir::ManagedModule& managed, hir::Module& 
 }
 
 mir::AssemblyBundle FunctionBackend::emit_raw_assembly(const mir::RawModule&, const mir::ManagedModule& managed,
-                                                       const hir::Module& module, const Subtarget&,
+                                                       const hir::Module& module, const Subtarget& cpu,
                                                        const CompilerOptions& options, Diagnostics& diagnostics) const {
     mir::AssemblyBundle bundle;
     std::unordered_set<std::uint32_t> sites;
@@ -489,7 +490,7 @@ mir::AssemblyBundle FunctionBackend::emit_raw_assembly(const mir::RawModule&, co
             }
             if (!value.rare->patch_sink) continue;
             bundle.object_definitions.insert(value.rare->patch_sink->object.value);
-            bundle.patch_relocations.push_back({*value.rare->patch_sink, patch_cell_label(value.rare->patch_id) + ".end",
+            bundle.patch_relocations.push_back({*value.rare->patch_sink, patch_cell_label(value.rare->patch_id, assembly_local_prefix(cpu.object_format())) + ".end",
                                                 type_bits(module, value.type) / 8});
         }
     }

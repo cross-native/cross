@@ -317,6 +317,8 @@ struct Assembler::Impl {
     std::optional<SymbolId> coff_definition;
     // Mach-O: `.subsections_via_symbols`.
     bool subsections_via_symbols{};
+    MachBuildVersion build_version;
+    unsigned section_labels{};
     std::vector<MachDataRegion> data_regions;
 
     // Sections ---------------------------------------------------------------
@@ -784,7 +786,12 @@ SectionId Assembler::macho_section(std::string_view segment, std::string_view na
                       type == macho::s_thread_local_zerofill;
     entry.type = entry.zero_fill ? elf::sht_nobits : elf::sht_progbits;
     entry.code = (flags & (macho::s_attr_pure_instructions | macho::s_attr_some_instructions)) != 0;
-    return impl_->add_section(std::move(entry), key);
+    const auto id = impl_->add_section(std::move(entry), key);
+    // ARM64 relocations need a symbol even before the section's first atom.
+    if (object_.cpu_type == macho::cpu_arm64 && !(flags & macho::s_attr_debug)) {
+        symbol(section(id).symbol).name = "ltmp" + std::to_string(impl_->section_labels++);
+    }
+    return id;
 }
 
 std::int64_t Assembler::current_subsection() const {
@@ -1551,6 +1558,7 @@ void Assembler::Impl::process_line(std::string_view line, SourceLocation locatio
         } else if ((c == '#' &&
                     (as.target_.hash_comments() ||
                      text.find_first_not_of(" \t") == index)) ||
+                   (c == ';' && as.object_.cpu_type == macho::cpu_arm64) ||
                    (c == '@' && as.target_.at_comments() && (!index || text[index - 1] != '\\')) ||
                    (c == '/' && !as.target_.hash_comments() &&
                     text.compare(index, 2, "//") == 0)) {
@@ -2789,14 +2797,39 @@ bool Assembler::Impl::macho_directive(std::string_view name, Statement& statemen
         subsections_via_symbols = true;
         return true;
     }
-    if (name == ".zerofill") {
+    if (name == ".build_version") {
+        // macos, major, minor[, patch] [sdk_version major, minor[, patch]]
+        const auto version = [&](std::uint32_t& result) {
+            const auto major = as.parse_absolute(cursor);
+            if (!major || *major < 0 || *major > 65535 || !cursor.consume(",")) return false;
+            const auto minor = as.parse_absolute(cursor);
+            if (!minor || *minor < 0 || *minor > 255) return false;
+            result = static_cast<std::uint32_t>((*major << 16) | (*minor << 8));
+            if (cursor.consume(",")) {
+                const auto patch = as.parse_absolute(cursor);
+                if (!patch || *patch < 0 || *patch > 255) return false;
+                result |= static_cast<std::uint32_t>(*patch);
+            }
+            return true;
+        };
+        build_version = {};
+        if (cursor.identifier() != "macos" || !cursor.consume(",") ||
+            !version(build_version.minimum) || !build_version.minimum ||
+            (cursor.consume("sdk_version") && !version(build_version.sdk))) {
+            as.error(statement.location, "expected a macOS build version");
+        }
+        expect_end();
+        return true;
+    }
+    if (name == ".zerofill" || name == ".tbss") {
         // `.zerofill segment,section[,symbol,size[,align power]]`
-        const auto segment = cursor.identifier();
-        if (!segment || !cursor.consume(",")) {
+        const bool tls = name == ".tbss";
+        const auto segment = tls ? std::optional<std::string_view>{"__DATA"} : cursor.identifier();
+        if (!segment || (!tls && !cursor.consume(","))) {
             as.error(cursor.location(), "expected 'segment,section'");
             return true;
         }
-        const auto section_name = cursor.identifier();
+        const auto section_name = tls ? std::optional<std::string_view>{"__thread_bss"} : cursor.identifier();
         if (!section_name) {
             as.error(cursor.location(), "expected a section name");
             return true;
@@ -2805,8 +2838,9 @@ bool Assembler::Impl::macho_directive(std::string_view name, Statement& statemen
             as.error(statement.location, "Mach-O segment and section names have at most 16 characters");
             return true;
         }
-        const auto id = as.macho_section(*segment, *section_name, macho::s_zerofill);
-        if (!cursor.consume(",")) {
+        const auto id = as.macho_section(*segment, *section_name,
+                                         tls ? macho::s_thread_local_zerofill : macho::s_zerofill);
+        if (!tls && !cursor.consume(",")) {
             expect_end();
             return true;
         }
@@ -2845,8 +2879,8 @@ bool Assembler::Impl::macho_directive(std::string_view name, Statement& statemen
                                          "' is not supported in Mach-O objects");
         return true;
     }
-    if (name == ".build_version" || name == ".macosx_version_min" || name == ".ios_version_min" ||
-        name == ".tvos_version_min" || name == ".watchos_version_min" || name == ".tbss" ||
+    if (name == ".macosx_version_min" || name == ".ios_version_min" ||
+        name == ".tvos_version_min" || name == ".watchos_version_min" ||
         name == ".tlv" || name == ".indirect_symbol" || name == ".linker_option" ||
         name == ".lazy_reference" || name == ".reference" || name == ".desc") {
         as.error(statement.location, "unsupported Mach-O directive '" + std::string(statement.name) + "'");
@@ -5134,7 +5168,7 @@ bool Assembler::Impl::resolve_fixups() {
                         }
                         break;
                     }
-                    if (info.pc_relative && !value->subtract &&
+                    if (info.pc_relative && !info.relocate && !value->subtract &&
                         resolves_in_place(*value, section_index, fixup)) {
                         const auto* base = as.base_symbol(as.symbols_[value->add->value]);
                         if (!apply(fixup, info,
@@ -5145,7 +5179,8 @@ bool Assembler::Impl::resolve_fixups() {
                         }
                         break;
                     }
-                    std::int64_t field = 0;
+                    std::int64_t field = fixup.kind.value >= FixupKind::target_base
+                        ? static_cast<std::int64_t>(as.read_integer(bytes)) : 0;
                     std::vector<Relocation> records;
                     const auto field_address = section_addresses[section_index] + place;
                     if (!as.target_.macho_relocation(as, SectionId{static_cast<std::uint32_t>(section_index)},
@@ -5206,7 +5241,7 @@ std::vector<std::uint8_t> Assembler::Impl::write() {
     switch (as.object_.format) {
     case Format::Elf: return write_elf_object();
     case Format::Coff: return write_coff(as, relocations, file_symbols);
-    case Format::MachO: return write_macho(as, relocations, subsections_via_symbols, data_regions);
+    case Format::MachO: return write_macho(as, relocations, subsections_via_symbols, build_version, data_regions);
     }
     return {};
 }

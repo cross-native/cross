@@ -80,7 +80,7 @@ endfunction()
 
 # The architecture, its registers, and the target options.
 run(targets --print-targets)
-expect(targets "${stdout}" "(^|\n)aarch64  triples: aarch64-[*]\n")
+expect(targets "${stdout}" "(^|\n)aarch64  triples: aarch64-[*] arm64-[*]\n")
 run(registers -target aarch64-none-elf --print-registers)
 foreach(line
         "  x0  storage: x0  bits: 64  class: integer  feature: aarch64  address"

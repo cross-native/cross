@@ -390,7 +390,24 @@ up to the next word. Unpredictable register overlaps in the shipped
 instruction forms produce warnings, including a load pair with equal
 registers and a writeback base that overlaps a transfer register.
 
-The objects are little-endian ELF64 with RELA relocations. Code sections are
+With `-target arm64-apple-darwin`, `as` writes 64-bit Mach-O. Use
+`.section __TEXT,__text,regular,pure_instructions` for code and
+`.section __TEXT,__const` for read-only data. A semicolon starts a comment.
+`.build_version macos, 11, 0` sets the minimum system version.
+`.subsections_via_symbols` lets the linker move definitions independently.
+A label starting with `L` is temporary. A lowercase `l` starts an ordinary
+local symbol that can name a relocation. C symbols start with `_`.
+
+Use `adrp x0, _a@PAGE` and `add x0, x0, _a@PAGEOFF` for an address.
+The low operand also works on a scaled load or store. Put a signed
+24-bit byte addend after each suffix. For an indirect address, use
+`adrp x0, _a@GOTPAGE` and `ldr x0, [x0, _a@GOTPAGEOFF]`. For a thread-local
+descriptor use `@TLVPPAGE` and `@TLVPPAGEOFF`. Branches `b` and `bl` take
+a symbol directly. Data can contain addresses, differences between
+symbols and GOT pointers (`.quad _a@GOT`). The assembler accepts `.tbss`
+for a zero-filled thread-local template and discards `.loh` optimization hints.
+
+On ELF targets the objects are little-endian ELF64 with RELA relocations. Code sections are
 aligned to 4 bytes and padded with `nop`s; `$x` and `$d` mapping symbols
 mark the instructions and the data of sections that hold code, but not the
 data of sections without code, as in GNU as. As in LLVM MC, relocations of
@@ -400,7 +417,6 @@ signed TLS move relocation (`:tprel_g2:`, `:tprel_g1:`, `:tprel_g0:`,
 written as a `movn`. Unlike GNU as and LLVM MC, `as` takes `:lo12:` and the
 unsigned `:abs_g` operators of constants, and `movz` immediates that only
 layout settles; `prfm` with an unscaled offset becomes `prfum` as in GNU as.
-AArch64 assembler output uses little-endian ELF64 with LP64.
 
 ## ARM assembly
 
