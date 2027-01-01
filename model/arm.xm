@@ -357,7 +357,7 @@ cpu "arm7tdmi" {
     instruction "mla" { latency = 3; }
     instruction "umull" { latency = 3; }
     instruction "smull" { latency = 3; }
-    schedule = ["alu=1", "load=3", "multiply=5", "branch-penalty=3", "multiple-setup=3"];
+    schedule = ["alu=1", "load=3", "multiply=5", "branch-penalty=3", "multiple-setup=1"];
 }
 cpu "armv5t" { architecture = "arm"; inherits = "generic"; features = ["a32", "v5t"]; }
 cpu "armv5te" {

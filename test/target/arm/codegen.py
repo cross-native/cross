@@ -249,9 +249,8 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
                 assert body_of("predict").count("],#1") == 5
             check(target, cpu, source / "transfers.x", level)
             text = (work / "plain.s").read_text()
-            pair = target != "arm" or level == "-Os"
-            assert ("\tldmia " in body_of("load")) == pair
-            assert ("\tstmia " in body_of("store")) == pair
+            assert "\tldmia " in body_of("load")
+            assert "\tstmia " in body_of("store")
             assert ("\tldrd " in text.split("last:")[1].split(".size")[0]) == (target != "arm")
             assert text.split("twice:")[1].split(".size")[0].count("\tldr ") == 2
         fp = source.parents[1] / "middle/floating_pressure.x"
@@ -326,7 +325,7 @@ assert "],#4" not in (work / "plain.s").read_text()
 check("armv7", "cortex-a9", source / "countdown.x", "-O2", ("-fno-compare-branch-fusion",))
 assert "\tands " not in (work / "plain.s").read_text()
 
-# The default ARM7TDMI tune charges more to start a short list.
+# The generic ARMv4T tune also allows an adjacent pair.
 check("arm", "arm926", source / "transfers.x", "-O2", ("-mtune=armv4t",))
 assert "\tldmia " in (work / "plain.s").read_text().split("load:")[1].split(".size")[0]
 check("armv7", "cortex-a9", source / "transfers.x", "-O2", ("-fno-peephole2",))

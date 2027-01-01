@@ -377,6 +377,9 @@ frame temporary in nonleaf functions.
 If r12 is fixed, a sibling call needs a free register among r0–r3
 for its target.
 
+With `-fpeephole2`, the ARM7TDMI tune can use `ldm` and `stm` for pairs
+of aligned words in increasing register order, also at speed goals.
+
 With `-fif-conversion`, the compiler can guard short ARM sequences,
 comparisons and returns with condition codes. It weighs the work on the
 skipped path against the tuned CPU's `branch-penalty` and gives additional
