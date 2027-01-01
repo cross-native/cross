@@ -168,7 +168,7 @@ def transfers(name, source):
             continue
         if name == 'transpose':
             for lane in range(8):
-                pos = 256 + 18*lane
+                pos = 272 + 18*lane
                 data[pos:pos+2] = data[512+2*lane:514+2*lane]
             data[768:784] = data[512:528]
         elif name == 'unaligned':
@@ -228,11 +228,11 @@ global void run() {
 ''')
     transfers('transpose', '''
 global void run() {
-    V *p = (V *)256;
+    V *p = (V *)*(u32 *)16;
     V *a = (V *)512;
     V *b = (V *)768;
-    $::_ltv(p[0], 0, a[0]);
-    $::_stv(p[0], 0, b[0]);
+    $::_ltv(p[1], 0, a[0]);
+    $::_stv(p[1], 0, b[0]);
     $::_break();
 }
 ''')

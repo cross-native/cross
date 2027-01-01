@@ -588,8 +588,10 @@ bool MachineLowerer::fold_form_displacements(
         const auto sum = static_cast<std::int64_t>(displacement.value) +
                          static_cast<std::int64_t>(offset->value);
         const auto scale = form.feature == "rsp" ? rsp_scale(form.assembly_mnemonic) : 1;
-        if (sum % scale || sum / scale < field.memory_offset_minimum ||
-            sum / scale > field.memory_offset_maximum) {
+        // The transfers of a register group have a displacement each.
+        if (field.register_class == "floating" ? sum != 0
+            : sum % scale || sum / scale < field.memory_offset_minimum ||
+              sum / scale > field.memory_offset_maximum) {
             continue;
         }
         const auto replacement = definitions[address.id]->uses.front();
