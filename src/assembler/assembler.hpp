@@ -335,6 +335,8 @@ public:
     std::optional<std::string_view> braced_word();
     // An unquoted or double-quoted symbol name.
     std::optional<std::string> symbol_name();
+    // Borrows the input for identifiers and the caller's storage for quoted names.
+    std::optional<std::string_view> symbol_name(std::string& storage);
     // A double-quoted string with C escapes; nullopt when none is next.
     std::optional<std::string> string_literal(Diagnostics& diagnostics);
 
@@ -728,6 +730,8 @@ public:
 private:
     struct Impl;
     friend struct Impl;
+    std::optional<ExpressionId> parse_unary(Cursor& cursor);
+    std::optional<ExpressionId> parse_binary(Cursor& cursor, int minimum);
     Target& target_;
     Options options_;
     SourceManager& sources_;

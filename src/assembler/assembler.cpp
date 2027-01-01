@@ -14,7 +14,6 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
-#include <functional>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -165,9 +164,16 @@ std::optional<std::string_view> Cursor::braced_word() {
 }
 
 std::optional<std::string> Cursor::symbol_name() {
+    std::string storage;
+    const auto name = symbol_name(storage);
+    if (!name) return std::nullopt;
+    return std::string(*name);
+}
+
+std::optional<std::string_view> Cursor::symbol_name(std::string& result) {
     skip_space();
     if (position_ < text_.size() && text_[position_] == '"') {
-        std::string result;
+        result.clear();
         std::size_t index = position_ + 1;
         while (index < text_.size() && text_[index] != '"') {
             if (text_[index] == '\\' && index + 1 < text_.size()) ++index;
@@ -178,8 +184,7 @@ std::optional<std::string> Cursor::symbol_name() {
         position_ = index + 1;
         return result;
     }
-    if (auto name = identifier()) return std::string(*name);
-    return std::nullopt;
+    return identifier();
 }
 
 std::optional<std::string> Cursor::string_literal(Diagnostics& diagnostics) {
@@ -1010,8 +1015,10 @@ constexpr std::array binary_operators{
 } // namespace
 
 std::optional<ExpressionId> Assembler::parse_expression(Cursor& cursor) {
-    std::function<std::optional<ExpressionId>(int)> parse_binary;
-    std::function<std::optional<ExpressionId>()> parse_unary;
+    return parse_binary(cursor, 1);
+}
+
+std::optional<ExpressionId> Assembler::parse_unary(Cursor& cursor) {
     const auto primary = [&]() -> std::optional<ExpressionId> {
         cursor.skip_space();
         const auto location = cursor.location();
@@ -1023,7 +1030,7 @@ std::optional<ExpressionId> Assembler::parse_expression(Cursor& cursor) {
         const char c = rest.front();
         if (c == '(') {
             cursor.consume("(");
-            auto inner = parse_binary(1);
+            auto inner = parse_expression(cursor);
             if (!inner) return std::nullopt;
             if (!cursor.consume(")")) {
                 error(cursor.location(), "expected ')'");
@@ -1120,7 +1127,8 @@ std::optional<ExpressionId> Assembler::parse_expression(Cursor& cursor) {
             return symbol_reference(dot, location);
         }
         if (identifier_start(c) || c == '"') {
-            const auto name = cursor.symbol_name();
+            std::string storage;
+            const auto name = cursor.symbol_name(storage);
             if (!name) {
                 error(location, "unterminated symbol name");
                 return std::nullopt;
@@ -1148,51 +1156,51 @@ std::optional<ExpressionId> Assembler::parse_expression(Cursor& cursor) {
         error(location, std::string("unexpected '") + c + "' in expression");
         return std::nullopt;
     };
-    parse_unary = [&]() -> std::optional<ExpressionId> {
+    cursor.skip_space();
+    const auto location = cursor.location();
+    const auto rest = cursor.rest();
+    if (!rest.empty() && (rest[0] == '-' || rest[0] == '~' ||
+                          (rest[0] == '!' && !rest.starts_with("!=")) ||
+                          rest[0] == '+')) {
+        const char c = rest[0];
+        cursor.set_position(cursor.position() + 1);
+        auto operand = parse_unary(cursor);
+        if (!operand) return std::nullopt;
+        if (c == '+') return operand;
+        Expression expression;
+        expression.kind = Expression::Kind::Unary;
+        expression.op = c == '-'   ? Operator::Negate
+                        : c == '~' ? Operator::Complement
+                                   : Operator::LogicalNot;
+        expression.left = *operand;
+        expression.location = location;
+        expressions_.push_back(expression);
+        return ExpressionId{static_cast<std::uint32_t>(expressions_.size() - 1)};
+    }
+    return primary();
+}
+
+std::optional<ExpressionId> Assembler::parse_binary(Cursor& cursor, int minimum) {
+    auto left = parse_unary(cursor);
+    if (!left) return std::nullopt;
+    for (;;) {
         cursor.skip_space();
-        const auto location = cursor.location();
         const auto rest = cursor.rest();
-        if (!rest.empty() && (rest[0] == '-' || rest[0] == '~' ||
-                              (rest[0] == '!' && !rest.starts_with("!=")) ||
-                              rest[0] == '+')) {
-            const char c = rest[0];
-            cursor.set_position(cursor.position() + 1);
-            auto operand = parse_unary();
-            if (!operand) return std::nullopt;
-            if (c == '+') return operand;
-            Expression expression;
-            expression.kind = Expression::Kind::Unary;
-            expression.op = c == '-'   ? Operator::Negate
-                            : c == '~' ? Operator::Complement
-                                       : Operator::LogicalNot;
-            expression.left = *operand;
-            expression.location = location;
-            expressions_.push_back(expression);
-            return ExpressionId{static_cast<std::uint32_t>(expressions_.size() - 1)};
-        }
-        return primary();
-    };
-    parse_binary = [&](int minimum) -> std::optional<ExpressionId> {
-        auto left = parse_unary();
-        if (!left) return std::nullopt;
-        for (;;) {
-            cursor.skip_space();
-            const auto rest = cursor.rest();
-            const BinaryOperator* match = nullptr;
-            for (const auto& candidate : binary_operators) {
-                if (rest.starts_with(candidate.spelling)) {
-                    match = &candidate;
-                    break;
-                }
+        if (rest.empty() || rest.front() == ',' || rest.front() == ')' || rest.front() == '(')
+            return left;
+        const BinaryOperator* match = nullptr;
+        for (const auto& candidate : binary_operators) {
+            if (rest.starts_with(candidate.spelling)) {
+                match = &candidate;
+                break;
             }
-            if (!match || match->precedence < minimum) return left;
-            cursor.set_position(cursor.position() + match->spelling.size());
-            auto right = parse_binary(match->precedence + 1);
-            if (!right) return std::nullopt;
-            left = binary(match->op, *left, *right);
         }
-    };
-    return parse_binary(1);
+        if (!match || match->precedence < minimum) return left;
+        cursor.set_position(cursor.position() + match->spelling.size());
+        auto right = parse_binary(cursor, match->precedence + 1);
+        if (!right) return std::nullopt;
+        left = binary(match->op, *left, *right);
+    }
 }
 
 std::optional<std::int64_t> Assembler::absolute_now(ExpressionId id) {
@@ -1202,7 +1210,7 @@ std::optional<std::int64_t> Assembler::absolute_now(ExpressionId id) {
 }
 
 std::optional<std::int64_t> Assembler::constant_now(ExpressionId id) {
-    const std::function<bool(ExpressionId)> label_free = [&](ExpressionId each) {
+    const auto label_free = [&](auto& self, ExpressionId each) -> bool {
         const auto& expression = expressions_[each.value];
         switch (expression.kind) {
         case Expression::Kind::Constant: return true;
@@ -1214,17 +1222,17 @@ std::optional<std::int64_t> Assembler::constant_now(ExpressionId id) {
                 return false;
             }
             impl_->resolving[expression.symbol.value] = true;
-            const bool free = label_free(*entry.variable);
+            const bool free = self(self, *entry.variable);
             impl_->resolving[expression.symbol.value] = false;
             return free;
         }
-        case Expression::Kind::Unary: return label_free(expression.left);
+        case Expression::Kind::Unary: return self(self, expression.left);
         case Expression::Kind::Binary:
-            return label_free(expression.left) && label_free(expression.right);
+            return self(self, expression.left) && self(self, expression.right);
         }
         return false;
     };
-    if (!label_free(id)) return std::nullopt;
+    if (!label_free(label_free, id)) return std::nullopt;
     return absolute_now(id);
 }
 
@@ -1531,18 +1539,26 @@ void Assembler::Impl::process_line(std::string_view line, SourceLocation locatio
 
     // Blank comments while keeping columns: '#' to the end of the line and
     // /* ... */ blocks, outside strings and character constants.
-    std::string text(line);
+    auto text = line;
+    std::string edited;
+    const auto blank = [&](std::size_t index) {
+        if (edited.empty()) {
+            edited = line;
+            text = edited;
+        }
+        edited[index] = ' ';
+    };
     bool in_string = false;
     std::vector<std::size_t> separators;
     for (std::size_t index = 0; index < text.size(); ++index) {
         if (in_block_comment) {
             if (text.compare(index, 2, "*/") == 0) {
-                text[index] = ' ';
-                text[index + 1] = ' ';
+                blank(index);
+                blank(index + 1);
                 ++index;
                 in_block_comment = false;
             } else {
-                text[index] = ' ';
+                blank(index);
             }
             continue;
         }
@@ -1565,16 +1581,20 @@ void Assembler::Impl::process_line(std::string_view line, SourceLocation locatio
                    (c == '@' && as.target_.at_comments() && (!index || text[index - 1] != '\\')) ||
                    (c == '/' && !as.target_.hash_comments() &&
                     text.compare(index, 2, "//") == 0)) {
-            text.resize(index);
+            text = text.substr(0, index);
             break;
         } else if (c == '/' && index + 1 < text.size() && text[index + 1] == '*') {
             in_block_comment = true;
-            text[index] = ' ';
-            text[index + 1] = ' ';
+            blank(index);
+            blank(index + 1);
             ++index;
         } else if (c == ';') {
             separators.push_back(index);
         }
+    }
+    if (separators.empty()) {
+        statement(text, location, exact);
+        return;
     }
     std::size_t begin = 0;
     separators.push_back(text.size());
@@ -1584,7 +1604,7 @@ void Assembler::Impl::process_line(std::string_view line, SourceLocation locatio
             part_location.offset += begin;
             part_location.column += static_cast<unsigned>(begin);
         }
-        statement(std::string_view(text).substr(begin, separator - begin),
+        statement(text.substr(begin, separator - begin),
                   part_location, exact);
         if (exit_macro) return;
         begin = separator + 1;
@@ -1596,32 +1616,35 @@ void Assembler::Impl::statement(std::string_view text, SourceLocation location,
     Cursor cursor(text, location, exact);
     const bool active = conditionals.empty() || conditionals.back().active;
 
-    // Labels.
+    // The first name without a colon starts the statement.
+    std::optional<std::string_view> name;
+    std::string storage;
+    SourceLocation name_location;
     for (;;) {
         cursor.skip_space();
         if (cursor.at_end()) return;
-        const auto save = cursor.position();
-        const auto label_location = cursor.location();
+        name_location = cursor.location();
         if (digit(cursor.peek())) {
             const auto rest = cursor.rest();
             std::size_t end = 0;
             while (end < rest.size() && digit(rest[end])) ++end;
             if (end < rest.size() && rest[end] == ':') {
-                cursor.set_position(save + end + 1);
+                cursor.set_position(cursor.position() + end + 1);
                 if (!active) continue;
                 std::uint64_t number = 0;
                 std::from_chars(rest.data(), rest.data() + end, number);
-                define_numeric_label(number, label_location);
+                define_numeric_label(number, name_location);
                 continue;
             }
+            name.reset();
             break;
         }
-        const auto name = cursor.symbol_name();
+        name = cursor.symbol_name(storage);
         if (name && cursor.rest().starts_with(":") &&
             !cursor.rest().starts_with("::")) {
             cursor.set_position(cursor.position() + 1);
             if (active) {
-                const auto id = as.symbol(*name, label_location);
+                const auto id = as.symbol(*name, name_location);
                 // As in LLVM MC: a Mach-O label the linker sees starts an
                 // atom, which a frame may not span.
                 const auto& entry = as.symbol(id);
@@ -1629,24 +1652,24 @@ void Assembler::Impl::statement(std::string_view text, SourceLocation location,
                     (entry.binding == Symbol::Binding::Global ||
                      entry.binding == Symbol::Binding::Weak) &&
                     !entry.alt_entry) {
-                    as.error(label_location,
+                    as.error(name_location,
                              "non-private labels cannot appear between "
                              ".cfi_startproc / .cfi_endproc pairs");
                 }
-                as.define_label(id, label_location);
+                as.define_label(id, name_location);
                 as.target_.label(as, id);
             }
             continue;
         }
-        cursor.set_position(save);
         break;
     }
 
-    cursor.skip_space();
-    const auto name_location = cursor.location();
-    auto name = cursor.symbol_name();
-    const auto prefix = name ? std::nullopt : cursor.braced_word();
-    if (prefix) name = "{" + std::string(*prefix) + "}";
+    if (!name) {
+        if (const auto prefix = cursor.braced_word()) {
+            storage = "{" + std::string(*prefix) + "}";
+            name = storage;
+        }
+    }
     if (!name) {
         if (active) as.error(name_location, "expected a statement");
         return;
@@ -1667,11 +1690,13 @@ void Assembler::Impl::statement(std::string_view text, SourceLocation location,
     Statement current{*name, cursor, name_location};
     // Instruction mnemonics keep their spelling; directives and conditionals
     // compare case-insensitively, as GNU as does.
-    if (conditional_directive(lower(*name), current)) return;
+    if (name->starts_with(".") && conditional_directive(lower(*name), current)) return;
     if (!active) return;
-    if (const auto found = macros.find(*name); found != macros.end()) {
-        expand_macro(found->second, current);
-        return;
+    if (!macros.empty()) {
+        if (const auto found = macros.find(std::string(*name)); found != macros.end()) {
+            expand_macro(found->second, current);
+            return;
+        }
     }
     if (name->starts_with(".")) {
         directive(current);

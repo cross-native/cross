@@ -219,8 +219,10 @@ constexpr std::array<std::uint8_t, 6> segment_prefix{0x26, 0x2e, 0x36, 0x3e, 0x6
 enum class Direction { Default, Load, Store };
 
 struct Instruction {
+    explicit Instruction(std::vector<Operand>& storage) : operands(storage) {}
+
     std::string mnemonic;
-    std::vector<Operand> operands;  // AT&T order
+    std::vector<Operand>& operands;  // AT&T order
     int rounding{-1};
     unsigned rounding_position{};
     // Explicit prefixes.
@@ -428,6 +430,11 @@ private:
         std::vector<Fixup> fixups;
     };
 
+    // Reuse the operand and byte buffers across statements.
+    std::vector<Operand> operands_;
+    std::vector<const Operand*> intel_;
+    Encoded encoded_;
+
     bool parse_operands(Assembler& as, Cursor& cursor, Instruction& instruction);
     std::optional<Operand> parse_operand(Assembler& as, Cursor& cursor);
     std::optional<Operand> intel_operand(Assembler& as, Cursor& cursor);
@@ -440,7 +447,7 @@ private:
     bool operand_matches(const enc::Form& form, enc::Kind kind, const Operand& operand,
                          const Instruction& instruction) const;
     void encode(Assembler& as, Instruction& instruction, const enc::Form& form,
-                std::vector<const Operand*> operands);
+                const std::vector<const Operand*>& operands);
     bool encode_memory(Assembler& as, Encoded& out, unsigned reg_field, const Operand& memory,
                        FixupKind rip_kind, FixupKind disp_kind, bool force_disp32, bool evex,
                        unsigned scale_bytes, unsigned trailing_bytes, unsigned address_bits, bool force_sib);
@@ -1694,7 +1701,7 @@ Roles assign_roles(const enc::Form& form, const std::vector<const Operand*>& int
 } // namespace
 
 void X86Target::encode(Assembler& as, Instruction& instruction, const enc::Form& form,
-                       std::vector<const Operand*> intel) {
+                       const std::vector<const Operand*>& intel) {
     using L = enc::Layout;
     namespace fl = enc::flag;
     if (form.layout == L::D) {
@@ -1768,7 +1775,9 @@ void X86Target::encode(Assembler& as, Instruction& instruction, const enc::Form&
     const bool rex2 = !vex && !evex &&
         (instruction.force_rex2 || form.apx == enc::Apx::Rex2 || r4 || x4 || b4);
 
-    Encoded out;
+    auto& out = encoded_;
+    out.bytes.clear();
+    out.fixups.clear();
     // Prefixes from the statement.
     if (instruction.rep) out.bytes.push_back(0xf3);
     if (instruction.repne) out.bytes.push_back(0xf2);
@@ -2078,7 +2087,8 @@ void X86Target::emit_branch(Assembler& as, const Instruction& instruction, const
 }
 
 void X86Target::instruction(Assembler& as, Statement& statement) {
-    Instruction instruction;
+    operands_.clear();
+    Instruction instruction(operands_);
     instruction.location = statement.location;
     auto mnemonic = lower(statement.name);
     auto& cursor = statement.operands;
@@ -2209,7 +2219,8 @@ void X86Target::instruction(Assembler& as, Statement& statement) {
     }
     AssemblyLookups::Selection selection{key};
     auto* entry = key ? lookups_->lookup(instruction, selection) : nullptr;
-    std::vector<const Operand*> intel;
+    auto& intel = intel_;
+    intel.clear();
     const enc::Form* form;
     if (entry && entry->key == selection) {
         form = entry->form;
