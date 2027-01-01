@@ -275,14 +275,14 @@ static AllocationProblem allocation_problem(const machine::Function& function,
         }
     };
     using LinkSets = std::vector<std::unordered_set<std::uint32_t>>;
-    LinkSets preferred(count), forward_phis(stack_homes ? count : 0),
-        loop_phis(stack_homes ? count : 0);
+    LinkSets preferred, forward_phis, loop_phis;
     std::vector<std::optional<std::uint32_t>> low_bits(count);
     const auto same_class = [&](Register a, Register b) {
         return function.virtual_register_classes[a.id] == function.virtual_register_classes[b.id];
     };
-    const auto link = [](LinkSets& links, Register a, Register b) {
+    const auto link = [&](LinkSets& links, Register a, Register b) {
         if (!virtual_reg(a) || !virtual_reg(b) || a.id == b.id) return;
+        if (links.empty()) links.resize(count);
         links[a.id].insert(b.id);
         links[b.id].insert(a.id);
     };
@@ -676,12 +676,14 @@ static AllocationProblem allocation_problem(const machine::Function& function,
         } else unique(row);
         for (auto other : row) result.values[other].neighbors.push_back(id);
         unique(value.affinities); unique(value.backedges); unique(value.destructive);
-        value.operand_affinities.assign(preferred[id].begin(), preferred[id].end());
-        value.affinities.insert(value.affinities.end(), preferred[id].begin(), preferred[id].end());
-        if (stack_homes) {
-            value.forward_phis.assign(forward_phis[id].begin(), forward_phis[id].end());
-            value.backedges.insert(value.backedges.end(), loop_phis[id].begin(), loop_phis[id].end());
+        if (!preferred.empty()) {
+            value.operand_affinities.assign(preferred[id].begin(), preferred[id].end());
+            value.affinities.insert(value.affinities.end(), preferred[id].begin(), preferred[id].end());
         }
+        if (!forward_phis.empty())
+            value.forward_phis.assign(forward_phis[id].begin(), forward_phis[id].end());
+        if (!loop_phis.empty())
+            value.backedges.insert(value.backedges.end(), loop_phis[id].begin(), loop_phis[id].end());
         value.unspillable |= weighted && value.active && value.length <= 1 && !value.candidates.empty();
     }
     return result;
@@ -2976,11 +2978,13 @@ static std::size_t color_weighted(machine::Function& function, const RegisterFil
         return other && function.virtual_registers[*other] == function.virtual_registers[id] &&
                function.virtual_register_classes[*other] == function.virtual_register_classes[id];
     };
+    const auto available_color = [&](std::uint32_t id, RegisterCandidate color) {
+        return file.available(color) && !file.intersects(problem.values[id].forbidden, color) &&
+            !file.intersects(blocked[id], color);
+    };
     const auto legal = [&](std::uint32_t id, RegisterCandidate color) {
-        const auto& value = problem.values[id];
-        return file.available(color) && !file.intersects(value.forbidden, color) &&
-            !file.intersects(blocked[id], color) &&
-            std::find(value.candidates.begin(), value.candidates.end(), color) != value.candidates.end();
+        const auto& candidates = problem.values[id].candidates;
+        return available_color(id, color) && std::ranges::find(candidates, color) != candidates.end();
     };
     const auto assign = [&](std::uint32_t id, RegisterCandidate color) {
         assigned[id] = color;
@@ -3070,11 +3074,19 @@ static std::size_t color_weighted(machine::Function& function, const RegisterFil
                               bytes, !tied, partner_splits, affinity_cost, backedge_cost, save, claims, encoding};
         };
         using Rank = decltype(rank(RegisterCandidate{}));
+        // A range without partners cannot improve its affinity or tie
+        // cost. All remaining prices are nonnegative, and the first
+        // equally ranked candidate wins.
+        const bool alone = value.affinities.empty() && value.endpoints.empty() && value.backedges.empty();
+        const Rank minimum{false, false, -static_cast<std::int64_t>(endpoint_rank(value)),
+                           0, value.destructive.empty(), 0, alone ? 2 : 0, 0, 0, 0, 0};
         std::optional<std::pair<RegisterCandidate, Rank>> best;
         for (auto color : value.candidates) {
-            if (!legal(id, color)) continue;
+            if (!available_color(id, color)) continue;
             const auto cost = rank(color);
-            if (!std::get<0>(cost) && (!best || cost < best->second)) best = std::pair{color, cost};
+            if (std::get<0>(cost) || (best && cost >= best->second)) continue;
+            best = std::pair{color, cost};
+            if (cost == minimum) break;
         }
         if (!best) continue;
         // Only displace a fresh save. Keep intact volatile colors and
