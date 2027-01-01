@@ -116,6 +116,14 @@ extern int x, f(int);
 _Thread_local int t;
 int a = 3;
 int g(int n) { return f(n) + a + x + t; }
+typedef unsigned char bytes __attribute__((vector_size(8)));
+typedef unsigned short shorts __attribute__((vector_size(16)));
+shorts widen(bytes a) { return __builtin_convertvector(a, shorts); }
+bytes invert(bytes a) { return ~a; }
+bytes narrow(shorts a) { return __builtin_convertvector(a, bytes); }
+unsigned lane(bytes a) { return a[3]; }
+typedef unsigned char pair __attribute__((vector_size(2)));
+pair identity(pair a) { return a; }
 """)
         run("clang", "-target", "arm64-apple-macos11", "-O2", "-ffreestanding", "-S", "clang.c")
         run(assembler, "-target", target, "clang.s", "-o", "clang.o")

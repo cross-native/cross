@@ -1286,6 +1286,18 @@
 	xtn2 v1.16b, v18.8h // xtn2/v16b-v8h
 	xtn2 v1.8h, v18.4s // xtn2/v8h-v4s
 	xtn2 v1.4s, v18.2d // xtn2/v4s-v2d
+	ushll v1.8h, v18.8b, #7 // ushll/v8h-v8b
+	ushll v1.4s, v18.4h, #10 // ushll/v4s-v4h
+	ushll v1.2d, v18.2s, #23 // ushll/v2d-v2s
+	ushll2 v1.8h, v18.16b, #7 // ushll2/v8h-v16b
+	ushll2 v1.4s, v18.8h, #10 // ushll2/v4s-v8h
+	ushll2 v1.2d, v18.4s, #23 // ushll2/v2d-v4s
+	sshll v1.8h, v18.8b, #7 // sshll/v8h-v8b
+	sshll v1.4s, v18.4h, #10 // sshll/v4s-v4h
+	sshll v1.2d, v18.2s, #23 // sshll/v2d-v2s
+	sshll2 v1.8h, v18.16b, #7 // sshll2/v8h-v16b
+	sshll2 v1.4s, v18.8h, #10 // sshll2/v4s-v8h
+	sshll2 v1.2d, v18.4s, #23 // sshll2/v2d-v4s
 	uxtl v1.8h, v18.8b // uxtl/v8h-v8b
 	uxtl v1.4s, v18.4h // uxtl/v4s-v4h
 	uxtl v1.2d, v18.2s // uxtl/v2d-v2s

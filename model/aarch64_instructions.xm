@@ -12859,6 +12859,138 @@ instruction "xtn2/v4s-v2d" {
     keeps = ["rd"];
 }
 
+instruction "ushll/v8h-v8b" {
+    architecture = "aarch64";
+    mnemonic = "ushll";
+    operands = ["rd:v8h", "rn:v8b", "amount:0..7"];
+    builtin = false;
+    encoding = "0 0 1 011110 8+amount:7 10100 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
+instruction "ushll/v4s-v4h" {
+    architecture = "aarch64";
+    mnemonic = "ushll";
+    operands = ["rd:v4s", "rn:v4h", "amount:0..15"];
+    builtin = false;
+    encoding = "0 0 1 011110 16+amount:7 10100 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
+instruction "ushll/v2d-v2s" {
+    architecture = "aarch64";
+    mnemonic = "ushll";
+    operands = ["rd:v2d", "rn:v2s", "amount:0..31"];
+    builtin = false;
+    encoding = "0 0 1 011110 32+amount:7 10100 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
+instruction "ushll2/v8h-v16b" {
+    architecture = "aarch64";
+    mnemonic = "ushll2";
+    operands = ["rd:v8h", "rn:v16b", "amount:0..7"];
+    builtin = false;
+    encoding = "0 1 1 011110 8+amount:7 10100 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
+instruction "ushll2/v4s-v8h" {
+    architecture = "aarch64";
+    mnemonic = "ushll2";
+    operands = ["rd:v4s", "rn:v8h", "amount:0..15"];
+    builtin = false;
+    encoding = "0 1 1 011110 16+amount:7 10100 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
+instruction "ushll2/v2d-v4s" {
+    architecture = "aarch64";
+    mnemonic = "ushll2";
+    operands = ["rd:v2d", "rn:v4s", "amount:0..31"];
+    builtin = false;
+    encoding = "0 1 1 011110 32+amount:7 10100 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
+instruction "sshll/v8h-v8b" {
+    architecture = "aarch64";
+    mnemonic = "sshll";
+    operands = ["rd:v8h", "rn:v8b", "amount:0..7"];
+    builtin = false;
+    encoding = "0 0 0 011110 8+amount:7 10100 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
+instruction "sshll/v4s-v4h" {
+    architecture = "aarch64";
+    mnemonic = "sshll";
+    operands = ["rd:v4s", "rn:v4h", "amount:0..15"];
+    builtin = false;
+    encoding = "0 0 0 011110 16+amount:7 10100 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
+instruction "sshll/v2d-v2s" {
+    architecture = "aarch64";
+    mnemonic = "sshll";
+    operands = ["rd:v2d", "rn:v2s", "amount:0..31"];
+    builtin = false;
+    encoding = "0 0 0 011110 32+amount:7 10100 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
+instruction "sshll2/v8h-v16b" {
+    architecture = "aarch64";
+    mnemonic = "sshll2";
+    operands = ["rd:v8h", "rn:v16b", "amount:0..7"];
+    builtin = false;
+    encoding = "0 1 0 011110 8+amount:7 10100 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
+instruction "sshll2/v4s-v8h" {
+    architecture = "aarch64";
+    mnemonic = "sshll2";
+    operands = ["rd:v4s", "rn:v8h", "amount:0..15"];
+    builtin = false;
+    encoding = "0 1 0 011110 16+amount:7 10100 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
+instruction "sshll2/v2d-v4s" {
+    architecture = "aarch64";
+    mnemonic = "sshll2";
+    operands = ["rd:v2d", "rn:v4s", "amount:0..31"];
+    builtin = false;
+    encoding = "0 1 0 011110 32+amount:7 10100 1 rn:5 rd:5";
+    features = ["simd"];
+    reads = ["rn"];
+    writes = ["rd"];
+}
+
 instruction "uxtl/v8h-v8b" {
     architecture = "aarch64";
     mnemonic = "uxtl";

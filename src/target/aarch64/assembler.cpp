@@ -981,6 +981,7 @@ private:
     enum class Mapping : std::uint8_t { None, Code, Data };
     void map(Assembler& as, Mapping state, bool align_code = true);
     std::vector<SymbolId> variant_symbols_;
+    std::string vector_view_;
     void mapping_symbol(Assembler& as, std::string_view name, bool at_start);
 
     std::optional<Register> lookup_register(std::string_view text) const;
@@ -1107,9 +1108,9 @@ std::optional<unsigned> Aarch64Target::vector_number(std::string_view text,
                                                      std::string_view view) const {
     const auto name = lower(trim(text));
     const auto dot = name.rfind('.');
-    if (dot == std::string::npos || std::string_view(name).substr(dot + 1) != view) {
-        return std::nullopt;
-    }
+    if (dot == std::string::npos) {
+        if (vector_view_ != view && !(view.size() == 1 && vector_view_.ends_with(view))) return {};
+    } else if (std::string_view(name).substr(dot + 1) != view) return {};
     const auto reg = lookup_register(std::string_view(name).substr(0, dot));
     if (reg && reg->kind == RegisterKind::V && reg->arrangement == untyped_vector) return reg->number;
     return std::nullopt;
@@ -1401,7 +1402,18 @@ Outcome Aarch64Target::parse_operand(Assembler& as, const Cursor& cursor,
         next += consumed;
         return Outcome::Parsed;
     };
-    const auto reg = lookup_register(text);
+    auto reg = lookup_register(text);
+    // In Apple syntax the first vector operand sets the mnemonic suffix.
+    // The form supplies the other views, including the source of xtn.
+    if (reg && reg->kind == RegisterKind::V && reg->arrangement == untyped_vector &&
+        !vector_view_.empty() && type_id(operand) >= Id::V8B && type_id(operand) <= Id::V2H) {
+        const auto first = std::ranges::find_if(entry.operands, [](const auto& field) {
+            return type_id(field) >= Id::V8B && type_id(field) <= Id::V2H;
+        });
+        const auto first_view = static_cast<unsigned>(type_id(*first)) - static_cast<unsigned>(Id::V8B);
+        if (vector_view_ == (first_view == vector_arrangements.size() ? "2h" : vector_arrangements[first_view]))
+            reg->arrangement = static_cast<unsigned>(type_id(operand)) - static_cast<unsigned>(Id::V8B);
+    }
     // A literal register of the form.
     if (operand.name.empty()) {
         if (!reg || reg != parse_register(operand.type_name)) {
@@ -2147,7 +2159,27 @@ bool Aarch64Target::check_movprfx(Assembler& as, SourceLocation location, std::o
 }
 
 void Aarch64Target::instruction(Assembler& as, Statement& statement) {
-    const auto name = lower(statement.name);
+    auto name = lower(statement.name);
+    vector_view_.clear();
+    if (as.object().format == assembler::Format::MachO) {
+        if (const auto dot = name.find('.'); dot != name.npos && !name.starts_with("b.")) {
+            const auto view = name.substr(dot + 1);
+            if (parse_register("v0." + view) || (view.size() == 1 && std::string_view("bhsd").find(view) != view.npos)) {
+                vector_view_ = view;
+                name.resize(dot);
+            }
+        }
+        if (!vector_view_.empty() && name == "mvn") name = "not";
+        const auto args = trim(statement.operands.rest());
+        if (name == "mov" && args.find('[') != args.npos) {
+            if (args.find('[') < args.find(',')) name = "ins";
+            else if (args.starts_with('w') || args.starts_with('x')) name = "umov";
+            else {
+                name = "dup";
+                if (vector_view_.empty()) vector_view_ = args.front();
+            }
+        }
+    }
     auto operands = statement.operands;
     if (const auto directive = operands.identifier();
         directive && lower(*directive) == ".req" && !operands.at_end()) {

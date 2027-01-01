@@ -406,6 +406,9 @@ descriptor use `@TLVPPAGE` and `@TLVPPAGEOFF`. Branches `b` and `bl` take
 a symbol directly. Data can contain addresses, differences between
 symbols and GOT pointers (`.quad _a@GOT`). The assembler accepts `.tbss`
 for a zero-filled thread-local template and discards `.loh` optimization hints.
+SIMD instructions also accept Apple's suffix on the mnemonic. For example,
+`xtn.8b v0, v1` means `xtn v0.8b, v1.8h`. A lane move can be written
+`mov.b v0[4], v1[1]`.
 
 On ELF targets the objects are little-endian ELF64 with RELA relocations. Code sections are
 aligned to 4 bytes and padded with `nop`s; `$x` and `$d` mapping symbols
