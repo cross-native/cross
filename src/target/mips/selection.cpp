@@ -1975,6 +1975,15 @@ machine::Instruction MachineLowerer::lower_machine_instruction(
             continue;
         }
         if (field.allow_register || field.allow_memory) {
+            // A partial write to an undefined vector needs no incoming
+            // register. Tying all such writes to one shared undefined
+            // value would force a copy between successive lane loads.
+            if (form->feature == "rsp" && field.role == InstructionOperandRole::InOut &&
+                source.kind == mir::ValueKind::Undefined && field.register_class == "floating") {
+                result.ties.pop_back();
+                result.operands.push_back(register_operand(result.defs.back()));
+                continue;
+            }
             auto input = reg(operand);
             const bool repeated =
                 std::ranges::find(result.uses, input) != result.uses.end() &&

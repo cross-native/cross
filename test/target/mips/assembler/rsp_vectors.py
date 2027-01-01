@@ -156,3 +156,14 @@ global u32 index(in W v) { return (u32)v[3]+4; }
 ''')
 assert asm.count('\tmfc2\t') == 2 and asm.count('\tandi\t') == 1
 assert '\tsll\t' not in asm and '\tsra\t' not in asm, asm
+
+# Independent gathers start with undefined lanes. Sharing their input
+# register forces a copy of the first vector between the two half loads.
+asm = compile_vectors('''
+global void gather(in i16 *p, in i16 *q, in V *dst) {
+    V x={p[0],p[1],p[2],p[3],q[0],q[1],q[2],q[3]};
+    V y={p[4],p[5],p[6],p[7],q[4],q[5],q[6],q[7]};
+    *dst=x*y;
+}
+''')
+assert asm.count('\tldv\t') == 4 and '\tvor\t' not in asm, asm
