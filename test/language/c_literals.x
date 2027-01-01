@@ -13,6 +13,7 @@ $::static_assert(sizeof(4294967296u) == 8 && sizeof(0xffffffffffffffffU) == 8, "
 $::static_assert(sizeof(0x10000000000000000u) == 16 && 0b11u == 3 && 017u == 15 && 1_000u == 1000, "then u128");
 $::static_assert(0u - 1u == 4294967295u && 2654435761u * 3u == 3668339987u, "wraps as u32");
 $::static_assert(sizeof(0.5f) == 4 && 0x1p3f == 8.0f && 1e2F == 100.0f && 0x1f == 31, "f32");
+$::static_assert(0x1.8f == 1.55859375 && sizeof(0x1.8f) == 8, "f is a digit before the exponent");
 $::static_assert(true && !false && sizeof(true) == 1 && true + true == 2, "constants");
 enum flags { set = true, clear = false };
 $::static_assert(set == 1 && clear == 0, "enumerators");

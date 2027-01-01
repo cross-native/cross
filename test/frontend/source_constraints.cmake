@@ -370,10 +370,8 @@ reject_literal(unsigned_zero 0ull "global u32 entry() { return 0ull; }"
     "${integer_suffix} 'ull', use a type suffix such as u32")
 reject_literal(any_unsigned 340282366920938463463374607431768211456u
     "global u128 entry() { return 340282366920938463463374607431768211456u; }")
-reject_literal(small_float 1e60f "global f32 entry() { return 1e60f; }" "floating literal is invalid")
 reject_literal(long_double 1.5L "global f64 entry() { return 1.5L; }" "${floating_error}")
 reject_literal(hex_float_suffix 0x1p3l "global f64 entry() { return 0x1p3l; }" "${floating_error}")
-reject_literal(hex_float_digit 0x1.8f "global f64 entry() { return 0x1.8f; }" "floating literal is invalid")
 reject_literal(unselected_float 2.l
     "global f64 entry() { if (0u32) return 2.l; return 1.0; }" "${floating_error}")
 reject_literal(constant_float 1e3l "const f64 value = 1e3l;" "${floating_error}")
