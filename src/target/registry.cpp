@@ -14,6 +14,7 @@
 #include "target/x86_64/target.hpp"
 
 #include <algorithm>
+#include <unordered_map>
 
 namespace cross {
 
@@ -90,6 +91,21 @@ const AbiEntry* find_abi(const TargetInfo& target, AbiId id) {
 }
 
 const RegisterEntry* find_register(const TargetInfo& target, std::string_view name) {
+    // The registered targets and their register tables are immutable.
+    static const auto indices = [] {
+        using Names = std::unordered_map<std::string_view, const RegisterEntry*>;
+        std::unordered_map<const TargetInfo*, Names> result;
+        for (const auto* info : all_targets()) {
+            auto& names = result[info];
+            names.reserve(info->registers.size());
+            for (const auto& reg : info->registers) names.emplace(reg.name, &reg);
+        }
+        return result;
+    }();
+    if (const auto index = indices.find(&target); index != indices.end()) {
+        const auto found = index->second.find(name);
+        return found == index->second.end() ? nullptr : found->second;
+    }
     for (const auto& entry : target.registers) {
         if (entry.name == name) return &entry;
     }
