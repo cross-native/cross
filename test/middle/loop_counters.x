@@ -73,7 +73,11 @@ global i32 test_main() {
         for (u32 i = 0; i < 25; ++i)
             if (pairs[2 * i] != (i < n ? bytes[i] : 77u32) || pairs[2 * i + 1] != (i < n ? 255u32 : 77u32)) return 8;
     }
-    expand_signed(pairs, bytes, -1);
+    // Below zero no pass runs, also where the rounded bound is a multiple.
+    static const i32 below[4] = {-1, -4, -7, -2147483647 - 1};
+    for (u32 i = 0; i < 50; ++i) pairs[i] = 77;
+    for (u32 i = 0; i < 4; ++i) expand_signed(pairs, bytes, below[i]);
+    for (u32 i = 0; i < 50; ++i) if (pairs[i] != 77) return 9;
     return 0;
 }
 global i32 test_entry() { return test_main(); }

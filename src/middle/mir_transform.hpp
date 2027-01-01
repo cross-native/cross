@@ -300,8 +300,11 @@ enum class ShiftWord { Either, First, Second };
 std::unordered_map<std::uint32_t, ShiftWord> wide_shift_words(
     const ManagedFunction& function, const hir::Module& module);
 
-// Inclusive unsigned bounds under the branch conditions on entry to a block.
+// Inclusive bounds under the branch conditions on entry to a block.
 std::optional<std::pair<std::uint64_t, std::uint64_t>> unsigned_bounds_on_entry(
+    const ManagedFunction& function, const hir::Module& module,
+    const DominatorTree& dominators, BlockId block, ValueId value);
+std::optional<std::pair<std::int64_t, std::int64_t>> signed_bounds_on_entry(
     const ManagedFunction& function, const hir::Module& module,
     const DominatorTree& dominators, BlockId block, ValueId value);
 

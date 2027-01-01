@@ -13,7 +13,7 @@ foreach(required CC SOURCE OUTPUT)
 endforeach()
 
 execute_process(
-    COMMAND "${CC}" -S -O2 -fno-eval-calls -target x86_64-unknown-linux-gnu
+    COMMAND "${CC}" -S -O2 -fno-eval-calls -fno-unroll-loops -target x86_64-unknown-linux-gnu
             "${SOURCE}" -o "${OUTPUT}.s"
     RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
 if(NOT status EQUAL 0)

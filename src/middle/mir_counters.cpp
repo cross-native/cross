@@ -143,6 +143,26 @@ bool select_unit_induction_exits(
     return changed;
 }
 
+// The value and all that it forms, if none of that is ever read, or nothing.
+static std::unordered_set<std::uint32_t> unread_values(
+    const ManagedFunction& function, const hir::Module& hir_module,
+    const floating::Environment& environment, const UseLists& uses, ValueId id) {
+    std::vector<ValueId> pending{id};
+    std::unordered_set<std::uint32_t> seen{id.value};
+    while (!pending.empty()) {
+        const auto current = pending.back();
+        pending.pop_back();
+        const auto& value = function.values[current.value];
+        if (is_effectful_value(value) || value.kind == ValueKind::Phi ||
+            traps_in_place(value, function, hir_module, environment)) return {};
+        for (const auto& use : uses.uses(current)) {
+            if (!use.user) return {};
+            if (seen.insert(use.user->value).second) pending.push_back(*use.user);
+        }
+    }
+    return seen;
+}
+
 // A counter that steps by one leaves its loop exactly at the bound, unless
 // the loop starts past it and runs no pass. Behind a test of its own for
 // that, the loop can test for equality, on which some targets branch without
@@ -187,14 +207,30 @@ bool test_counters_for_equality(ManagedFunction& function, const hir::Module& hi
         const auto& step = function.values[carried.value.value];
         if (step.kind != ValueKind::Binary || step.operands[0] != counter.id ||
             (step.binary != BinaryOperation::Add && step.binary != BinaryOperation::Subtract)) continue;
-        const auto stride = folded_integer_constant(function, hir_module, step.operands[1]);
+        auto stride = folded_integer_constant(function, hir_module, step.operands[1]);
         const auto minus_one = mask_to(bit_not(UInt128{}), type_bits(hir_module, counter.type));
-        if (!stride || *stride != (rises == (step.binary == BinaryOperation::Add) ? UInt128{1} : minus_one)) continue;
+        if (!stride) continue;
+        if (rises != (step.binary == BinaryOperation::Add))
+            stride = mask_to(subtract(UInt128{}, *stride), type_bits(hir_module, counter.type));
+        // A wider step meets the bound if both ends are multiples of it, as
+        // in an unrolled loop.
+        if (stride->high || !std::has_single_bit(stride->low)) continue;
+        const auto multiple = [&](ValueId id) {
+            return bit_and(known_bits(function, hir_module, id).may, UInt128{stride->low - 1}) == UInt128{};
+        };
+        if (stride->low != 1 && (!multiple(bound) || !multiple(counter.incoming[entry_side].value))) continue;
         const auto limit = folded_integer_constant(function, hir_module, bound);
         const bool to_zero = !any_bound && !rises && limit == UInt128{};
+        // Behind the exit the counter is its bound.
+        const auto exit = test.successors[1];
+        const bool alone = function.blocks[exit.value].predecessors.size() == 1;
         const auto read_by = [&](ValueId id, std::initializer_list<ValueId> readers) {
             return std::ranges::all_of(uses.uses(id), [&](const ValueUse& use) {
-                return use.user && std::ranges::find(readers, *use.user) != readers.end();
+                if (use.user && std::ranges::find(readers, *use.user) != readers.end()) return true;
+                if (use.kind == UseKind::PhiIncoming && use.block == loop.header)
+                    return definitions[use.user->value] == exit;
+                return (alone && dominators.dominates(exit, use.block)) || (use.user &&
+                    !unread_values(function, hir_module, options.floating_environment, uses, *use.user).empty());
             });
         };
         if (!any_bound && !to_zero &&
@@ -346,25 +382,9 @@ bool count_passes_down(ManagedFunction& function,
         if (!uses) uses.emplace(function);
         std::unordered_set<std::uint32_t> obsolete;
         const auto dead = [&](ValueId id) {
-            std::vector<ValueId> pending{id};
-            std::unordered_set<std::uint32_t> seen{id.value};
-            while (!pending.empty()) {
-                const auto current = pending.back();
-                pending.pop_back();
-                const auto& value = function.values[current.value];
-                if (is_effectful_value(value) || value.kind == ValueKind::Phi ||
-                    traps_in_place(value, function, hir_module, environment)) {
-                    return false;
-                }
-                for (const auto& use : uses->uses(current)) {
-                    if (!use.user) return false;
-                    if (seen.insert(use.user->value).second) {
-                        pending.push_back(*use.user);
-                    }
-                }
-            }
+            auto seen = unread_values(function, hir_module, environment, *uses, id);
             obsolete.merge(seen);
-            return true;
+            return obsolete.contains(id.value);
         };
         // What the equality edge leads to can take the bound. This makes a
         // zero-test branch profitable even when the tail needs the index.

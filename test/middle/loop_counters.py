@@ -37,6 +37,11 @@ if arch == "mips":
     text = body("expand")
     assert len(loops(text)) == 1, text
 
+# A signed counter hinders no unrolling.
+text = body("expand_signed", "-fno-tree-loop-vectorize")
+load = {"x86_64": r"\tmovzbl", "aarch64": r"\tldu?rb ", "mips": r"\tlbu\t", "powerpc": r"\tlbzu? "}[arch]
+assert len(re.findall(load, text)) > 2, text
+
 # The counter tests itself for zero.
 if arch in ("x86_64", "aarch64"):
     text = loops(body("expand_signed", "-fno-tree-loop-vectorize", "-fno-unroll-loops"))[-1]

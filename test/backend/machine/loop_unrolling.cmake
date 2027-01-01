@@ -62,8 +62,8 @@ extract_function("${pair_assembly}" unroll_add_read unrolled_add_read)
 extract_function("${unrolled_assembly}" unroll_masked_read
                  unrolled_masked_read)
 extract_function("${unrolled_assembly}" unroll_store unrolled_store)
-if(scalar_power MATCHES "addq[\t ]+[$]4" OR
-   NOT unrolled_power MATCHES "addq[\t ]+[$]4" OR
+if(scalar_power MATCHES "(add|sub)q[\t ]+[$]4" OR
+   NOT unrolled_power MATCHES "(add|sub)q[\t ]+[$]4" OR
    NOT unrolled_power MATCHES "andq[\t ]+[$]-4" OR
    NOT unrolled_sequence MATCHES "andq[\t ]+[$]-4")
     message(FATAL_ERROR

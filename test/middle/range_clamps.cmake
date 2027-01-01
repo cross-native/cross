@@ -18,7 +18,7 @@ endfunction()
 
 foreach(mode default no-if-conversion no-machine-combine no-compare-select-fusion
              no-machine-dce no-combine-addresses)
-    set(CC_FLAGS -O2 -fno-eval-calls)
+    set(CC_FLAGS -O2 -fno-eval-calls -fno-unroll-loops)
     if(NOT mode STREQUAL "default")
         list(APPEND CC_FLAGS "-f${mode}")
     endif()

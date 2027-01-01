@@ -4864,6 +4864,15 @@ std::optional<std::pair<std::uint64_t, std::uint64_t>> unsigned_bounds_on_entry(
     return std::nullopt;
 }
 
+std::optional<std::pair<std::int64_t, std::int64_t>> signed_bounds_on_entry(
+    const ManagedFunction& function, const hir::Module& module,
+    const DominatorTree& dominators, BlockId block, ValueId value) {
+    RangeContext context(function, module, dominators);
+    assume_dominating_edges(context, function, dominators, block);
+    if (const auto bounds = context.bounds(value)) return std::pair{bounds->smin, bounds->smax};
+    return std::nullopt;
+}
+
 std::optional<unsigned> range_bounded_passes(
     const ManagedFunction& function, const hir::Module& hir_module,
     const DominatorTree& dominators, BlockId preheader, BlockId header,

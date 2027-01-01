@@ -305,7 +305,7 @@ endforeach()
 foreach(source ../language/semantics/subscripts interleaved)
     set(control "")
     if(source MATCHES "subscripts")
-        set(control -fno-tree-loop-vectorize)
+        set(control -fno-tree-loop-vectorize -fno-unroll-loops)
     endif()
     execute_process(COMMAND "${CC}" -S -target aarch64-none-elf -O2 -ffp-contract=off ${control}
         "${CMAKE_CURRENT_LIST_DIR}/${source}.x" -o -

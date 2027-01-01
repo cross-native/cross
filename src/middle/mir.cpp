@@ -1246,9 +1246,12 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             [&](ManagedFunction& function,
                 FunctionAnalysisManager& analyses) {
                 const auto& cpu = function.processor(subtarget);
+                // Flags of the subtraction tell zero, or a branch does.
+                const auto& costs = cpu.target().cost_model;
                 const bool down = count_passes_down(
                            function, hir_module, analyses.loops().canonical_loops(),
-                           native && options.compare_branch_fusion && cpu.target().cost_model.cheaper_zero_branch,
+                           native && options.compare_branch_fusion &&
+                               (costs.cheaper_zero_branch || !(costs.equality_branch || costs.count_register)),
                            options.floating_environment);
                 const bool walking = native &&
                     count_byte_walks(function, hir_module, cpu, options, analyses.loops());

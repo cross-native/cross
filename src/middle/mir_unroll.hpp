@@ -25,12 +25,14 @@ struct UnrollLoopPattern {
     ValueId bound;
     std::vector<ValueId> phis;
     std::vector<ValueId> header_values;
+    // The bound may be negative, and no pass runs then.
+    bool signed_bound{};
 };
 
 std::optional<UnrollLoopPattern> find_unrollable_loop(
     const ManagedFunction& function, const hir::Module& hir_module,
     const CanonicalLoop& loop, const std::vector<std::optional<BlockId>>& definitions,
-    const TargetInfo* vector_target = nullptr);
+    const TargetInfo* vector_target = nullptr, bool signed_bound = false);
 
 bool ordinary_load_kind(ValueKind kind);
 

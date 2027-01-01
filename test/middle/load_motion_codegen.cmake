@@ -14,7 +14,7 @@ endforeach()
 
 function(compile name)
     execute_process(
-        COMMAND "${CC}" -S -fno-eval-calls ${ARGN} "${SOURCE}" -o "${OUTPUT}-${name}.s"
+        COMMAND "${CC}" -S -fno-eval-calls -fno-unroll-loops ${ARGN} "${SOURCE}" -o "${OUTPUT}-${name}.s"
         RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
     if(NOT status EQUAL 0)
         message(FATAL_ERROR "${name} compilation failed\n${stdout}\n${stderr}")

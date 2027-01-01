@@ -176,6 +176,7 @@ void check_zero_branch_cost() {
     )", options, diagnostics);
     for (bool cheaper : {false, true}) {
         target.cost_model.cheaper_zero_branch = cheaper;
+        target.cost_model.equality_branch = !cheaper;
         auto hir = hir::build(program, options, target, diagnostics);
         auto module = mir::lower_managed(hir, *selected, options, diagnostics);
         mir::optimize(module, hir, *selected, options, diagnostics);

@@ -114,7 +114,7 @@ std::vector<SharedMaskedInduction> find_shared_masked_inductions(
 std::optional<UnrollLoopPattern> find_unrollable_loop(
     const ManagedFunction& function, const hir::Module& hir_module,
     const CanonicalLoop& loop, const std::vector<std::optional<BlockId>>& definitions,
-    const TargetInfo* vector_target) {
+    const TargetInfo* vector_target, bool signed_bound) {
     if (loop.blocks.size() < 2 ||
         std::any_of(function.labels.begin(), function.labels.end(),
                     [&](const ManagedLabel& label) {
@@ -130,13 +130,14 @@ std::optional<UnrollLoopPattern> find_unrollable_loop(
         return std::nullopt;
     }
     const auto& condition = function.values[terminator.value->value];
-    if (condition.kind != ValueKind::Binary ||
-        condition.binary != BinaryOperation::UnsignedLess ||
-        condition.operands.size() != 2) {
+    if (condition.kind != ValueKind::Binary || condition.operands.size() != 2) {
         return std::nullopt;
     }
     const auto index = condition.operands[0];
     const auto bound = condition.operands[1];
+    signed_bound &= condition.binary == BinaryOperation::SignedLess &&
+                    function.values[bound.value].kind != ValueKind::ConstantInteger;
+    if (!signed_bound && condition.binary != BinaryOperation::UnsignedLess) return std::nullopt;
     const auto& induction = function.values[index.value];
     if (induction.kind != ValueKind::Phi ||
         !integer_type(hir_module, induction.type)) {
@@ -315,7 +316,7 @@ std::optional<UnrollLoopPattern> find_unrollable_loop(
                              std::move(body_blocks), std::move(body_values),
                              index, bound,
                              std::move(phis),
-                             std::move(header_values)};
+                             std::move(header_values), signed_bound};
 }
 
 namespace {
@@ -338,6 +339,8 @@ bool unroll_loop(ManagedFunction& function,
         has_full_unroll_groups(function.values[pattern.bound.value], factor);
     const bool rounding_mask = std::has_single_bit(factor);
     if (!rounding_mask && !full_groups) return false;
+    // A negative bound rounds down and is still below the first index.
+    reuse_limit &= !pattern.signed_bound;
     const auto& old_header = function.blocks[pattern.loop.header.value];
     const auto& old_body = function.blocks[pattern.body.value];
     const auto condition_id = *old_header.terminator.value;
@@ -818,7 +821,8 @@ bool unroll_loop(ManagedFunction& function,
     guard.location = header.location;
     guard.type = condition_type;
     guard.kind = ValueKind::Binary;
-    guard.binary = affine_exit ? BinaryOperation::NotEqual : BinaryOperation::UnsignedLess;
+    guard.binary = affine_exit ? BinaryOperation::NotEqual : pattern.signed_bound ? BinaryOperation::SignedLess
+                                                            : BinaryOperation::UnsignedLess;
     guard.operands = {state.at(test_induction.value),
                       affine_exit ? *affine_main_limit : unrolled_limit};
     const auto guard_id = append_value(header.values, std::move(guard));
@@ -1048,7 +1052,8 @@ bool unroll_loop(ManagedFunction& function,
             function.effects[exit_effect.value].incoming = {{body_id, current_effect}};
         } else {
             ManagedValue enough = function.values[guard_id.value];
-            enough.binary = BinaryOperation::UnsignedGreaterEqual;
+            enough.binary = pattern.signed_bound ? BinaryOperation::SignedGreaterEqual
+                                                 : BinaryOperation::UnsignedGreaterEqual;
             enough.operands = {bound, factor_id};
             header.terminator.value = append_value(preheader_values, std::move(enough));
             exit.predecessors.push_back(body_id);
@@ -1296,6 +1301,11 @@ UnrollPrice price_unroll(const ManagedFunction& function, const hir::Module& mod
         short_trips = {static_cast<unsigned>(bounds->first), static_cast<unsigned>(bounds->second)};
         trips = (short_trips->first + short_trips->second) / 2;
         estimated = false;
+    } else if (const auto range = loop.signed_bound
+                   ? signed_bounds_on_entry(function, module, dom, loop.loop.preheader, loop.bound) : std::nullopt;
+               range && range->second < 2 * static_cast<std::int64_t>(trips)) {
+        // A signed bound that is known to be small mostly counts a few.
+        trips = 0;
     }
     if (!exact && !counts.empty()) {
         const auto entries = counts[loop.loop.preheader.value].executions;
@@ -1401,7 +1411,8 @@ void unroll_loops(ManagedFunction& function,
         if (function.blocks[loop.header.value].copies_priced) continue;
         const auto pattern =
             find_unrollable_loop(function, hir_module, loop, definitions,
-                                 load_latency ? &subtarget.target() : nullptr);
+                                 load_latency ? &subtarget.target() : nullptr,
+                                 options.optimize_for == OptimizationGoal::Speed);
         if (!pattern || pattern->body_values.empty() || pattern->body_values.size() > 48) continue;
         if (!counts.empty() && std::max(counts[pattern->body.value].executions,
                                         counts[loop.preheader.value].executions) < growth_threshold) continue;
@@ -1504,9 +1515,10 @@ void unroll_loops(ManagedFunction& function,
             }
             if (options.peel_loops && selected_factor == 2 &&
                 function.blocks[pattern->exit.value].predecessors.size() == 1 &&
-                function.values[function.blocks[pattern->loop.header.value]
-                                    .terminator.value->value].binary ==
-                    BinaryOperation::UnsignedLess) {
+                is_comparison(function.values[function.blocks[pattern->loop.header.value]
+                                                  .terminator.value->value].binary) &&
+                function.values[function.blocks[pattern->loop.header.value].terminator.value->value].binary !=
+                    BinaryOperation::NotEqual) {
                 const BlockId entry{
                     static_cast<std::uint32_t>(function.blocks.size() - 1U)};
                 // The scalar tail takes zero or one pass at factor two.
