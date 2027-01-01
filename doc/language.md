@@ -103,8 +103,8 @@ typedef u32 u32x4 [[vector_size(16)]];   // four u32 lanes
 ```
 
 An enumeration uses `i32` unless `[[underlying(T)]]` selects another integer.
-Atomic objects are written `T [[atomic]]`, and an address space
-`T [[address_space(N)]] *`. Records support `[[packed]]`. `[[aligned(N)]]`
+Write an [atomic object](#atomics) as `T [[atomic]]` and an address space
+as `T [[address_space(N)]] *`. Records support `[[packed]]`. `[[aligned(N)]]`
 raises the alignment of an object, record, or member, and sets the alignment
 of a typedef, which may also lower it, as GCC's typedef `aligned` does. A
 typedef's request applies to storage of its type: every object, member, array
@@ -251,6 +251,45 @@ global u32 set_entry() {
     return p->value;
 }
 ```
+
+### Pointer casts and byte buffers
+
+A pointer cast changes neither alignment nor effective type. To read a
+word in native byte order from a byte array, even at an unaligned offset,
+copy its bytes into a word. For a store, swap the source and destination.
+
+```x
+global u64 read_word(const u8 *p) {
+    u64 word;
+    $::memcpy(&word, p, sizeof(word));
+    return word;
+}
+```
+
+### Atomics
+
+Ordinary reads and assignments of atomic objects are sequentially
+consistent. Use `$::atomic_load` and `$::atomic_store` to choose an order.
+Here a reader that sees the release store can read the data published
+before it. The writer publishes once and leaves the data unchanged.
+
+```x
+static u32 value;
+static u32 [[atomic]] ready;
+
+global void publish(u32 n) {
+    value = n;
+    $::atomic_store(&ready, 1u, $::memory::release);
+}
+
+global u32 wait_for_value() {
+    while (!$::atomic_load(&ready, $::memory::acquire)) {}
+    return value;
+}
+```
+
+See [Atomic and concurrent access](spec.md#atomic-and-concurrent-access)
+for the other orders and operations.
 
 ### Byte order
 
@@ -1216,6 +1255,37 @@ written on a declaration takes precedence. Regions nest and create no scope:
 }
 ```
 
+### Calling C
+
+Omit `extern` on a C prototype. Use `global` on a definition that C calls
+by name. The callback, its function pointer type and `qsort` below all
+use the C ABI. On x86-64 Linux, `size_t` is `uptr`, the type of `sizeof`.
+The example sorts a nonempty array and returns its first struct by value.
+
+```x
+struct item { u32 key, value; };
+
+[[abi("sysv_abi")]] {
+    typedef i32 (*compare)(const void *, const void *);
+    void qsort(void *base, uptr count, uptr size, compare cmp);
+
+    static i32 by_key(const void *a, const void *b) {
+        u32 x = ((const struct item *)a)->key;
+        u32 y = ((const struct item *)b)->key;
+        return (x > y) - (x < y);
+    }
+
+    global struct item sort_items(struct item *items, uptr count) {
+        qsort(items, count, sizeof(*items), by_key);
+        return items[0];
+    }
+}
+```
+
+Compile with `cc -c items.x -o items.o` and link with the C driver,
+for example `gcc -no-pie main.c items.o -o program`. For a variadic
+definition, see [Functions and parameters](#functions-and-parameters).
+
 The format checkers built into `cc` check calls of C's printf and scanf
 families: with `-Wformat`, which `-Wall` enables, each call with a literal
 format is checked against the C types of the function's ABI, so `%ld` takes
@@ -1235,6 +1305,8 @@ global f64 parse(in const u8 *text) {
     return value;
 }
 ```
+
+### Manual locations
 
 Parameters and results can also be pinned to registers, which is useful for
 assembly interfaces (x86-64):

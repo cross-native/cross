@@ -65,6 +65,11 @@ build/bin/ld -static -e _start args.o -o args
 ./args red blue
 ```
 
+To [call C or export a function to C](doc/language.md#calling-c), select
+the platform ABI for the whole file or for individual declarations.
+For a C byte array, see
+[Pointer casts and byte buffers](doc/language.md#pointer-casts-and-byte-buffers).
+
 ## Documentation
 
 - [doc/install.md](doc/install.md): building, configuration, and tests.
