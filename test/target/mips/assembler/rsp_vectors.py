@@ -171,3 +171,8 @@ global void gather(in i16 *p, in i16 *q, in V *dst) {
 }
 ''')
 assert asm.count('\tldv\t') == 4 and '\tvor\t' not in asm, asm
+
+asm = compile_vectors('''
+global V broadcast(in i16 x) { return (V)x; }
+''')
+assert asm.count('\tmtc2\t') == 1 and re.search(r'\tvor\t[^\n]*,8\n', asm), asm

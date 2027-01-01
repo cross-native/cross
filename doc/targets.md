@@ -1397,6 +1397,8 @@ can use the element selector directly. So can a lane list such as
 `{x[2],x[2],x[2],x[2],x[6],x[6],x[6],x[6]}`. The compiler can exchange
 the inputs of a commutative operation to use a selector. Broadcast
 constants share 16-byte vectors in the read-only part of DMEM.
+A scalar broadcast can use one `mtc2` and a `vor` with a zero vector.
+When the low accumulator must survive, separate transfers preserve it.
 Load the linked data image even for code without named global objects.
 
 Whole vectors use `lqv` and `sqv`. A pointer to a vector typedef with

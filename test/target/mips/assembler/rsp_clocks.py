@@ -60,6 +60,10 @@ for kernel in ('resample', 'matrix'):
 # Executed words, issue clocks, scalar, vector and memory waits in the
 # reference traces. The break is included and the dead return is not.
 for name, reference, body in [
+    ('broadcast', None, 'i16 n=(i16)p[1]; a=(V)n; b=v[1]; b[3]=n; q[0]=a; q[1]=b; d[1]=b[5]+7;'),
+    ('product', None, 'd[0]=p[0]*p[1];'),
+    ('constant', None, 'q[0]=(V)0; q[1]=(V)123; q[2]=v[0]*v[1]+v[0][3];'),
+    ('gather', None, 'i16 *s=(i16 *)256; a=(V){s[0],s[1],s[2],s[3],s[6],s[7],s[9],s[15]}; q[0]=a;'),
     ('load', (7, 8, 1, 0, 0), 'd[0] = p[0]+p[1];'),
     ('move', (10, 16, 3, 3, 0), 'a = v[0]; $::_mtc2(p[0],a,4); $::_mfc2(x,a,4); d[1] = x+1;'),
     ('partial', (6, 8, 0, 2, 0), '$::_lsv(a,0,v[0]); $::_lsv(a,2,v[1]); $::_ssv(a,2,q[0]);'),
@@ -86,6 +90,9 @@ global void run() {
 }
 ''')
     check(source, reference)
+    if reference is None:
+        for flag in ('-fno-schedule-insns', '-fno-schedule-insns2'):
+            check(source, None, flag)
 
 
 # With both schedulers disabled the fourth load targets v8 just

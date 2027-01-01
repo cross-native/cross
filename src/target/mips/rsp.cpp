@@ -658,6 +658,18 @@ private:
     }
 
     std::optional<ValueId> select(const ManagedValue& v) {
+        if (v.kind == K::Splat && !(pending_ & Low) && !constant(v.id) && !element(v.id)) {
+            // Broadcast one transfer. VOR writes ACC_LO, so leave a
+            // live sum to the preserving expansion after allocation.
+            ManagedValue empty;
+            empty.kind = K::Undefined;
+            empty.type = vec_;
+            const auto base = out_.instruction(std::move(empty));
+            const auto x = out_.cast(word_, v.operands.front(), C::ZeroExtend);
+            const auto lane = issue(instruction("mtc2"), vec_, {x, base, out_.constant(word_, 0)});
+            const auto zero = scale(0);
+            return issue(instruction("vor"), vec_, {zero, lane, out_.constant(word_, 8)});
+        }
         if (v.kind == K::Select) return choice(v);
         if (v.kind == K::Unary) {
             const auto x = v.operands.front();

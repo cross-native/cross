@@ -277,6 +277,10 @@ bool MachineLowerer::scheduling_barrier(const machine::Instruction& instruction)
     // registry instruction forms, keeps its order with loads and other
     // such operations through dependencies instead.
     if (ordered_stores_ && ordered_store(instruction)) return false;
+    if (instruction.opcode == Opcode::RspSplat && instruction.operands.empty() &&
+        latency_schedules_ && !naked_ && pair_schedule(subtarget_) &&
+        instruction.uses.front().kind == machine::RegisterKind::Physical && !instruction.uses.front().id &&
+        instruction.defs.front().kind == machine::RegisterKind::Virtual) return false;
     if (latency_schedules_ && !naked_ && subtarget_.has_feature(Feature::Rsp) &&
         pair_schedule(subtarget_) && instruction.opcode == Opcode::Machine &&
         !instruction.patch && !instruction.is_volatile_access && instruction.clobbers.empty()) {
@@ -369,9 +373,12 @@ unsigned MachineLowerer::estimated_latency(const machine::Instruction& instructi
     if (subtarget_.has_feature(Feature::Rsp)) {
         if (bits == 128 && instruction.may_load && opcode != Opcode::Machine)
             return subtarget_.latency(*find_instruction_cost(subtarget_.target(), "lqv"));
-        if (opcode == Opcode::RspExtract || opcode == Opcode::RspInsert || opcode == Opcode::RspSplat)
-            return subtarget_.latency(*find_instruction_cost(subtarget_.target(),
-                opcode == Opcode::RspExtract ? "mfc2" : "mtc2"));
+        if (opcode == Opcode::RspExtract || opcode == Opcode::RspInsert || opcode == Opcode::RspSplat) {
+            const bool zero = opcode == Opcode::RspSplat &&
+                instruction.uses.front().kind == machine::RegisterKind::Physical && !instruction.uses.front().id;
+            const auto op = zero ? "vxor" : opcode == Opcode::RspExtract ? "mfc2" : "mtc2";
+            return subtarget_.latency(*find_instruction_cost(subtarget_.target(), op));
+        }
     }
     if (const auto latency = load_latency(subtarget_, instruction)) {
         return latency;
@@ -563,7 +570,7 @@ unsigned MachineLowerer::estimated_issue(const machine::Instruction& instruction
     case Opcode::Machine: {
         const auto index = std::get<machine::ImmediateOperand>(instruction.operands.front()).value;
         const auto feature = subtarget_.target().instructions.at(index).feature;
-        if (feature != "mmi" && feature != "vu0") return 1U;
+        if (feature != "mmi" && feature != "vu0" && feature != "rsp") return 1U;
         const auto opcode = subtarget_.target().form_instructions.at(index);
         return std::max(1U, subtarget_.instruction_cost(opcode).issue);
     }
@@ -660,7 +667,7 @@ namespace {
 // input, but only its explicit sources have to be ready.
 struct ValueIssue {
     IssueClass kind{IssueClass::Alu};
-    unsigned latency{}, interval{}, reads{}, writes{};
+    unsigned latency{}, interval{}, reads{}, writes{}, repeats{1};
     bool load{}, store{}, copy{};
     std::vector<std::size_t> inputs;
 };
@@ -686,9 +693,13 @@ public:
             for (auto input : op.inputs) ready_[i] = std::max(ready_[i], ready_[input]);
             return;
         }
-        const auto time = start(i);
+        auto time = start(i);
         if (time.paired) ready_[last_] += time.at + 1 - pipes_.cycle();
         pipes_.issue(op.kind, time, op.interval, op.load, op.store);
+        for (unsigned n = 1; n < op.repeats; ++n) {
+            time = pipes_.start(op.kind, 0, true, op.store);
+            pipes_.issue(op.kind, time, op.interval, op.load, op.store);
+        }
         ready_[i] = time.at + op.latency;
         last_ = i;
     }
@@ -812,18 +823,27 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
                 };
                 op.reads = mask(form.implicit_reads);
                 op.writes = mask(form.implicit_writes);
-                for (unsigned i = 0; i < last_access.size(); ++i) {
-                    if (!((op.reads | op.writes) & (1U << i))) continue;
-                    if (last_access[i]) dependencies.insert(*last_access[i]);
-                    last_access[i] = index;
+            } else if (word.opcode == Opcode::RspSplat && !op.load) {
+                if (word.uses.front().kind == machine::RegisterKind::Physical && !word.uses.front().id) {
+                    op.kind = IssueClass::Cop2;
+                    op.writes = 1U << 2; // VXOR writes ACC_LO.
+                } else {
+                    op.kind = IssueClass::Move2;
+                    op.repeats = 8;
                 }
-            } else if (word.opcode == Opcode::RspInsert || word.opcode == Opcode::RspExtract ||
-                       word.opcode == Opcode::RspSplat) op.kind = IssueClass::Move2;
+            } else if (word.opcode == Opcode::RspInsert || word.opcode == Opcode::RspExtract) {
+                op.kind = IssueClass::Move2;
+            }
+            for (unsigned i = 0; i < last_access.size(); ++i) {
+                if (!((op.reads | op.writes) & (1U << i))) continue;
+                if (last_access[i]) dependencies.insert(*last_access[i]);
+                last_access[i] = index;
+            }
             if (op.kind == IssueClass::Move2 && PairIssue(subtarget_).cost(IssueClass::MoveAccess))
                 op.load = op.store = true;
             for (std::size_t i = 0; i < word.uses.size(); ++i) {
                 const auto use = word.uses[i];
-                if (use.kind != machine::RegisterKind::Virtual ||
+                if (use.kind != machine::RegisterKind::Virtual || (word.opcode == Opcode::RspInsert && !i) ||
                     std::ranges::any_of(word.ties, [&](auto tie) { return tie.use == i; })) continue;
                 if (const auto it = definition.find(use.id); it != definition.end())
                     op.inputs.push_back(it->second);

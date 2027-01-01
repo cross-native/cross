@@ -52,6 +52,9 @@ for left, right in [('x', 'y'), ('a', 'b')]:
              [(f'{t} ? z : x', f'{t} ? z : x') for t in tests] +
              [(f'{t} ? {left} : {right}', f'{t} ? {left} : {right}') for t in tests[2:]] +
              [('x ? y : z', 'x ? y : z')], expect=['vlt', 'vge', 'veq', 'vne', 'vmrg'])
+exercise('broadcast', [('(V)n', 'n'), ('(V)m', 'm'), ('(V)(i16)(n^m)', 'sx(n^m)')],
+         '    i16 n=*(i16 *)512, m=*(i16 *)514;\n',
+         '        int n=sample(512), m=sample(514);\n')
 exercise('interleave', [('p', 'x*y'), ('m', 'x < z ? y : z'),
                          ('r', 'clip(((int64_t)x*y+(int64_t)z*x+16384)>>15)'),
                          ('hi', 'acc >> 32'), ('md', 'acc >> 16'), ('lo', 'acc')], '''
