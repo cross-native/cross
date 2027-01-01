@@ -75,6 +75,13 @@ global volatile u32 input = 0x12345678u32;
     *b = (u16)(x - y);
 }
 
+struct Choice { u8 tag : 7; u8 enabled : 1; u32 yes; u32 no; };
+
+[[noinline]] global u32 choose_field(const struct Choice *p) {
+    if (p->enabled) return p->yes;
+    return p->no;
+}
+
 global i32 test_main() {
     u32 x = input;
     if (scaled(x, 4) != 0x12345698 || reverse(x, 3) != 0x01234564) return 1;
@@ -105,5 +112,11 @@ global i32 test_main() {
     if (above(2047) != 1 || above(2048) != 5 || above(-1) != 1) return 22;
     if (below(-2048) != 5 || below(-2047) != 1 || below(2147483647) != 1) return 23;
     if (within(65535) != 5 || within(65536) != 1 || within(0xffffffffu32) != 1) return 24;
+    struct Choice choice = {0};
+    choice.yes = 17;
+    choice.no = 23;
+    if (choose_field(&choice) != 23) return 25;
+    choice.enabled = 1;
+    if (choose_field(&choice) != 17) return 26;
     return different(x, x) != 2 || different(x, 0) != 17;
 }

@@ -393,6 +393,11 @@ skipped path against the tuned CPU's `branch-penalty` and gives additional
 weight to instructions saved when optimizing for size. An explicit
 `-fif-conversion-limit` also caps the number of guarded instructions.
 
+With `-fcompare-branch-fusion`, an A32 or T32 shift can set the flags
+for a following test against zero, including a test of a bit-field.
+A copy that shares the source register can retain its debug location
+without interrupting this combination.
+
 In T32, the compiler groups up to four instructions with the
 same or opposite conditions under one `it`. A branch or a change to the
 condition flags ends the group. With `-fcompare-branch-fusion`, short

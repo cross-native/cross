@@ -1233,14 +1233,20 @@ private:
         const auto* zero = std::get_if<machine::ImmediateOperand>(&i.operands[1]);
         return i.opcode == Op::Cmp && i.uses.size() == 1 && zero && !zero->value;
     }
+    // A coalesced copy can leave its destination on a debug record.
+    // That describes a value to the debugger without writing a register.
+    static bool defines(const Instruction& i, Register r) {
+        return i.opcode != Op::DebugAnchor && mentions(i.defs, r);
+    }
     bool neutral(const Instruction& i) const {
+        if (i.opcode == Op::DebugAnchor) return true;
         return i.kind == machine::InstructionKind::Target && i.clobbers.empty() &&
-               (i.opcode.empty() || i.opcode == Op::DebugAnchor || i.opcode == Op::Literal || i.opcode == Op::Vliteral ||
+               (i.opcode.empty() || i.opcode == Op::Literal || i.opcode == Op::Vliteral ||
                 opcode(i.opcode) >= Op::Mov) && !mentions(i.uses, flags) && !mentions(i.defs, flags);
     }
     // The operation that forms `input` and whose flags would stand at `end`.
     std::optional<std::size_t> source(const std::vector<Instruction>& code, std::size_t end, Register input) const {
-        while (end && neutral(code[end - 1]) && !mentions(code[end - 1].defs, input)) --end;
+        while (end && neutral(code[end - 1]) && !defines(code[end - 1], input)) --end;
         if (!end) return {};
         const auto& i = code[end - 1];
         if (!neutral(i) || !straight_line(i) || i.defs.size() != 1 || i.defs[0] != input ||
@@ -1259,7 +1265,7 @@ private:
                     : predicate_condition(i);
                 if (!cc || *cc > Ne) return false;
             }
-            if (mentions(i.defs, flags) && !predicate_condition(i)) break;
+            if (defines(i, flags) && !predicate_condition(i)) break;
         }
         return true;
     }
@@ -1273,7 +1279,7 @@ private:
         if (block.id == f_.entry || block.predecessors.empty() || k + 1 >= code.size() || !zero_test(code[k]) ||
             std::ranges::any_of(f_.labels, [&](const auto& label) { return label.block == block.id; })) return;
         const auto input = code[k].uses.front();
-        if (std::ranges::any_of(std::span(code).first(k), [&](const auto& i) { return mentions(i.defs, input); })) return;
+        if (std::ranges::any_of(std::span(code).first(k), [&](const auto& i) { return defines(i, input); })) return;
         const bool zero = reads_zero(code, k + 1);
         unsigned others = 0;
         for (const auto id : block.predecessors) {
