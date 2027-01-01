@@ -7,6 +7,7 @@
 #include "common/options.hpp"
 #include "middle/abi_value.hpp"
 #include "middle/mir_call_fields.hpp"
+#include "middle/mir_cleanup.hpp"
 #include "middle/mir_float_scale.hpp"
 #include "middle/mir_shared_float.hpp"
 #include "middle/mir_profile.hpp"
@@ -503,6 +504,17 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
         const auto words = [&](hir::TypeId type) { return (type_bits(hir, type) + word - 1) / word; };
         const auto operand_registers = cpu.target().cost_model.integer_operand_registers;
         const bool limited = operand_registers && operand_registers(cpu);
+        // Inlining can leave an invariant divisor behind a cycle of
+        // loop phis. Expose the incoming constant before counting uses.
+        if (word_divide && options.tree_copy_prop && options.tree_ccp &&
+            std::ranges::any_of(function.values, [&](const auto& v) {
+                if (!division_result(v) || hir::is_floating(hir, v.type) || type_bits(hir, v.type) != word)
+                    return false;
+                const auto& rhs = function.values[v.operands[1].value];
+                return rhs.kind == ValueKind::Phi || (rhs.kind == ValueKind::Cast &&
+                    function.values[rhs.operands.front().value].kind == ValueKind::Phi);
+            }))
+            propagate_trivial_copies(function, hir);
         // Fold before a shared call hides constant inputs. In particular,
         // an expression such as 1 << k can turn a wide remainder into a mask.
         if (options.tree_ccp && std::ranges::any_of(function.values, [&](const auto& v) {

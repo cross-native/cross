@@ -234,3 +234,23 @@ if arch == "arm":
     for cpu in [("-march=armv5te",), ("-march=armv4t", "-mthumb")]:
         text = compile_source("-Os", *cpu)
         assert "__cross_div_u32" not in text and text.count("umull ") == 2
+
+    # A constant divisor can reach the use through several loop phis.
+    source.write_text("""
+static u32 width(const u32 x) { return 1; }
+global u32 steps(u32* a, u32 n) {
+    const u32 w = width(n);
+    u32 total = 0;
+    while (n) {
+        u32 y = *a;
+        while (y) {
+            if (y & 1) total += y / w + n / w;
+            y >>= 1;
+        }
+        a += 1;
+        n -= 1;
+    }
+    return total;
+}
+""")
+    assert "__cross_div_u32" not in compile_source("-Os", "-march=armv5te")
