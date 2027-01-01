@@ -1639,6 +1639,54 @@ void place_literals(machine::Function& f, unsigned& label, bool blx, Encoding en
     }
 }
 
+// A short two-way choice nested in one arm (for example, a clamp)
+// can end up after the loop with a long edge out and two jumps back.
+// Keep both tests together and let the last arm fall into the join.
+void place_short_choices(machine::Function& f) {
+    using machine::InstructionKind;
+    if (f.layout.size() < 5 || !f.labels.empty() || f.frame.regional() || !f.frame.components.empty()) return;
+    using Id = machine::BlockId;
+    std::vector<bool> placed(f.blocks.size());
+    const auto small = [](const auto& b) {
+        return std::ranges::count_if(b.instructions, [](const auto& i) { return i.opcode != Op::DebugAnchor; }) <= 4;
+    };
+    const auto arm = [&](Id id, Id join) {
+        const auto& b = f.blocks[id.value];
+        return !placed[id.value] && b.predecessors.size() == 1 && b.successors.size() == 1 && b.successors.front() == join &&
+               !b.instructions.empty() && b.instructions.back().kind == InstructionKind::Branch &&
+               small(b);
+    };
+    std::vector<Id> order;
+    order.reserve(f.layout.size());
+    for (std::size_t n = 0; n < f.layout.size(); ++n) {
+        const auto id = f.layout[n];
+        if (placed[id.value]) continue;
+        order.push_back(id);
+        placed[id.value] = true;
+        const auto& head = f.blocks[id.value];
+        if (n + 2 >= f.layout.size() || head.successors.size() != 2 || head.instructions.empty() ||
+            head.instructions.back().kind != InstructionKind::ConditionalBranch) continue;
+        const auto first = f.layout[n + 1], join = f.layout[n + 2];
+        if (placed[join.value] || !arm(first, join) || std::ranges::find(head.successors, first) == head.successors.end()) continue;
+        const auto other = head.successors[0] == first ? head.successors[1] : head.successors[0];
+        const auto& test = f.blocks[other.value];
+        if (placed[other.value] || test.cold != head.cold || test.predecessors.size() != 1 || test.successors.size() != 2 ||
+            test.instructions.empty() || !small(test) ||
+            test.instructions.back().kind != InstructionKind::ConditionalBranch) continue;
+        auto left = test.successors[0], right = test.successors[1];
+        if (left == join) std::swap(left, right);
+        if (left == right || !arm(left, join) || (right != join && !arm(right, join))) continue;
+        order.insert(order.end(), {other, left, first});
+        placed[other.value] = placed[left.value] = placed[first.value] = true;
+        if (right != join) {
+            order.push_back(right);
+            placed[right.value] = true;
+        }
+        ++n;
+    }
+    if (order.size() == f.layout.size()) f.layout.swap(order);
+}
+
 } // namespace
 
 void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptions& options,
@@ -1656,6 +1704,8 @@ void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
         floating_transfers(f, encoding);
     if (cpu.has_feature("vfpv3")) group_lanes(f, cpu.has_feature("neon"));
     const bool saved_link = encoding.t16 && thumb_link_branches(f, cpu, options);
+    const bool reorder = !naked && options.reorder_blocks && options.register_allocation;
+    if (reorder) place_short_choices(f);
     words.run();
     if (encoding.t16) {
         if (options.peephole2 && options.register_allocation) {
@@ -1665,7 +1715,7 @@ void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
         return_from_stack(f, true);
         thumb1_words(f, words.next_label, cpu, options, diagnostics);
         place_literals(f, words.next_label, true, encoding, options.position_independent);
-        thumb1_branches(f, temp, options.position_independent, saved_link, compact);
+        thumb1_branches(f, temp, options.position_independent, saved_link, compact || reorder);
         return;
     }
     if (Encoding::v7(cpu) && options.machine_combine) constants(f, compact);
@@ -1678,7 +1728,7 @@ void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
     duplicate_dispatch(f, cpu, options);
     const bool hardware = native::interfaces::abi_model(f.abi, cpu.target())->interrupt_return != InterruptReturn::Ordinary;
     if (!hardware) predicate_arms(f, cpu, options);
-    if (options.reorder_blocks && options.register_allocation && !naked && options.optimize_for == OptimizationGoal::Speed)
+    if (reorder && options.optimize_for == OptimizationGoal::Speed)
         copy_tests(f);
     if (options.peephole2 && options.compare_branch_fusion && options.register_allocation && !naked)
         ZeroTests(f, encoding).run();

@@ -56,6 +56,7 @@ def streams():
     plain = check(path, "-O2")
     body = lambda name: plain.split(name + ":")[1].split(".size")[0]
     assert "stmia " in body("fill") and "!,{" in body("fill")
+    assert body("clamp").rfind("cmp ") < body("clamp").index("strh ")
     assert "bmi " in body("extract")
     assert body("advance").count("mov") <= 1
     assert "ands " not in body("filter") and "uxtb " not in body("filter")
@@ -244,6 +245,8 @@ global i32 test_main() {
     return 0;
 }
 """)
+fast = check(compact, "-O2", "-fno-eval-calls")
+assert ".branch." not in fast.split("\nnear:")[1].split(".size")[0]
 plain = check(compact, "-Os", "-fno-eval-calls")
 body = lambda name: plain.split("\n" + name + ":")[1].split(".size")[0]
 assert ".branch." not in body("near")

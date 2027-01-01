@@ -368,7 +368,9 @@ integer constants and data addresses in high registers. The compiler
 saves high registers through a low register and returns with `bx` so
 an ARMv4T caller resumes in the right state. A conditional branch
 beyond its range becomes an inverted test around a jump. At size goals
-the compiler checks the distances again after shortening nearby jumps.
+or with block reordering, the compiler checks distances again after
+shortening nearby jumps. With `-freorder-blocks`, short nested choices
+such as range clamps can keep their tests next to each other.
 For jumps beyond the reach of `b` it can use `bl` when the return address
 is saved and the link register is free. Otherwise it loads the destination
 from a nearby word and uses `bx`. On cores where `pop` into PC works

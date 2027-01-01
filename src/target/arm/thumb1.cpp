@@ -740,7 +740,7 @@ bool thumb_link_branches(const machine::Function& f, const Subtarget& cpu, const
     return true;
 }
 
-void thumb1_branches(machine::Function& f, unsigned scratch, bool pic, bool saved_link, bool compact) {
+void thumb1_branches(machine::Function& f, unsigned scratch, bool pic, bool saved_link, bool refine) {
     // Pools are fixed now. No branch, label or pool can split a visit.
     for (auto& block : f.blocks) {
         auto& code = block.instructions;
@@ -775,8 +775,8 @@ void thumb1_branches(machine::Function& f, unsigned scratch, bool pic, bool save
         }
         code.swap(words);
     }
-    // The first bound charges every edge for a full veneer. At size
-    // goals measure again with the shorter proven widths. No shortening
+    // The first bound charges every edge for a full veneer. Measure
+    // again with the shorter proven widths. No shortening
     // can push an intervening destination farther away.
     struct Edge {
         Instruction* branch;
@@ -804,7 +804,7 @@ void thumb1_branches(machine::Function& f, unsigned scratch, bool pic, bool save
                 here += edge.width;
             }
         }
-        const bool select = !compact || pass == 2;
+        const bool select = !refine || pass == 2;
         for (auto& edge : edges) {
             auto& i = *edge.branch;
             const bool conditional = i.opcode == Op::Bcc;

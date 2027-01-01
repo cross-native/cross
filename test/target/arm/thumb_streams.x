@@ -45,6 +45,15 @@
 // the preceding low-register operation.
 [[noinline]] global f32 plus(f32 x, f32 y) { return x + y; }
 
+[[noinline]] global void clamp(const i32 *row, i16 *dest, u32 n) {
+    do {
+        i32 v = *row;
+        *dest = v > 2047 ? 2047 : v < -2047 ? -2047 : (i16)v;
+        row += 1;
+        dest += 1;
+    } while (--n);
+}
+
 [[noinline]] global void fill(u32 *dest, u32 a, u32 b, u32 n) {
     do {
         dest[0] = a;
@@ -76,6 +85,9 @@ global i32 test_main() {
         values[6] != -12 || values[7] != -23 || values[8] != -23) return 6;
     if (plus(1.25f32, -1.25f32) != 0.0f32 || plus(-0.75f32, 1.25f32) != 0.5f32 ||
         plus(16777216.0f32, 3.0f32) != 16777220.0f32) return 7;
+    i32 points[3] = {-3000, 223, 5001};
+    clamp(points, a, count - 2);
+    if (a[0] != -2047 || a[1] != 223 || a[2] != 2047) return 8;
     fill(data, 21, 49, count - 2);
     if (data[0] != 21 || data[3] != 49 || data[4] != 21 || data[5] != 49) return 9;
     return 0;
