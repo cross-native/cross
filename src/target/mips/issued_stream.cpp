@@ -1684,7 +1684,10 @@ void FunctionPlanner::interrupt_frame(const machine::Function& function, bool lo
     const auto reg = [&](unsigned id) {
         return machine::Register::physical_register({id}, wide ? machine::i64 : machine::i32);
     };
-    const auto k0 = reg(26), k1 = reg(27), sp = reg(29);
+    const auto k0 = reg(26), k1 = reg(27), sp = reg(29), at = reg(1);
+    // Large frame adjustments and far save addresses expand through AT
+    // before ordinary saves and after ordinary restores.
+    const bool far = function.frame.program->stack_size > 32767;
     const auto word = [&](std::string_view op, std::string args, std::vector<machine::Register> defs,
                           std::vector<machine::Register> uses) {
         machine::Instruction inst;
@@ -1700,13 +1703,14 @@ void FunctionPlanner::interrupt_frame(const machine::Function& function, bool lo
             word("or", "$k0,$sp,$zero", {k0}, {sp});
             word(wide ? "daddiu" : "addiu", "$k1,$zero,-16", {k1}, {});
             word("and", "$sp,$sp,$k1", {sp}, {sp, k1});
-            word(wide ? "daddiu" : "addiu", "$sp,$sp,-32", {sp}, {sp});
+            word(wide ? "daddiu" : "addiu", far ? "$sp,$sp,-48" : "$sp,$sp,-32", {sp}, {sp});
+            if (far) word(wide ? "sd" : "sw", "$at,32($sp)", {}, {at, sp});
             word(wide ? "sd" : "sw", "$k0,0($sp)", {}, {k0, sp});
             if (plan_.cfi) frame_directives(false, [](auto& out) { out << ".cfi_offset 29, 0\n"; });
         }
         const auto system = [&](std::string_view read, std::string_view write, const std::string& field,
-                                unsigned at, bool full) {
-            const auto mem = "$k0," + std::to_string(at) + "($sp)";
+                                unsigned offset, bool full) {
+            const auto mem = "$k0," + std::to_string(offset) + "($sp)";
             if (load) {
                 word(full ? "ld" : "lw", mem, {k0}, {sp});
                 word(write, "$k0," + field, {}, {k0});
@@ -1717,10 +1721,12 @@ void FunctionPlanner::interrupt_frame(const machine::Function& function, bool lo
         };
         if (fp) system("cfc1", "ctc1", "$31", 24, false);
         if (abi.save_exception_state) {
-            system(wide ? "dmfc0" : "mfc0", wide ? "dmtc0" : "mtc0", "$14", 8, wide);
+            // Restore Status (including EXL) before publishing EPC.
             system("mfc0", "mtc0", "$12", 16, false);
+            system(wide ? "dmfc0" : "mfc0", wide ? "dmtc0" : "mtc0", "$14", 8, wide);
         }
         if (load) {
+            if (far) word(wide ? "ld" : "lw", "$at,32($sp)", {at}, {sp});
             word(wide ? "ld" : "lw", "$sp,0($sp)", {sp}, {sp});
             if (plan_.cfi) frame_directives(false, [](auto& out) { out << ".cfi_restore 29\n"; });
             if (abi.save_exception_state)

@@ -81,7 +81,7 @@ public:
             }
         }
         auto locals = place_slots();
-        const bool red_zone = !calls && !realign && !function_.frame.dynamic_stack &&
+        const bool red_zone = abi_.interrupt.empty() && !calls && !realign && !function_.frame.dynamic_stack &&
             !function_.frame.cfa_anchor_register && saves.empty() && locals && locals <= 128 &&
             resolved_bool(options_, "m.red-zone");
         // Without a frame record (-fomit-frame-pointer), a function that
@@ -187,7 +187,7 @@ public:
             if (realign) {
                 // Touch every page the alignment mask could cross. The
                 // frame record anchors the CFA throughout the adjustment.
-                if (alignment_ > stack_probe_interval)
+                if (abi_.interrupt.empty() && alignment_ > stack_probe_interval)
                     allocate_locals(program, locals + alignment_ - 16U, true, extends_stack);
                 program.target_stack_effects = true;
                 auto& mask = program.prologue.emplace_back();
@@ -197,13 +197,15 @@ public:
                 mask.operands = {machine::RegisterOperand{fp},
                     machine::ImmediateOperand{0ULL - alignment_, 0, machine::i64, false}};
                 mask.has_side_effects = true;
-                auto& touch = program.prologue.emplace_back();
-                touch.opcode = Opcode::Load64;
-                touch.defs = {gpr(zero_register, 64)};
-                touch.uses = {sp};
-                touch.operands = {machine::RegisterOperand{sp},
-                                  machine::ImmediateOperand{0, 0, machine::i64, false}};
-                touch.may_load = touch.has_side_effects = true;
+                if (abi_.interrupt.empty()) {
+                    auto& touch = program.prologue.emplace_back();
+                    touch.opcode = Opcode::Load64;
+                    touch.defs = {gpr(zero_register, 64)};
+                    touch.uses = {sp};
+                    touch.operands = {machine::RegisterOperand{sp},
+                                      machine::ImmediateOperand{0, 0, machine::i64, false}};
+                    touch.may_load = touch.has_side_effects = true;
+                }
             }
             if (alignment_ > stack_probe_interval) adjust(program.prologue, -static_cast<std::int64_t>(locals));
             else allocate_locals(program, locals, save_area != 0, extends_stack);
@@ -528,7 +530,7 @@ private:
         const auto first_step = stack_probe_interval - stack_probe_caller_allowance;
         const auto tail_limit = extends_stack ? stack_probe_caller_allowance : stack_probe_interval;
         const auto gap = touched_sp ? 0U : stack_probe_caller_allowance;
-        if (locals + gap <= tail_limit) {
+        if (!abi_.interrupt.empty() || locals + gap <= tail_limit) {
             adjust(program.prologue, -static_cast<std::int64_t>(locals));
             return;
         }

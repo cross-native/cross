@@ -33,7 +33,8 @@ The vector must reach the handler without changing the interrupted
 registers, for example with a jump and a `nop` delay slot. Set up a
 writable stack and enable COP1 before using floating point. The
 handler acknowledges the source and returns with `eret`. A handler
-that permits nesting should use `irq_nested`.
+that enables nested exceptions should use `irq_nested` and must mask
+them again before returning. The exit uses k0 to restore Status and EPC.
 
 Use the big-endian `n64` profile and a flash cart or emulator compatible
 with CIC-6102. Save this entry as `start.s`. It assumes a 4 MiB or larger
@@ -515,7 +516,9 @@ provide a usable stack and small-data bases. If the body or a callee
 uses floating point, enable floating point, paired singles and
 quantized transfers before entering. The handler preserves paired
 registers and GQRs and returns with `rfi`. For nested entry use
-`irq_nested` to preserve SRR0 and SRR1.
+`irq_nested` to preserve SRR0 and SRR1. If the body enables nested
+exceptions, it must mask them again before returning so the exit can
+restore both registers safely.
 
 Select `-mprofile=gamecube` for Gekko or `-mprofile=wii` for Broadway.
 Both use the Cross ABI and both small-data bases. The compiler produces

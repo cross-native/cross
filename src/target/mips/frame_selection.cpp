@@ -1276,8 +1276,9 @@ bool FunctionPlanner::finalize_frame(machine::Function& function) {
     // A hardware entry preserves the full incoming register. Do not
     // allocate a second, possibly narrower link slot for the same call.
     plan_.saves_ra = needs_link && !function.frame.elide_incoming_saves &&
-        std::ranges::find(function.callee_saved_registers, machine::PhysicalRegisterId{31}) ==
-            function.callee_saved_registers.end();
+        (abi_model(function.abi)->interrupt.empty() ||
+         std::ranges::find(function.callee_saved_registers, machine::PhysicalRegisterId{31}) ==
+             function.callee_saved_registers.end());
     if (plan_.saves_ra && !ordered(31)) {
         plan_.saved_ra_offset = offset;
         offset += pointer_bytes;
@@ -1969,7 +1970,9 @@ std::vector<machine::Instruction> FunctionPlanner::select_dynamic_stack(
         append_stack_immediate(code, t1, -alignment);
         code.push_back(control_word(LateAnd, {fits ? sp : t0}, {t0, t1}));
     }
-    if (fits) code.push_back(control_word(LateSw, {}, {zero, sp}, FrameAddressOperand{sp, 0}));
+    if (!abi_model(function.abi)->interrupt.empty()) {
+        if (!fits) append_stack_copy(code, sp, t0);
+    } else if (fits) code.push_back(control_word(LateSw, {}, {zero, sp}, FrameAddressOperand{sp, 0}));
     else select_stack_probe(function, code, probe);
     const auto held = assigned_gpr(function, value.defs.front());
     const auto object = !offset ? sp : held ? control_register(*held) : t0;

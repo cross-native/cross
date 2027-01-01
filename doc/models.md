@@ -1124,9 +1124,13 @@ ARM accepts `["movs", "pc", "lr"]` and `["subs", "pc", "lr", "4"]`
 or `"8"` as the last operand. AArch64 and MIPS use `["eret"]`, older
 MIPS uses `["jr", "k0", "rfe"]` and PowerPC uses `["rfi"]`.
 `save_exception_state = true` requests the saved return PC and status
-registers on AArch64, MIPS and PowerPC. Omit `interrupt_return` when
-the processor implements exception entry with an ordinary calling
-convention, as on Cortex-M. These entries take no arguments.
+registers on AArch64, MIPS and PowerPC. A body that enables nested
+exceptions must mask them again before returning so the exit sequence
+can restore the return state without interruption.
+
+Omit `interrupt_return` when the processor implements exception entry
+with an ordinary calling convention, as on Cortex-M. These entries
+take no arguments.
 
 ### Shipped ABIs
 

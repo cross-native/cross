@@ -49,7 +49,7 @@ global volatile f64 sum;
 }
 global void (*vector)() = leaf;
 """)
-    flags = [*target, "--model=local.xm", "-fstack-clash-protection", "-fasynchronous-unwind-tables",
+    flags = [*target, "--model=local.xm", "-fasynchronous-unwind-tables",
              "-fno-omit-frame-pointer", "-g", "-fcheck-machine-writes"]
     for level, frame in (("-O0", True), ("-O2", True), ("-O2", False)):
         options = [*flags, level]

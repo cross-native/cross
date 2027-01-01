@@ -3,6 +3,7 @@
 #include "target/aarch64/final_words.hpp"
 
 #include "backend/native/word_selection.hpp"
+#include "target/aarch64/abi.hpp"
 #include "target/aarch64/frame.hpp"
 
 #include <algorithm>
@@ -173,7 +174,9 @@ private:
         const auto to = instruction.defs.front();
         const auto nzcv = flags_register();
         const auto zero = gpr(zero_register, 64);
+        const bool hardware = !abi_model(function_.abi)->interrupt.empty();
         const auto touch = [&] {
+            if (hardware) return;
             word(Opcode::Store64, {}, {sp}, {reg(zero), reg(sp), imm(0)});
             extra_.back().may_store = extra_.back().has_side_effects = true;
         };
@@ -195,7 +198,7 @@ private:
             binary(Opcode::Sub, low, sp, bytes);
             if (gap) word(Opcode::SubImmediate, {low}, {low}, {reg(low), imm(gap)});
             if (rounds) word(Opcode::AndImmediate, {sp}, {base}, {reg(base), mask});
-            if (most + rest > first_step) {
+            if (!hardware && most + rest > first_step) {
                 word(Opcode::LsrImmediate, {temp}, {bytes}, {reg(bytes), imm(1)});
                 word(Opcode::Store8, {}, {sp, temp}, {reg(zero), reg(sp), reg(temp), imm(0)});
                 extra_.back().may_store = extra_.back().has_side_effects = true;
@@ -219,33 +222,35 @@ private:
             binary(Opcode::Sub, base, base, temp);
         }
         if (rounds) word(Opcode::AndImmediate, {base}, {base}, {reg(base), mask});
-        const auto loop = imm(stack_probe_label_bit | next_probe_++);
-        const auto tail = imm(stack_probe_label_bit | next_probe_++);
-        const auto touch_tail = imm(stack_probe_label_bit | next_probe_++);
-        const auto adjust_tail = imm(stack_probe_label_bit | next_probe_++);
-        const auto step = [&](std::uint32_t distance) {
-            word(Opcode::SubImmediate, {sp}, {sp}, {reg(sp), imm(distance)});
+        if (!hardware) {
+            const auto loop = imm(stack_probe_label_bit | next_probe_++);
+            const auto tail = imm(stack_probe_label_bit | next_probe_++);
+            const auto touch_tail = imm(stack_probe_label_bit | next_probe_++);
+            const auto adjust_tail = imm(stack_probe_label_bit | next_probe_++);
+            const auto step = [&](std::uint32_t distance) {
+                word(Opcode::SubImmediate, {sp}, {sp}, {reg(sp), imm(distance)});
+                touch();
+                word(Opcode::SubImmediate, {to}, {to}, {reg(to), imm(distance)});
+            };
+            const auto fits = [&](std::uint32_t limit, Operand target) {
+                word(Opcode::CmpImmediate, {nzcv}, {to}, {reg(to), imm(limit)});
+                word(Opcode::BCond, {}, {nzcv}, {imm(static_cast<unsigned>(Condition::Ls)), target});
+            };
+            binary(Opcode::Sub, to, sp, base);
+            fits(first_step, touch_tail);
+            step(first_step);
+            word(Opcode::LocalLabel, {}, {}, {loop});
+            fits(stack_probe_interval, tail);
+            step(stack_probe_interval);
+            word(Opcode::B, {}, {}, {loop});
+            word(Opcode::LocalLabel, {}, {}, {tail});
+            fits(stack_probe_caller_allowance, adjust_tail);
+            word(Opcode::LocalLabel, {}, {}, {touch_tail});
+            move(sp, base);
             touch();
-            word(Opcode::SubImmediate, {to}, {to}, {reg(to), imm(distance)});
-        };
-        const auto fits = [&](std::uint32_t limit, Operand target) {
-            word(Opcode::CmpImmediate, {nzcv}, {to}, {reg(to), imm(limit)});
-            word(Opcode::BCond, {}, {nzcv}, {imm(static_cast<unsigned>(Condition::Ls)), target});
-        };
-        binary(Opcode::Sub, to, sp, base);
-        fits(first_step, touch_tail);
-        step(first_step);
-        word(Opcode::LocalLabel, {}, {}, {loop});
-        fits(stack_probe_interval, tail);
-        step(stack_probe_interval);
-        word(Opcode::B, {}, {}, {loop});
-        word(Opcode::LocalLabel, {}, {}, {tail});
-        fits(stack_probe_caller_allowance, adjust_tail);
-        word(Opcode::LocalLabel, {}, {}, {touch_tail});
-        move(sp, base);
-        touch();
-        word(Opcode::B, {}, {}, {done});
-        word(Opcode::LocalLabel, {}, {}, {adjust_tail});
+            word(Opcode::B, {}, {}, {done});
+            word(Opcode::LocalLabel, {}, {}, {adjust_tail});
+        }
         move(sp, base);
         word(Opcode::B, {}, {}, {done});
         word(Opcode::LocalLabel, {}, {}, {trap});

@@ -25,8 +25,7 @@ global volatile f32 sum;
     hits += 1u32;
 }}
 """)
-    options = [*flags, "-O2", "-fno-omit-frame-pointer", "-g",
-               "-fstack-clash-protection", "-fcheck-machine-writes"]
+    options = [*flags, "-O2", "-fno-omit-frame-pointer", "-g", "-fcheck-machine-writes"]
     run(cc, *options, "-S", "entry.x", "-o", "entry.s")
     run(cc, *options, "-c", "entry.x", "-o", "entry.o")
     return Path("entry.s").read_text()
@@ -57,6 +56,8 @@ bodies = ["", "sum = work(sum); if (sum != (f32)(hits + 1u32)) hits += 128u32;",
     buf[12287] = 3u8;
     if (((uptr)&buf[0] & 63) || buf[0] + buf[12287] != 4) hits += 128u32;
 """]
+# Cross the signed 16-bit displacement limit to exercise far frame addresses.
+bodies.append(bodies[-1].replace("12288", "65536").replace("12287", "65535"))
 
 
 def aarch64_start():
@@ -430,7 +431,10 @@ def mips():
             "-c", "start.s", "-o", "start.o")
         for body in bodies:
             text = compile_entry(["-mprofile=" + profile, isa], "irq_nested", body)
-            assert "eret" in text and "mtc0" in text
+            assert "eret" in text
+            restores = [line.split(",")[-1] for line in text.splitlines()
+                        if line.strip().startswith(("mtc0", "dmtc0"))]
+            assert restores == ["$12", "$14"], restores
             run("ld.lld", "-T", script, "start.o", "entry.o", "-o", "image")
             monitor("qemu-system-" + target, "-M", "malta", "-cpu", cpu, "-m", "64M",
                     "-bios", "none", "-kernel", "image")

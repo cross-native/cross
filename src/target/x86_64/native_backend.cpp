@@ -30155,8 +30155,9 @@ private:
         // the alignment that outgoing arguments need.
         const auto call_alignment = dynamic && frame.outgoing_argument_alignment > std::max(16U, frame.stack_alignment)
             ? frame.outgoing_argument_alignment : 0U;
-        const bool probe = static_cast<std::uint64_t>(local) + prefix + call_alignment +
-            (realigned ? frame.stack_alignment - 1U : 0U) >= 4096U;
+        const bool probe = !hardware &&
+            static_cast<std::uint64_t>(local) + prefix + call_alignment +
+                (realigned ? frame.stack_alignment - 1U : 0U) >= 4096U;
 
         FrameProgram program;
         program.stack_pointer = sp;
@@ -30549,9 +30550,11 @@ private:
                 code.push_back(frame_form(Opcode::SimdSubq, location, {std::move(amount), register_operand(from)},
                                           from, load, false, true, true));
             };
+            const bool hardware = !abi_model(function.abi)->interrupt.empty();
             // One touch reaches a page, and no stack ends in the first one.
             if (most && most <= 4096) {
                 const auto touch = [&] {
+                    if (hardware) return;
                     code.push_back(frame_form(Opcode::SimdTestb, location,
                         {frame_number(0), FrameAddressOperand{sp, 0}}, {}, true, false, true));
                 };
@@ -30575,7 +30578,10 @@ private:
                     code.push_back(frame_jump(Opcode::FrameCarry, FrameLabel::VlaOverflow, location));
                 }
                 if (rounds) code.push_back(frame_align(rdx, static_cast<std::uint32_t>(alignment), location));
-                append_frame_probe(code, FrameLabel::VlaProbe, rax, rdx, location, false);
+                if (hardware)
+                    code.push_back(frame_form(Opcode::SimdMovq, location,
+                        {register_operand(rdx), register_operand(sp)}, sp));
+                else append_frame_probe(code, FrameLabel::VlaProbe, rax, rdx, location, false);
                 code.push_back(frame_jump(Opcode::None, FrameLabel::VlaReady, location));
                 code.push_back(frame_label(Opcode::FrameLabel, FrameLabel::VlaOverflow, location));
                 code.push_back(frame_form(Opcode::FrameTrap, location, {}));

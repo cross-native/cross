@@ -10622,7 +10622,7 @@ if(BUILD_TESTING)
                     $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
                     "${arch}" "${board}" "${CMAKE_CURRENT_BINARY_DIR}/arm/startup-${board}")
         set_tests_properties(cross_arm_m_startup_${board} PROPERTIES SKIP_RETURN_CODE 77
-            LABELS "arch.arm;isa.t16;isa.t32;endian.little;feature.linker;feature.codegen;feature.documentation;check.runtime")
+            LABELS "arch.arm;isa.t16;isa.t32;endian.little;feature.linker;feature.codegen;feature.documentation;feature.attributes;feature.abi;check.runtime")
     endforeach()
     add_test(NAME cross_arm_models
         COMMAND "${Python3_EXECUTABLE}" -B "${arm_tests}/models.py" $<TARGET_FILE:cross_cc>
@@ -10809,6 +10809,7 @@ if(BUILD_TESTING)
     endfunction()
     find_program(MGBA_ROM_TEST mgba-rom-test)
     cross_arm_console(gba "${MGBA_ROM_TEST}")
+    set_property(TEST cross_arm_gba APPEND PROPERTY LABELS feature.attributes feature.abi feature.frame)
     find_program(MELONDS_ROM_TEST melonds-rom-test)
     cross_arm_console(nds "${MELONDS_ROM_TEST}")
     find_program(QEMU_ARM_EXECUTABLE NAMES qemu-arm qemu-arm-static)

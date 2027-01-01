@@ -1068,9 +1068,11 @@ Reserve k0 and k1 in interrupted code. The handler uses them for the
 stack and return sequence. It preserves HI and LO across operations
 that change them. On R3000 the handler reads EPC and uses `jr k0`
 with `rfe` in the delay slot. Later processors with exception return
-use `eret`. Select `irq_nested` to save EPC and Status as well. The
-return resumes at EPC, so a synchronous exception that should skip the
-instruction needs a vector that adjusts EPC, accounting for delay slots.
+use `eret`. Select `irq_nested` to save EPC and Status as well. If the
+body enables nested exceptions, it must mask them again before returning.
+The exit uses k0 to restore Status before EPC. The return resumes at
+EPC, so a synchronous exception that should skip the instruction needs
+a vector that adjusts EPC, accounting for delay slots.
 
 Native MIPS by-value record interfaces support records through 8,191 bytes.
 
@@ -1906,8 +1908,10 @@ For an EL1 vector, branch to a parameterless `[[interrupt("irq")]]`
 function with a 16-byte aligned SP. The return is `eret`.
 `irq_nested` also saves and restores ELR_EL1 and SPSR_EL1 around the
 body. Select it before allowing another exception to enter the same
-level. Neither entry unmasks interrupts. Enable FP and SIMD access
-before using floating point or calling code that can use it.
+level. Neither entry unmasks interrupts. If the body enables nested
+exceptions, it must mask them again before returning so the exit can
+restore ELR_EL1 and SPSR_EL1 safely. Enable FP and SIMD access before
+using floating point or calling code that can use it.
 
 AArch64 uses little-endian data, 64-bit pointers and A64 assembly.
 Linux triples select `aarch64-linux`. On Apple Silicon use
@@ -2275,6 +2279,8 @@ requires the `fp` target feature.
 
 A parameterless `[[interrupt("irq")]]` function returns with `rfi`.
 Use `irq_nested` to save SRR0 and SRR1 before running the body.
+If the body enables nested exceptions, it must mask them again before
+returning so the exit can restore SRR0 and SRR1 safely.
 The handler preserves LR, CR, CTR and XER across changes. Enable
 floating point in the vector before entering a handler that can use
 it. On paired-single targets also enable paired singles and quantized
