@@ -1223,7 +1223,8 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                                               callee.parameters.size()
                                         : value.call_arguments.size() ==
                                               callee.parameters.size();
-                    if (!count_valid || callee.result_type != value.type) {
+                    if (!count_valid ||
+                        !unqualified_representation_compatible(hir_module, callee.result_type, value.type)) {
                         fail(value.location, "call signature mismatch");
                     } else {
                         std::size_t ordinary_index =

@@ -210,7 +210,7 @@ bool has_indirect_calls(const ManagedFunction& function) {
 bool can_bind_call(const hir::Module& module, const ManagedValue& call, hir::FunctionId callee) {
     if (!hir::callable_as(module, callee, *call.call_signature)) return false;
     const auto& target = module.function(callee);
-    if (target.result_type != call.type) return false;
+    if (!unqualified_representation_compatible(module, target.result_type, call.type)) return false;
     for (std::size_t i = 0; i < target.parameters.size(); ++i) {
         const auto& parameter = target.parameters[i];
         const auto& argument = call.call_arguments[i];

@@ -20,6 +20,16 @@ global volatile i32 total;
 [[noinline]] static const u8 high() { return fixed.word >> 24; }
 [[noinline]] static volatile i32 first() { return fixed.wide; }
 
+// Inlined, the result joins two paths and is then compared at its own width.
+global i32 levels[4] = { 1, 2, 3, 4 };
+static u16 distance(u64 a, u64 b) { return a - b; }
+static const u16 chosen(u8 x, i8 y) {
+    i32 limit = 1;
+    if (distance(x == (y > limit), levels[3] <= 9)) return changing.wide;
+    return 0;
+}
+static void compare(u32 limit, u16 left) { total = ((left > chosen(limit, limit)) < limit) > 0; }
+
 global i32 test_entry() {
     signed_byte(fixed.half);
     if (total != -8) return 1;
@@ -40,6 +50,10 @@ global i32 test_entry() {
     if (total != (-9 * 3 + 0x91) * 5 + 0xaa99) return 6;
     if (both(changing.half, changing.word, changing.wide) != -9000 + 0x94 * 10 - 0x7788) return 7;
     if (low(&changing) != -9 || middle(&changing) != 0xaa99) return 8;
+    compare(levels[0], 0x8899u16);
+    if (total != 0) return 10;
+    compare(levels[0], 0x8878u16);
+    if (total != 1) return 11;
     return high() == 0x81 && first() == (i32)-0x55667788i64 ? 0 : 9;
 }
 

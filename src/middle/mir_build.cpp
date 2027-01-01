@@ -875,7 +875,7 @@ std::optional<ManagedFunction> ManagedLowerer::lower_function(const hir::Functio
     collect_local_names(*function.definition->body, local_names_);
     collect_copyout_names(*function.definition->body);
     current_.location = function.location;
-    current_.result_type = function.result_type;
+    current_.result_type = hir_.unqualified(function.result_type);
     naked_ = function.naked;
     naked_endpoints_.clear();
     if (naked_) naked_endpoints_ = endpoint_registers(function);

@@ -6,6 +6,7 @@
 #include "common/options.hpp"
 #include "middle/mir_profile.hpp"
 #include "middle/abi_value.hpp"
+#include "middle/mir_types.hpp"
 #include "target/abi_lowering.hpp"
 #include "target/subtarget.hpp"
 
@@ -397,7 +398,7 @@ void redirect(ManagedFunction& f, const hir::Module& h, const std::vector<unsign
             v.callee = hir::FunctionId{rep[old]};
             const auto& target = h.function(*v.callee);
             const auto original = v.type;
-            v.type = target.result_type;
+            if (!unqualified_representation_compatible(h, original, target.result_type)) v.type = target.result_type;
             const bool convert = read[old] && original != v.type && !hir::is_void(h, original);
             if (!convert && std::ranges::equal(v.call_arguments, target.parameters, {},
                                                 &CallArgument::type, &hir::Parameter::type)) continue;

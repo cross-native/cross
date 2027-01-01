@@ -1244,7 +1244,7 @@ private:
             }
         };
         if (interrupt_->save_exception_state) pair("elr_el1", "spsr_el1", 16);
-        if (save_fp_) pair("fpcr", "fpsr", bytes - 16);
+        if (save_fp_) pair("fpcr", "fpsr", static_cast<unsigned>(bytes - 16));
         if (!load && std::ranges::any_of(function_->callee_saved_registers,
                 [](auto r) { return r.value == 16 || r.value == 17; }))
             line("ldp x16, x17, [sp]", false);

@@ -479,8 +479,8 @@ std::optional<hir::TypeId> ManagedLowerer::compute_type(const Expr& expression) 
                 if (pointer.kind == hir::Type::Kind::Pointer &&
                     pointer.pointee &&
                     hir_.type(*pointer.pointee).function) {
-                    return hir_.type(*pointer.pointee)
-                        .function->result_type;
+                    return hir_.unqualified(hir_.type(*pointer.pointee)
+                        .function->result_type);
                 }
             }
         }
@@ -550,7 +550,7 @@ std::optional<hir::TypeId> ManagedLowerer::compute_type(const Expr& expression) 
         }
         const auto* function = resolve_function(*expression.left);
         return function && callable(*function)
-                   ? std::optional<hir::TypeId>(function->result_type)
+                   ? std::optional<hir::TypeId>(hir_.unqualified(function->result_type))
                    : std::nullopt;
     }
     case Expr::Kind::Character: {

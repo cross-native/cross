@@ -1563,7 +1563,7 @@ ContinuationTask<std::optional<ValueId>> ManagedLowerer::lower_resolved_call_asy
                 (void)dynamic_stack_restore(*scope->dynamic_stack_mark, expression.location);
     }
     const auto result = add_effectful(
-        ValueKind::Call, signature.result_type, expression.location);
+        ValueKind::Call, hir_.unqualified(signature.result_type), expression.location);
     auto& call = current_.values[result.value];
     if (callee) call.callee = callee->id;
     call.call_signature = indirect_signature;
