@@ -280,7 +280,8 @@ std::optional<data::Object> constant_image(const ManagedFunction& function,
     return image;
 }
 
-hir::ObjectId add_image(hir::Module& hir, data::Module& data,
+// KIND keeps the names of the two passes apart: slots are renumbered between them.
+hir::ObjectId add_image(hir::Module& hir, data::Module& data, std::string_view kind,
                         const ManagedFunction& function, SlotId slot,
                         data::Object image) {
     const hir::ObjectId id{static_cast<std::uint32_t>(hir.objects.size())};
@@ -290,7 +291,7 @@ hir::ObjectId add_image(hir::Module& hir, data::Module& data,
     entity.location = image.location;
     entity.source_unit = owner.source_unit;
     entity.unit_index = owner.unit_index;
-    entity.link_symbol = ".Lcross.aggregate." + owner.link_symbol + '.' + std::to_string(slot.value);
+    entity.link_symbol = ".Lcross." + std::string(kind) + '.' + owner.link_symbol + '.' + std::to_string(slot.value);
     entity.linkage = Linkage::Static;
     entity.type = image.type;
     entity.minimum_alignment = image.alignment;
@@ -343,7 +344,7 @@ void copy_initializer_images(ManagedFunction& function, hir::Module& hir,
         auto image = constant_image(function, slot, group, hir, data, access, subtarget, options, 2 * limit);
         if (!image || !image->relocations.empty()) continue;
         const auto size = image->size;
-        const auto object = add_image(hir, data, function, slot.id, std::move(*image));
+        const auto object = add_image(hir, data, "initializer", function, slot.id, std::move(*image));
         const auto [first, point] = group.stores.front();
         auto& ids = function.blocks[point.block.value].values;
         const auto old_size = std::ssize(ids);
@@ -392,7 +393,7 @@ bool share_immutable_aggregate_slots(ManagedFunction& function, hir::Module& hir
             continue;
         auto image = constant_image(function, slot, aggregate, hir, data, access, subtarget, options);
         if (!image) continue;
-        objects[slot.id.value] = add_image(hir, data, function, slot.id, std::move(*image));
+        objects[slot.id.value] = add_image(hir, data, "aggregate", function, slot.id, std::move(*image));
         for (const auto& store : aggregate.stores) removed.insert(store.first.value);
     }
     if (removed.empty()) return false;
