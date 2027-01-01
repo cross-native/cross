@@ -2100,7 +2100,8 @@ void FunctionSelector::create_registers() {
             aggregates_.emplace(item.id.value,
                                 temporary_slot(aggregate_bytes(item.type), std::max(facts_.stack_alignment, aggregate_alignment(item.type)),
                                                "$aggregate." + std::to_string(item.id.value), item.location));
-        } else if (word_bits_ == 32 && (wide_integer(item.type) || item.type == quad)) {
+        } else if (word_bits_ == 32 && (wide_integer(item.type) ||
+                   (quad && type.kind == hir::Type::Kind::Builtin && type.builtin == BuiltinType::F128))) {
             for (auto& word : four_words_[item.id.value]) word = new_register(word_bits_);
         } else if (const auto why = unsupported_type(item.type); !why.empty()) {
             unsupported(item.location, why);

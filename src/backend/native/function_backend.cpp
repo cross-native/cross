@@ -445,8 +445,11 @@ bool FunctionBackend::prepare_managed(mir::ManagedModule& managed, hir::Module& 
         const auto& cpu = function.processor(subtarget);
         // Sharing can leave just loads and stores of the software format
         // in a caller. Split those too, retaining its type at calls.
-        if (const auto quad = four_word_float(module, cpu); quad &&
-            std::ranges::any_of(function.values, [&](const auto& v) { return v.type == *quad; }))
+        // A qualified constant can also be an operand of the shared call.
+        if (four_word_float(module, cpu) && std::ranges::any_of(function.values, [&](const auto& v) {
+                return v.type.value < module.types.size() && hir::is_floating(module, v.type) &&
+                       module.type(v.type).builtin == BuiltinType::F128;
+            }))
             changed |= mir::expand_wide_integers(function, module, cpu, diagnostics, options, false, true);
         const auto layout = classify(module.function(function.source));
         const auto* result = layout && layout->results.size() == 1 &&

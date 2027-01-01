@@ -14,7 +14,12 @@ global volatile f128 z = 0x1.0000000000000000000000000001p0f128;
 [[noinline]] global f128 product(f128 a, f128 b) { return a * b; }
 [[noinline]] global f128 square_plus(f128 a, f128 b) { return a * a + b; }
 
+static const f128 c1 = 0.5f128;
+static const f128 c2 = 0.25f128;
+[[noinline]] global f128 polynomial(f128 a) { return c2 + a * (c1 + a * a); }
+
 global i32 test_main() {
+    if (polynomial(2.0f128) != 9.25f128) return 7;
     if (product(z, 2.0f128) != 0x1.0000000000000000000000000001p1f128) return 5;
     if (square_plus(2.0f128, (f128)y) != 6.5f128) return 6;
     if (mix(x, y, z) != 4.125f128) return 1;

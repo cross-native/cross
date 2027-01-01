@@ -2743,7 +2743,7 @@ floating registers can fold into a load or store of the same width.
 
 On RV32, `-fshare-operations` can outline repeated software `f128`
 operations. Each indirect argument and result travels as a single
-pointer to all four words.
+pointer to all four words, including for a qualified operand.
 
 Zicond enables branchless integer selections. With compressed
 instructions, register allocation prefers the short encodings in
