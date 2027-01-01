@@ -692,6 +692,12 @@ if(BUILD_TESTING)
             ARCHS mips
             LABELS feature.assembler feature.codegen feature.model feature.floating isa.r5900 check.compile
             ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as>)
+        cross_target_tests(cross_vfpu_runtime "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/vfpu_runtime.py"
+            ARCHS mips
+            LABELS feature.vectors feature.codegen feature.calls feature.abi isa.allegrex check.runtime opt.O2
+            SKIP_RETURN_CODE 77
+            ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
+                "${CMAKE_SOURCE_DIR}" "${CROSS_PPSSPP_HEADLESS}")
         cross_target_tests(cross_vfpu "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/vfpu.py"
             ARCHS mips
             LABELS feature.assembler feature.codegen feature.model feature.hazards isa.allegrex check.compile
