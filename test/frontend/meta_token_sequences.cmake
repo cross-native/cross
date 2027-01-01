@@ -70,7 +70,7 @@ foreach(case byte memory steps)
     else()
         set(option eval-step-limit)
         set(low 1)
-        set(high 100)
+        set(high 128)
         set(expected "syntax matching work budget exceeded|instruction budget exceeded 1")
     endif()
     execute_process(COMMAND "${CC}" -S "-f${option}=${low}"
