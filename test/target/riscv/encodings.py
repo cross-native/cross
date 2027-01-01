@@ -120,7 +120,7 @@ def text(path):
 checked = 0
 compressible = 0
 if oracle == "llvm":
-    help_text = subprocess.run([llvm, "-triple=riscv64", "-mattr=help"], text=True,
+    help_text = subprocess.run([llvm, "-triple=riscv64", "-mattr=help"], text=True, stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout
 for (bits, compact, zcmp), group in groups.items():
     isa = "ima" if zcmp else "imafd"

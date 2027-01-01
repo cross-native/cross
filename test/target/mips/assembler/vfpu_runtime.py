@@ -67,7 +67,7 @@ global u32 run() {
 }
 """
 Path('vectors.x').write_text(source)
-run(cc, *flags, '-O2', '-fno-eval-calls', '-fcheck-machine-writes', '-c', 'vectors.x', '-o', 'vectors.o')
+run(cc, *flags, '-ffast-math', '-O2', '-fno-eval-calls', '-fcheck-machine-writes', '-c', 'vectors.x', '-o', 'vectors.o')
 for ext in ('prx', 'pbp'):
     layout = (root / f'model/{ext}.ld').read_text().replace('u8(4); u8(1);', 'u8(4); u8(2);')
     layout = re.sub(r' names \{[^}]*\}', ' names {\n' + exports + '}', layout)

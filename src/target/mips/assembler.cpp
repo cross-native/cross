@@ -2039,6 +2039,23 @@ std::optional<unsigned> vfpu_register(std::string_view type, std::string_view na
     return group + column + (transpose != (type[1] == 'e') ? 32 : 0) + (row ? 64 : 0);
 }
 
+// Ties go to even. Not every host compiler has a binary16 type.
+unsigned binary16(float value) {
+    const auto bits = std::bit_cast<std::uint32_t>(value);
+    const auto sign = bits >> 16 & 0x8000;
+    const auto magnitude = bits & 0x7fffffff;
+    if (magnitude > 0x7f800000) return sign | 0x7e00;
+    if (magnitude >= 0x47800000) return sign | 0x7c00;
+    const auto exponent = magnitude >> 23;
+    const auto shift = exponent < 113 ? 126 - exponent : 13;
+    if (shift > 24) return sign;
+    const auto digits = exponent < 113 ? (magnitude & 0x7fffff) | 0x800000 : magnitude - (112U << 23);
+    const auto kept = digits >> shift;
+    const auto rest = digits & ((1U << shift) - 1);
+    const auto tie = 1U << (shift - 1);
+    return sign | (kept + (rest > tie || (rest == tie && (kept & 1))));
+}
+
 std::optional<unsigned> vfpu_list(OperandTypeId id, std::string_view text) {
     if (!text.ends_with(']')) return {};
     const auto lanes = split_operands(text.substr(1, text.size() - 2));
@@ -2113,7 +2130,7 @@ std::optional<unsigned> vfpu_operand(OperandTypeId id, std::string_view type, st
         const auto end = text.data() + text.size();
         const auto [last, error] = std::from_chars(text.data(), end, value);
         if (last != end || error != std::errc{}) return {};
-        return std::bit_cast<std::uint16_t>(static_cast<_Float16>(value));
+        return binary16(value);
     }
     if (hex) text.remove_prefix(2);
     unsigned number{};

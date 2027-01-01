@@ -903,6 +903,8 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
     result.data_base_registers = {"gp"};
     // 64-bit integers are native from MIPS III and word pairs before it.
     result.select_vector = [](const Subtarget&, unsigned, unsigned, bool) { return false; };
+    // The VFPU flushes subnormals and sums products in its own precision.
+    result.vector_float_requires_fast_math = true;
     result.selected_integer_bits = integer_register_bits;
     result.software_float_expansion = [](const Subtarget& cpu, bool native) {
         if (!native) return SoftwareFloatExpansion::None;

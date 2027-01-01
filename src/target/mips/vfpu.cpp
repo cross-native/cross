@@ -307,7 +307,8 @@ private:
 
 std::unique_ptr<VectorUnit> vector_unit_for(VectorEmitter& emitter, const ManagedFunction& f,
                                             const hir::Module& m, const Subtarget& target) {
-    if (target.target().architecture != "mips" || !target.has_feature(mips::Feature::Vfpu)) return {};
+    if (target.target().architecture != "mips" || !target.has_feature(mips::Feature::Vfpu) ||
+        !target.vector_float_allowed()) return {};
     // A raw prefix or register can stay live across arbitrary source
     // expressions. Leave the unit entirely to such a function.
     for (const auto& v : f.values) {

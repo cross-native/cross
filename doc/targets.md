@@ -1093,6 +1093,7 @@ Native MIPS by-value record interfaces support records through 8,191 bytes.
 | `vr4300-o32` | `mips-unknown-elf` | `vr4300` (MIPS III) | `o32` |
 | `vr4300-x64` | `mips-unknown-elf` | `vr4300` (MIPS III) | `x64` |
 | `n64` | `mips-unknown-elf` | `vr4300` (MIPS III), `-mfix4300` | `o32` |
+| `ps2-ee` | `mipsel-unknown-elf` | `r5900` (MIPS III) | `o32` |
 | `psp-allegrex` | `mipsallegrexel-sony-psp-elf` | `allegrex` | `eabi32` |
 | `allegrex-o32` | `mipsallegrexel-sony-psp-elf` | `allegrex` | `o32` |
 | `mips64-n64`, `mips64el-n64` | `mips64-unknown-elf`, `mips64el-unknown-elf` | `mips64` | `x64` |
@@ -1144,7 +1145,7 @@ MIPS16 and microMIPS remain available only in assembly.
 | `-msoft-float` | off | Use integer registers and integer arithmetic for software floating point. |
 | `-munaligned-access` | off | Use ordinary loads and stores for misaligned data. Requires system support. Otherwise use merge pairs or byte accesses. |
 | `-mnon-ieee-float` | off | Accept the EE FPU's floating-point semantics on the R5900. |
-| `-mvfpu` | off | Enable Allegrex [VFPU instructions](consoles.md#using-the-vfpu). |
+| `-mvfpu` | off | Enable Allegrex [VFPU instructions](consoles.md#using-the-vfpu). Ordinary vectors use them with `-ffast-math`. |
 
 #### MIPS CPUs
 

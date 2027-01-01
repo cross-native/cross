@@ -10,6 +10,7 @@ from units import assemble, compile_unit, run, words
 
 profile = '-mprofile=psp-allegrex'
 flags = (profile, '-mvfpu')
+packed = (*flags, '-ffast-math')
 fixture = Path(__file__).with_suffix('.s').read_text()
 cases = re.findall(r'^([a-z].*?) +# ([0-9a-f]{8})$', fixture, re.M)
 expected = tuple(int(hexword, 16) for _, hexword in cases)
@@ -124,7 +125,7 @@ global f32 dot(in quad *a, in quad *b) {
 }
 """
 for opt in ('-O0', '-O2', '-Os'):
-    code = compile_unit(vectors, *flags, opt)
+    code = compile_unit(vectors, *packed, opt)
     assert any(x >> 26 == 54 for x in code)  # lv.q
     assert any(x >> 26 == 62 for x in code)  # sv.q
     assert 0x60018082 in code  # vadd.q
@@ -133,8 +134,9 @@ for opt in ('-O0', '-O2', '-Os'):
     assert 0x6c018087 in code and 0xd2a68082 in code
     if opt != '-O0':
         assert 0x64818082 in code  # vdot.q
-    assert compile_unit(vectors, *flags, opt, '-g') == code
-    assert 0x60018082 not in compile_unit(vectors, profile, opt)
+    assert compile_unit(vectors, *packed, opt, '-g') == code
+    for scalar in ((profile, '-ffast-math'), flags):
+        assert 0x60018082 not in compile_unit(vectors, *scalar, opt)
 
 across = compile_unit("""
 typedef f32 quad [[ext_vector_type(4)]];
@@ -144,7 +146,7 @@ global void across(in quad *a, in quad *b) {
     touch(a);
     *b = keep * *a;
 }
-""", *flags, '-O2')
+""", *packed, '-O2')
 call = next(i for i, x in enumerate(across) if x >> 26 == 3)
 assert sum(x >> 21 == 0x243 for x in across[:call]) == 4
 assert sum(x >> 21 == 0x247 for x in across[call + 2:]) == 4
@@ -155,7 +157,7 @@ global void raw(in quad *a) {
     *a = *a + *a;
     $::_sv_q(2, a[1]);
 }
-""", *flags, '-O2')
+""", *packed, '-O2')
 assert 0xd0078082 in raw and not any(x >> 23 == 0xc0 for x in raw)
 
 # An ABI can list a register bank disabled for this translation.

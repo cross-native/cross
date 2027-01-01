@@ -340,9 +340,10 @@ fields and `model/mips_vfpu.xm` for forms, latencies and issue intervals.
 
 ### Fixed vectors on Allegrex
 
-With `-mvfpu`, ordinary vector expressions can use columns. This opts
-into the VFPU's arithmetic, including its precision for dot products.
-For example, the reduction of a complete vector product can use `vdot`.
+With `-mvfpu -ffast-math`, ordinary vector expressions use columns. The
+second option is needed because the VFPU flushes subnormals and sums
+products in its own precision. Without it these expressions stay on the
+scalar FPU. The reduction of a complete vector product can use `vdot`.
 
 ```x
 typedef f32 f32x2 [[ext_vector_type(2)]];
