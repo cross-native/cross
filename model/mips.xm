@@ -1108,6 +1108,63 @@ abi "n32" {
         stack_low_bytes = true;
         requires_features = ["mips3"];
     }
+
+    # A soft-float result with one or two floating fields uses v0
+    # and a0, one field in the low bits of each register.
+    rule "soft-member-result" {
+        before = "floating-soft";
+        match = ["floating"];
+        action = "direct";
+        bank = "quad-result";
+        max_bits = 64;
+        members = "only";
+        applies_to = ["results"];
+        requires_features = ["mips3"];
+        forbids_features = ["hard-float"];
+    }
+    rule "soft-structure-result" {
+        before = "aggregate-integer-result";
+        match = ["structure"];
+        action = "flatten";
+        min_bits = 1;
+        max_bits = 128;
+        max_elements = 2;
+        member_banks = ["quad-result"];
+        members = "none";
+        applies_to = ["results"];
+        requires_features = ["mips3"];
+        forbids_features = ["hard-float"];
+    }
+
+    # Named long doubles use an aligned pair of floating registers.
+    # Only the result bank skips the odd register.
+    rule "floating-quad" {
+        before = "argument-memory";
+        match = ["floating"];
+        action = "split";
+        bank = "floating";
+        applies_to = ["fixed_arguments", "results"];
+        min_bits = 128;
+        max_bits = 128;
+        unit_bits = 64;
+        cursor_alignment = 2;
+        stack_alignment = 16;
+        requires_features = ["mips3", "hard-float"];
+        forbids_features = ["single-float"];
+    }
+    rule "variadic-quad" {
+        before = "argument-memory";
+        match = ["floating"];
+        action = "split";
+        bank = "integer";
+        applies_to = ["variadic_arguments"];
+        min_bits = 128;
+        max_bits = 128;
+        unit_bits = 64;
+        cursor_alignment = 2;
+        stack_alignment = 16;
+        requires_features = ["mips3", "hard-float"];
+    }
 }
 
 # MIPS EABI32 keeps integer and floating argument allocation independent.

@@ -436,7 +436,7 @@ bool MachineLowerer::place_result_pieces(const std::vector<machine::Register>& p
                 immediate_operand(piece.location.stack_offset, 0, {piece.carrier_bits})};
             stores.push_back(std::move(part));
         } else {
-            const auto reg = gpr_id(piece.location.reg);
+            const auto reg = physical_register_id(piece.location.reg);
             if (!reg) return false;
             const auto fixed = machine::Register::physical_register(*reg, pieces[i].mode);
             registers.push_back(fixed);

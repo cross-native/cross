@@ -41,6 +41,18 @@ global u32 salt = 37;
 global u32 *identity(u32 *p) { return p; }
 global u32 increment(u32 n) { return n + 1; }
 
+struct pair { f32 a; f32 b; };
+global struct pair flip(struct pair p) {
+    struct pair result = {p.b, p.a};
+    return result;
+}
+
+#ifndef SINGLE
+global f128 echo(i32 k, f128 x) { return x; }
+[[variadic(void *ap "va_list")]]
+global f128 read_quad(i32 n, ...) { return $::variadic_next(ap, f128); }
+#endif
+
 [[variadic(void *ap "va_list")]]
 global i32 check(i32 n, ...) {
     if (*$::variadic_next(ap, u32 *) != salt) return 1;
@@ -54,6 +66,10 @@ Path("start.x").write_text("""
 u32 salt;
 global u32 *identity(u32 *p);
 global i32 check(i32 n, ...);
+struct pair { f32 a; f32 b; };
+global struct pair flip(struct pair p);
+global f128 echo(i32 k, f128 x);
+global f128 read_quad(i32 n, ...);
 [[naked, clobber("v0", "a3", "memory")]]
 static void finish(uptr n "v0", uptr code "a0") {
     $::_syscall();
@@ -63,6 +79,11 @@ static void finish(uptr n "v0", uptr code "a0") {
 [[abi("linux-start"), noreturn]]
 global void _start(uptr argc, u8 *name) {
     if (argc != 1 || !name[0] || sizeof(uptr) != 4) finish(6058, 4);
+    struct pair p0 = {1.0f32, 2.0f32};
+    struct pair p1 = flip(p0);
+    if (p1.a != p0.b || p1.b != p0.a) finish(6058, 5);
+    f128 q = echo(1, 3.5f128);
+    if (read_quad(1, q) != 3.5f128) finish(6058, 6);
     u32 *p = identity(&salt);
     finish(6058, (uptr)check(7, p, (i128)1 << 90, 0, -1, -2, -3, -4, -5, -6));
     $::trap();
@@ -71,7 +92,7 @@ global void _start(uptr argc, u8 *name) {
 
 for tool, source in ((assembler, "names.s"), (cc, "callee.x")):
     for opts in (["-mprofile=ps2-n32"], ["-target", "mips64r5900el-ps2-elf", "-mnon-ieee-float"]):
-        run(tool, *opts, *(["-c"] if tool == cc else []), source, "-o", "ee.o")
+        run(tool, *opts, *(["-DSINGLE", "-c"] if tool == cc else []), source, "-o", "ee.o")
         header("ee.o", "little", 0x20920020)
 
 Path("empty.s").write_text(".text\nnop\n")
@@ -102,6 +123,13 @@ for suffix, order in (("", "big"), ("el", "little")):
         for name in ("identity", "increment"):
             code = body.split("\n" + name + ":")[1].split(".end")[0]
             assert not re.search(r"\bsll\s+[^\n]+,\s*0\b", code), code
+        if "-msoft-float" in flags:
+            flip = body.split("\nflip:")[1].split(".end")[0]
+            assert re.search(r"\s+\w+\s+\$4,", flip), flip
+        else:
+            echo = body.split("\necho:")[1].split(".end")[0]
+            for reg in ("$f14", "$f15", "$f0", "$f2"):
+                assert reg in echo, echo
         run(cc, *opts, "-g", "-c", "start.x", "-o", "start.o")
         run(ld, "-r", "start.o", "callee.o", "-o", "both.o")
         if readelf:

@@ -1421,7 +1421,10 @@ use even registers, as in GCC.
 on the stack. A doubleword containing an `f64` in a named structure
 argument uses the corresponding floating register. Other chunks, unions
 and unnamed arguments use integer registers. Structures of one or two
-floating members return in `f0` and `f2`. Other records up to 16 bytes
+floating members return in `f0` and `f2` with hardware floating point.
+With `-msoft-float`, n32 follows GCC and puts these fields in the low
+bits of `v0` and `a0`. Clang uses a different convention for such results.
+Other records up to 16 bytes
 return in `v0` and `v1`. Larger results use a hidden pointer.
 
 The C ABIs pass a vector like a record of its size, as GCC does. `eabi32`
@@ -1528,6 +1531,9 @@ stack according to the selected ABI. Arithmetic, comparisons, conversions
 and square root use integer instructions. On MIPS64, the `x64` and
 soft-float `n32` and `n64` conventions also carry `f128` in two 64-bit words.
 Software arithmetic leaves the floating-point status flags unchanged.
+With double-precision hardware, n32 passes a named `f128` in an even
+pair of consecutive floating registers and returns it in `f0` and `f2`.
+An unnamed `f128` uses an even pair of integer slots.
 
 `$::trap()`, like a failed `-fbounds-trap` check, executes `break 7`.
 

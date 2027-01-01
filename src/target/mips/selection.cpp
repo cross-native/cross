@@ -2093,10 +2093,10 @@ machine::Instruction MachineLowerer::lower_terminator(
             if (source_->values[terminator.value->value].must_tail) {
                 for (const auto& piece : layout->results.front().pieces) {
                     if (piece.location.kind != LocationKind::Register) continue;
-                    const auto reg = gpr_id(piece.location.reg);
+                    const auto reg = physical_register_id(piece.location.reg);
                     if (!reg) {
                         diagnostics_.error(terminator.location,
-                            "MIPS wide integer result must use general registers or stack pieces");
+                            "MIPS wide result requires register or stack pieces");
                         break;
                     }
                     const auto fixed = machine::Register::physical_register(*reg, {piece.value_bits});
@@ -2108,8 +2108,11 @@ machine::Instruction MachineLowerer::lower_terminator(
             std::vector<machine::Instruction> code;
             std::vector<machine::Register> pieces;
             for (const auto& piece : layout->results.front().pieces) {
-                pieces.push_back(
-                    wide_piece(*terminator.value, piece, terminator.location, code));
+                auto part = wide_piece(*terminator.value, piece, terminator.location, code);
+                if (piece.location.kind == LocationKind::Register && fpr_id(piece.location.reg))
+                    part = argument_piece(register_operand(part), piece, part.mode.bits,
+                                          false, terminator.location, code);
+                pieces.push_back(part);
             }
             if (!place_result_pieces(pieces, layout->results.front().pieces,
                                      result, code)) {
