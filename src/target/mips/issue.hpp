@@ -41,7 +41,6 @@ public:
         first_ = kind;
     }
 
-    unsigned earliest() const { return next_ - open_; }
     unsigned cycle() const { return next_; }
 
 private:

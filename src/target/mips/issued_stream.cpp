@@ -647,6 +647,8 @@ WordEffects FunctionPlanner::word_effects(const machine::Instruction& selected, 
     // instructions that writes a pipeline resource on an actual store.
     effects.may_load = selected.may_load || effects.in(HazardEvent::Load);
     effects.may_store = selected.may_store || effects.in(HazardEvent::Store);
+    effects.ordinary_load = selected.may_load && !effects.may_store && !selected.is_volatile_access &&
+        !selected.has_side_effects && !selected.may_trap && !selected.patch;
     const bool loads = !subtarget_.has_feature(Feature::LoadInterlocks);
     const bool transfers = !subtarget_.has_feature(Feature::FpuTransferInterlocks);
     if (loads || transfers) {

@@ -59,7 +59,7 @@ struct WordEffects {
     std::optional<machine::PhysicalRegisterId> delayed_result;
     std::optional<machine::PhysicalRegisterId> forwarded_merge_input;
     std::vector<HazardAccess> resources;
-    bool may_load{}, may_store{};
+    bool may_load{}, may_store{}, ordinary_load{};
     bool transfer_delay{};
     bool forwardable_merge{};
     bool reads_fcc{};

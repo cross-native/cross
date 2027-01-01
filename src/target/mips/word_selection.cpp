@@ -299,6 +299,12 @@ private:
         const auto form = data_form(op);
         w.may_load = form == DataForm::Load || form == DataForm::PcLoad;
         w.may_store = form == DataForm::Store;
+        // The final scheduler can exchange two ordinary reads. Keep the
+        // source operation's ordering requirements through expansion.
+        if (w.may_load) {
+            w.has_side_effects = value_->has_side_effects || !value_->may_load || value_->may_store;
+            w.is_volatile_access = value_->is_volatile_access;
+        }
         for (const auto& field : fields) {
             const auto index = w.operands.size();
             w.operands.push_back(field.operand);

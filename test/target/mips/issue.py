@@ -7,8 +7,8 @@ import subprocess
 import sys
 
 
-def run(*args, reject=False):
-    p = subprocess.run([sys.argv[1], '-target', 'mipsel-unknown-elf', *args],
+def run(*args, reject=False, triple='mipsel-unknown-elf'):
+    p = subprocess.run([sys.argv[1], '-target', triple, *args],
                        capture_output=True, text=True)
     assert (p.returncode > 0 if reject else p.returncode == 0), (args, p.stderr)
     return p.stderr if reject else p.stdout
@@ -47,13 +47,17 @@ global i32 test_entry() {
 }
 """)
 target = ['-march=mips32r2', '-mabi=o32']
-flags = ['-O2', '-fno-schedule-insns']
+flags = ['-fno-schedule-insns']
 
 
-def body(*args, arch=target):
-    asm = run(*arch, *flags, *args, '-S', source, '-o', '-')
-    code = asm.split('\nchains:\n')[1].split('.end chains')[0]
+def words(assembly, name):
+    code = assembly.split('\n' + name + ':\n')[1].split('.end ' + name)[0]
     return [line.strip() for line in code.splitlines() if line.startswith('\t') and not line.startswith('\t.')]
+
+
+def body(*args, arch=target, level='-O2'):
+    asm = run(*arch, level, *flags, *args, '-S', source, '-o', '-')
+    return words(asm, 'chains')
 
 
 tune = '-mtune=r5900'
@@ -66,6 +70,30 @@ assert body(option, '-mtune=plain') == original
 model.write_text(resolved.replace('pipe.alu=3', 'pipe.alu=1'))
 assert body(option, tune) == original
 assert body(arch=['-mprofile=ps2-ee']) == scheduled
+for goal in ('-Os', '-Oz'):
+    assert sorted(body(tune, level=goal)) == sorted(body(tune, '-fno-schedule-insns2', level=goal))
+
+# Start the longer chain first when both reads are ordinary. The
+# equivalent volatile reads must retain source order through selection.
+loads = Path('loads.x')
+loads.write_text("""
+[[noinline, runtime_only]] global u32 fold(const u32 *p, u32 x) {
+    return (p[0] + x) ^ ((p[2] + 9) ^ 13);
+}
+[[noinline, runtime_only]] global u32 observed(const volatile u32 *p, u32 x) {
+    u32 a = p[0];
+    u32 b = p[2];
+    return (a + x) ^ ((b + 9) ^ 13);
+}
+""")
+assembly = run('-march=mips3', '-mabi=64', tune, '-O2', '-S', loads, '-o', '-',
+               triple='mips64-unknown-linux-gnu')
+
+
+for name, offsets in [('fold', ['8', '0']), ('observed', ['0', '8'])]:
+    reads = [line.split(',')[1].split('(')[0] for line in words(assembly, name) if line.split()[0] == 'lw']
+    assert reads == offsets, (name, reads)
+
 
 qemu = shutil.which('qemu-mipsel')
 if not qemu:
@@ -83,7 +111,7 @@ _start:
     li $v0,4001
     syscall
 """)
-run(*target, *flags, tune, '-fcheck-machine-writes', '-c', source, '-o', 'parallel.o')
+run(*target, '-O2', *flags, tune, '-fcheck-machine-writes', '-c', source, '-o', 'parallel.o')
 subprocess.run([sys.argv[2], '-target', 'mipsel-unknown-elf', *target, start, '-o', 'start.o'], check=True)
 subprocess.run([sys.argv[3], '-e', '_start', 'start.o', 'parallel.o', '-o', 'parallel'], check=True)
 subprocess.run([qemu, '-cpu', '24Kf', './parallel'], check=True, timeout=10)

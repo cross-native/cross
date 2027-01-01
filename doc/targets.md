@@ -1242,7 +1242,10 @@ doubleword multiply or divide. With `-mtune=r5900` and
 `-fschedule-insns2`, the compiler schedules independent instructions
 for the two logical pipes after register allocation. It counts the
 branch and its delay slot when choosing the order, including whether
-they can issue together. This tuning adds no padding and leaves the
+they can issue together. Independent ordinary loads can exchange
+places. Stores and volatile accesses keep their memory order.
+When the selected ISA lacks HI/LO interlocks, reads and writes of
+HI/LO stay in place. This tuning adds no padding and leaves the
 short-loop workaround in effect. The R5900 includes the `mmi` feature for the
 128-bit multimedia instructions, shift amount register and quadword
 loads and stores. The compiler expands doubleword arithmetic

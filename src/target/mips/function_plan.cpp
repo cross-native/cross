@@ -869,7 +869,7 @@ struct IssuedOp {
     // What delays the word, and what orders it: those of its expansion too.
     IssuedRegisters itself, all;
     unsigned latency{}, issue{};
-    bool memory{}, store{}, ordered{}, multiply{};
+    bool memory{}, store{}, ordered{}, multiply{}, ordinary_load{};
     IssueClass kind{};
     unsigned width{1};
 };
@@ -990,6 +990,7 @@ IssuedOp issued_op(const Subtarget& subtarget, const IssuedInstruction& word, bo
     if constexpr (Pairs) {
         op.kind = issue_class(word, op);
         op.width = word.width;
+        op.ordinary_load = op.memory && !op.store && word.effects.ordinary_load;
     }
     op.multiply = word.effects.fp_multiply;
     op.latency = std::max(1U, cost.latency) + word.width - 1;
@@ -1006,8 +1007,9 @@ bool has_slot(WordFlow flow) {
 
 // Order the words between labels, transfers, and words with other effects
 // by the tuned CPU's costs where the last of them then issues sooner. By
-// now frames, expansions, and slots are final. Accesses keep their order,
-// and with `ordered_traps` so do they and what may trap.
+// now frames, expansions, and slots are final. Only ordinary reads can pass one
+// another. With `ordered_traps` all accesses also keep their order
+// relative to operations that may trap.
 template<bool Pairs, class Clock>
 static void schedule_words(HazardPass& hazards, const Subtarget& subtarget, bool ordered_traps, Clock initial) {
     const auto words = hazards.records();
@@ -1031,7 +1033,11 @@ static void schedule_words(HazardPass& hazards, const Subtarget& subtarget, bool
     std::vector<PlannedCode> kept;
     // Without the interlock, a word that may follow a coprocessor transfer
     // stays there: its gap has been paid for.
-    const bool interlocked = subtarget.has_feature(Feature::FpuTransferInterlocks);
+    const bool interlocked = subtarget.has_feature(Feature::FpuTransferInterlocks) ||
+        (Pairs && std::ranges::none_of(words, [](const auto& record) {
+            const auto* word = std::get_if<IssuedInstruction>(&record);
+            return word && word->effects.transfer_delay;
+        }));
     bool follows = !interlocked;
     auto flow = WordFlow::Next;
     for (std::size_t i = 0; i < words.size(); ++i) {
@@ -1109,8 +1115,9 @@ static void schedule_words(HazardPass& hazards, const Subtarget& subtarget, bool
             for (auto i = j; i-- > 0;) {
                 const auto& a = ops[i];
                 if ((a.itself.writes & b.itself.reads).any()) graph.dependence(i, j, a.latency);
-                if (a.memory && b.memory) graph.dependence(i, j, a.issue);
-                else if ((a.ordered && b.ordered) || (a.all.writes & (b.all.reads | b.all.writes)).any() ||
+                const bool loads = Pairs && a.ordinary_load && b.ordinary_load;
+                if (a.memory && b.memory && !loads) graph.dependence(i, j, a.issue);
+                else if ((a.ordered && b.ordered && !loads) || (a.all.writes & (b.all.reads | b.all.writes)).any() ||
                          (a.all.reads & b.all.writes).any()) graph.precede(i, j);
             }
         }

@@ -2898,6 +2898,8 @@ describe integer loads of 8, 16, 32, and 64 bits separately from register
 moves. A zero latency leaves the load cost unspecified. On MIPS, the issue
 cost of a load or store is the time for which it keeps the data cache from
 the next load or store, and that of another instruction holds the pipeline.
+For two logical pipes with a schedule, the final ordering pass uses
+`issue` as the interval between instructions of the same class.
 
 A CPU entry can specify `address_bits` to limit its use as an architecture
 CPU to triples of that width. A CPU can also give a list of strings
