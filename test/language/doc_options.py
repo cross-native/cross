@@ -271,7 +271,7 @@ for name, text in docs.items():
         for flag in spelling.findall(line):
             if flag in mentioned or positive(flag) in mentioned or flag in families:
                 continue
-            if flag in {"--secure-plt", "-aligncomm", "-mregnames", "-OPTION", "-x.x", "-fno-", "-z"}:
+            if flag in {"--secure-plt", "-aligncomm", "-exclude-symbols", "-export", "-mregnames", "-OPTION", "-x.x", "-fno-", "-z"}:
                 continue
             if re.fullmatch(r"-ffixed-[\w.]+|-mips\d+(?:r\d)?|-[GDIUjl]\w+|-[fmW]-?|-\d+(?:\.\d+)?|-x", flag):
                 continue

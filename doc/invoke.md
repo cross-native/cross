@@ -1482,6 +1482,12 @@ absolute symbols unless named as entry or required by `-u` or `EXTERN`.
 | `-pie`, `--pie`, `-no-pie`, `--no-pie` | Write a position-independent executable, or (the default) an executable for its link addresses. |
 | `-E`, `--export-dynamic` | Make the executable’s visible definitions available for dynamic lookup, including by libraries loaded later. |
 | `-shared`, `--shared` | Write an x86-64, ARM, AArch64, MIPS (o32 or n64) or PowerPC ELF shared library from PIC objects or a Windows DLL from AMD64 COFF. |
+| `--dll`, `-dll` | Write a [Windows DLL](#windows-dlls). |
+| `--out-implib FILE` | Write a short import library for the DLL. |
+| `--output-def FILE` | Write the DLL's exports and ordinals as a module definition file. |
+| `--export-all-symbols` | Export global definitions automatically beside an explicit list. |
+| `--exclude-all-symbols` | Disable automatic exports. |
+| `--exclude-symbols NAME,...` | Omit these names from automatic exports. |
 | `-m EMULATION` | Select the output emulation explicitly. Otherwise the linker can infer it from its inputs. |
 | `-EB`, `-EL` | Select big or little endian. |
 | `--oformat=FORMAT` | Choose an ELF format, `binary`, `gba`, `nds7`, `nds`, `3dsx`, `z64`, `psexe`, `pbp`, `prx`, `nro`, `dol` or `rpx`. |
