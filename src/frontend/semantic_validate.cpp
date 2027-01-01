@@ -1155,7 +1155,7 @@ private:
             co_await conversion(*node.right, destination, "assignment", SourceConversion::Implicit, node.text != "=");
         } else if (node.kind == Expr::Kind::Conditional && node.left && node.right && node.third) {
             const auto selector = type(*node.left), yes = type(*node.right), no = type(*node.third);
-            if (selector && !is_scalar(selector))
+            if (selector && !is_scalar(selector) && !vector_conditional(selector, yes, no))
                 error(node.location, (is_meta_type(selector) || is_meta_type(yes) || is_meta_type(no))
                     ? "conditional meta selector must be scalar" : "conditional selector must be scalar");
         } else if (node.kind == Expr::Kind::Call && !intrinsic(node)) {

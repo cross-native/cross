@@ -681,6 +681,10 @@ if(BUILD_TESTING)
             ARCHS x86_64
             LABELS feature.attributes feature.abi feature.frame check.runtime check.diagnostic
             ARGS $<TARGET_FILE:cross_cc>)
+        cross_target_tests(cross_vector_conditional "${CMAKE_SOURCE_DIR}/test/backend/native/vector_conditional.py"
+            ARCHS x86_64 arm aarch64 powerpc mips
+            LABELS feature.vectors feature.codegen check.compile check.diagnostic
+            ARGS $<TARGET_FILE:cross_cc>)
         cross_target_tests(cross_gte "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/gte.py"
             ARCHS mips
             LABELS feature.assembler feature.codegen feature.model feature.hazards check.compile

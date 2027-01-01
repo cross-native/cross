@@ -21,6 +21,12 @@
 
 namespace cross {
 
+inline bool vector_conditional(const TypePtr& selector, const TypePtr& yes, const TypePtr& no) {
+    return is_vector(selector) && !selector->scalable && is_integer(selector->element) &&
+           is_vector(yes) && !yes->scalable && yes->lanes == selector->lanes &&
+           is_vector(no) && !no->scalable && no->lanes == selector->lanes;
+}
+
 // Source object designators are independent of whether their effects may be
 // evaluated during translation. Keep preflight and execution classification
 // consistent, including members/lanes of temporary aggregate values.
@@ -247,7 +253,8 @@ const char* source_operator_error(const Expr& node, const Program& program,
     if (node.kind == Expr::Kind::Conditional && node.left && node.right && node.third) {
         const auto selector = type_of(*node.left), yes = type_of(*node.right), no = type_of(*node.third);
         // Opaque and nominal values retain their dedicated compatibility checks.
-        if (selector && selector->kind != Type::Kind::Generic && !is_scalar(selector))
+        if (selector && selector->kind != Type::Kind::Generic && !is_scalar(selector) &&
+            !vector_conditional(selector, yes, no))
             return is_meta_type(selector) || is_meta_type(yes) || is_meta_type(no)
                 ? "conditional meta selector must be scalar" : "conditional selector must be scalar";
         if (pending(yes) || pending(no)) return nullptr;

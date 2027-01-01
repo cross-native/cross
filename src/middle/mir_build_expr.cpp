@@ -2115,6 +2115,33 @@ ContinuationTask<std::optional<ValueId>> ManagedLowerer::lower_conditional_async
     }
     auto condition = co_await lower_expression_async(*expression.left);
     if (!condition || !current_block_) co_return std::nullopt;
+    const auto selector = current_.values[condition->value].type;
+    if (vector_integer_type(hir_, selector) && vector_type(hir_, *common)) {
+        const auto& shape = hir_.type(selector);
+        const auto& result = hir_.type(*common);
+        if (shape.lanes != result.lanes || shape.scalable || result.scalable ||
+            type_bits(hir_, *shape.element) != type_bits(hir_, *result.element)) {
+            diagnostics_.error(expression.location, "vector selector and result must have the same lane shape");
+            co_return std::nullopt;
+        }
+        const auto& mask = current_.values[condition->value];
+        if (mask.kind != ValueKind::Binary || !is_comparison(mask.binary)) {
+            const auto zero = constant(0, *shape.element, expression.location);
+            const auto splat = add_value(ValueKind::Splat, selector, expression.location);
+            current_.values[splat.value].operands = {zero};
+            const auto compare = add_value(ValueKind::Binary, *vector_mask_type(selector), expression.location);
+            current_.values[compare.value].binary = BinaryOperation::NotEqual;
+            current_.values[compare.value].operands = {*condition, splat};
+            condition = compare;
+        }
+        auto yes = co_await lower_expression_async(*expression.right, *common);
+        if (!yes || !current_block_) co_return std::nullopt;
+        auto no = co_await lower_expression_async(*expression.third, *common);
+        if (!no || !current_block_) co_return std::nullopt;
+        const auto selected = add_value(ValueKind::Select, *common, expression.location);
+        current_.values[selected.value].operands = {*condition, *yes, *no};
+        co_return selected;
+    }
     condition = booleanize(*condition, expression.left->location);
     const auto then_block = new_block(expression.right->location);
     const auto else_block = new_block(expression.third->location);
