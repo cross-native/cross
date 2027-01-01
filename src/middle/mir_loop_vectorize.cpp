@@ -201,7 +201,7 @@ struct Map {
     unsigned inputs_per_lane{1};
     std::optional<std::uint64_t> trips{};
     std::uint64_t lower{}, upper{UINT64_MAX};
-    bool pointer_end{}, countdown{}, through_zero{}, fp{};
+    bool pointer_end{}, countdown{}, through_zero{}, above_zero{}, fp{};
     std::uint64_t safe_trips{UINT64_MAX}, distance{UINT64_MAX};
     std::vector<Fold> folds{};
     struct Previous { ValueId phi, seed, update; };
@@ -289,6 +289,18 @@ struct Map {
         const auto& t = m.type(get(id).type);
         if (t.kind != hir::Type::Kind::Builtin || t.is_atomic) return 0;
         return t.builtin == BuiltinType::F32 ? 32 : t.builtin == BuiltinType::F64 ? 64 : 0;
+    }
+
+    // The step of a restrict pointer has the unqualified type.
+    ValueId unqualified(ValueId id) const {
+        while (get(id).kind == K::Cast && get(id).cast == C::Reinterpret) {
+            const auto& to = m.type(get(id).type);
+            const auto& from = m.type(get(get(id).operands[0]).type);
+            if (to.kind != hir::Type::Kind::Pointer || from.kind != hir::Type::Kind::Pointer ||
+                to.pointee != from.pointee || to.address_space != from.address_space) break;
+            id = get(id).operands[0];
+        }
+        return id;
     }
 
     ValueId view(ValueId id, unsigned width) const {
@@ -562,11 +574,16 @@ struct Map {
         }
         // A descending signed counter can include zero. In that case
         // there is one more iteration than its nonnegative initial value.
-        through_zero = !sentinel && test == B::SignedGreaterEqual && constant(bound) &&
-                       !get(bound).integer && get(index).kind == K::Phi;
-        if (!sentinel && ((!through_zero && test != B::SignedLess && test != B::UnsignedLess && test != B::NotEqual) ||
+        const bool to_zero = !sentinel && constant(bound) && !get(bound).integer && get(index).kind == K::Phi;
+        through_zero = to_zero && test == B::SignedGreaterEqual;
+        // Above zero ends like a test for zero, except that a signed
+        // counter below it runs no pass.
+        above_zero = to_zero && test == B::SignedGreater;
+        if (to_zero && test == B::UnsignedGreater) test = B::NotEqual;
+        const bool descends = through_zero || above_zero;
+        if (!sentinel && ((!descends && test != B::SignedLess && test != B::UnsignedLess && test != B::NotEqual) ||
             !counts(index) || !invariant(bound))) return false;
-        if (through_zero && (search() || !integer_bits(m, get(index).type))) return false;
+        if (descends && (search() || !integer_bits(m, get(index).type))) return false;
         if (get(index).kind != K::Phi) {
             lead = get(get(index).operands[1]).integer;
             index = get(index).operands[0];
@@ -583,7 +600,7 @@ struct Map {
                     continue;
                 }
             }
-            const auto& update = get(*next);
+            const auto& update = get(unqualified(*next));
             // A first-order recurrence takes its next value from the
             // current iteration alone. Prove this when building recipes.
             if (id != index && !previous && !search() && !store_arm && inside(*next) &&
@@ -648,7 +665,7 @@ struct Map {
                 }
                 if (!constant(step)) return false;
                 const auto delta = get(step).integer;
-                if (id == index && !sentinel && !lead && (test == B::NotEqual || through_zero) && constant(bound) &&
+                if (id == index && !sentinel && !lead && (test == B::NotEqual || descends) && constant(bound) &&
                     get(bound).integer == 0 && a == id &&
                     ((update.binary == B::Subtract && delta == 1) ||
                      (update.binary == B::Add && delta == mask(width)))) {
@@ -664,7 +681,7 @@ struct Map {
                 pointer_end = pointer;
             }
         }
-        if ((through_zero || promoted) && !countdown) return false;
+        if ((descends || promoted) && !countdown) return false;
         if (sentinel) {
             if (!pointer_end && (!index_bits || !constant(initial) || get(initial).integer)) return false;
             if (!pointer_end) upper = mask(index_bits - hir::is_signed_integer(m, get(index).type));
@@ -678,6 +695,15 @@ struct Map {
                 if (constant(initial)) {
                     if (get(initial).integer >= upper) return false;
                     trips = lower = upper = get(initial).integer + 1;
+                }
+            } else if (above_zero) {
+                upper = mask(index_bits - 1);
+                if (constant(initial)) {
+                    if (!get(initial).integer || get(initial).integer > upper) return false;
+                    trips = lower = upper = get(initial).integer;
+                } else if (const auto [least, most] = count_range(initial); most <= upper) {
+                    lower = least;
+                    upper = most;
                 }
             } else {
                 std::tie(lower, upper) = count_range(initial);
@@ -747,7 +773,7 @@ struct Map {
             if (!bytes) return false;
             // stream() checks every access against its own element
             // type. Only a pointer end test counts in output elements.
-            if (*bytes > bits / 8 && iv.phi != index && !iv.stride && native() && !search() && updating &&
+            if (*bytes != bits / 8 && iv.phi != index && !iv.stride && native() && !search() &&
                 options.optimize_for == OptimizationGoal::Speed) continue;
             if (*bytes != bits / 8 && (*bytes != bits / 16 || !join(iv))) return false;
         }
@@ -3786,6 +3812,9 @@ struct Emit {
                 const auto threshold = b.constant(pre, map.get(map.initial).type, plan.minimum - 1);
                 require(b.binary(entry, truth, B::SignedGreaterEqual, map.initial, threshold));
                 trips = b.binary(pre, word, B::Add, trips, b.constant(pre, word, 1));
+            } else if (map.lower < plan.minimum && map.above_zero) {
+                const auto threshold = b.constant(pre, map.get(map.initial).type, plan.minimum);
+                require(b.binary(entry, truth, B::SignedGreaterEqual, map.initial, threshold));
             } else if (map.lower < plan.minimum) {
                 const auto threshold = b.constant(pre, word, plan.minimum);
                 require(b.binary(pre, truth, B::UnsignedGreaterEqual, trips, threshold));
