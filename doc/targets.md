@@ -1238,7 +1238,12 @@ the VR4100 series, the R3900, the 4K, M4K, M14K, 24Kc, 34Kc, 74Kc, and 5Kc
 cores, the XLR, and the Octeon before Octeon III, use `-msoft-float`; the
 R4650 has a single-precision FPU, and the VR4100 series has no LL/SC. The
 `r5900` entry (the PlayStation 2's Emotion Engine) has no LL/SC and no
-doubleword multiply or divide. It includes the `mmi` feature for the
+doubleword multiply or divide. With `-mtune=r5900` and
+`-fschedule-insns2`, the compiler schedules independent instructions
+for the two logical pipes after register allocation. It counts the
+branch and its delay slot when choosing the order, including whether
+they can issue together. This tuning adds no padding and leaves the
+short-loop workaround in effect. The R5900 includes the `mmi` feature for the
 128-bit multimedia instructions, shift amount register and quadword
 loads and stores. The compiler expands doubleword arithmetic
 that needs those instructions into inline word operations. It uses software

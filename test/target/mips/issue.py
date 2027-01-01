@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Check the logical pipes and pair costs of the MIPS tuning CPU."""
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -33,3 +34,56 @@ for bad in ('pipe.memory=0', 'pipe.alu=2', 'pair.wide.alu=3'):
     assert 'invalid or duplicate schedule setting' in run(option, '--print-costs', reject=True)
 model.write_text('cpu "plain" { architecture = "mips"; inherits = "r5900"; schedule = []; }')
 assert 'schedule = [];' in entry('plain', option)
+
+# Keep allocation identical. The final order can issue both shifts,
+# both immediate operations and then the return with its delay slot.
+source = Path('parallel.x')
+source.write_text("""
+[[noinline, runtime_only]] global u32 chains(u32 x, u32 y) {
+    return (((x << 5) + 7) ^ 42) + (((y << 7) + 9) ^ 91);
+}
+global i32 test_entry() {
+    return chains(3, 7) != 1055;
+}
+""")
+target = ['-march=mips32r2', '-mabi=o32']
+flags = ['-O2', '-fno-schedule-insns']
+
+
+def body(*args, arch=target):
+    asm = run(*arch, *flags, *args, '-S', source, '-o', '-')
+    code = asm.split('\nchains:\n')[1].split('.end chains')[0]
+    return [line.strip() for line in code.splitlines() if line.startswith('\t') and not line.startswith('\t.')]
+
+
+tune = '-mtune=r5900'
+scheduled = body(tune)
+assert [s.split()[0] for s in scheduled] == ['sll', 'sll', 'xori', 'ori', 'jr', 'addu'], scheduled
+assert body(tune, '-g') == scheduled
+original = body(tune, '-fno-schedule-insns2')
+assert sorted(original) == sorted(scheduled) and original != scheduled
+assert body(option, '-mtune=plain') == original
+model.write_text(resolved.replace('pipe.alu=3', 'pipe.alu=1'))
+assert body(option, tune) == original
+assert body(arch=['-mprofile=ps2-ee']) == scheduled
+
+qemu = shutil.which('qemu-mipsel')
+if not qemu:
+    sys.exit(77)
+start = Path('start.s')
+start.write_text("""
+.set noreorder
+.text
+.globl _start
+_start:
+    addiu $sp,$sp,-16
+    jal test_entry
+    nop
+    move $a0,$v0
+    li $v0,4001
+    syscall
+""")
+run(*target, *flags, tune, '-fcheck-machine-writes', '-c', source, '-o', 'parallel.o')
+subprocess.run([sys.argv[2], '-target', 'mipsel-unknown-elf', *target, start, '-o', 'start.o'], check=True)
+subprocess.run([sys.argv[3], '-e', '_start', 'start.o', 'parallel.o', '-o', 'parallel'], check=True)
+subprocess.run([qemu, '-cpu', '24Kf', './parallel'], check=True, timeout=10)

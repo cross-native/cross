@@ -780,8 +780,9 @@ if(BUILD_TESTING)
             ARGS $<TARGET_FILE:cross_cc>)
         cross_target_tests(cross_mips_issue "${CMAKE_SOURCE_DIR}/test/target/mips/issue.py"
             ARCHS mips
-            LABELS feature.model feature.optimization isa.r5900 check.compile
-            ARGS $<TARGET_FILE:cross_cc>)
+            LABELS feature.model feature.optimization feature.delay_slots feature.codegen isa.r5900 check.runtime
+            SKIP_RETURN_CODE 77
+            ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>)
         cross_target_tests(cross_vu0_vectors "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/vu0_vectors.py"
             ARCHS mips
             LABELS feature.vectors feature.codegen isa.r5900 check.runtime
