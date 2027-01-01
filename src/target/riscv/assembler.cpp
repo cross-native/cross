@@ -214,6 +214,14 @@ public:
     bool directive(Assembler&, Statement&) override;
     void data(Assembler& as) override { mapping(as, 'd'); }
     void finish(Assembler& as) override {
+        // Relaxation needs a symbol for each debug address. As with
+        // .loc and CFI rows, keep the anchor without naming a code label.
+        if (as.options().compiler_output) {
+            for (std::uint32_t n = 0; n < as.symbols().size(); ++n) {
+                auto& symbol = as.symbol(SymbolId{n});
+                if (symbol.temporary && symbol.name.starts_with(".Lcross.debug.")) symbol.name.clear();
+            }
+        }
         as.switch_section(as.section(".riscv.attributes", attributes_type, 0));
         as.emit_bytes(attributes.encode());
     }

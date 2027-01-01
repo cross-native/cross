@@ -9,6 +9,7 @@ import sys
 cc, assembler, ld, bits, _ = sys.argv[1:]
 qemu = shutil.which("qemu-riscv" + bits) or shutil.which("qemu-riscv" + bits + "-static")
 root = Path(__file__).resolve().parent
+objdump = shutil.which("llvm-objdump")
 
 
 def run(*cmd):
@@ -30,6 +31,11 @@ for model, system in (("medlow", "elf"), ("medany", "linux-gnu")):
             if qemu:
                 run(qemu, "./test")
             if level == "O2":
+                if objdump:
+                    dump = [objdump, "-dr", "--no-show-raw-insn", "test.o"]
+                    debug_code = subprocess.check_output(dump)
+                    run(cc, *[arg for arg in opts if arg != "-g"], "-c", source, "-o", "test.o")
+                    assert subprocess.check_output(dump) == debug_code
                 run(cc, *opts, "-S", source, "-o", "test.s")
                 text = Path("test.s").read_text()
                 if entry == "test_main":

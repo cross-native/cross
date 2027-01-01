@@ -17,6 +17,7 @@ public:
 
 private:
     unsigned anchor_{};
+    void begin_function(const machine::Function&) override { anchor_ = 0; }
     void begin_endings(const machine::Function&, unsigned) override {}
 
     native::DenseSet reserved_units(const machine::Function& f) const override {
