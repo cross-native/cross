@@ -1,0 +1,267 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "target/riscv/machine.hpp"
+
+#include "backend/native/preservation.hpp"
+#include "backend/native/register_allocation.hpp"
+#include "backend/native/word_selection.hpp"
+
+#include <algorithm>
+#include <bit>
+
+namespace cross::riscv {
+namespace {
+
+using native::hard_register;
+using native::register_operand;
+using Kind = machine::StackSlotKind;
+using F = machine::FrameOperation;
+
+unsigned aligned(unsigned n, unsigned a) { return (n + a - 1) & -a; }
+
+bool frame(native::FunctionLowering& lowering, bool& scratch) {
+    auto& selected = lowering.selected;
+    auto& f = selected.function;
+    auto& layout = f.frame;
+    const auto bits = lowering.module.address_bits;
+    const auto stack = hard_register(sp, bits);
+    auto& p = layout.program.emplace();
+    p.stack_pointer = stack;
+    p.entry_alignment = p.body_alignment = lowering.abi.stack_alignment;
+    layout.has_frame_pointer = layout.dynamic_stack || layout.cfa_anchor_register;
+    const auto error = [&](std::string_view reason) {
+        lowering.diagnostics.error(f.location, std::string(reason));
+        return false;
+    };
+    if (lowering.entity.naked) {
+        if (layout.dynamic_stack || std::ranges::any_of(f.stack_slots, [](const auto& s) { return !s.elided; }))
+            return error("RISC-V naked function requires a stack slot or spill");
+        layout.finalized = true;
+        return true;
+    }
+    bool link = false;
+    machine::for_each_instruction(f, [&](const auto& i) {
+        if (i.kind == machine::InstructionKind::Call && !i.must_tail && !i.tail_transfer) link = true;
+    });
+    const auto save = [&](unsigned id) {
+        const auto reg = hard_register(id, bits);
+        if (std::ranges::none_of(f.stack_slots, [&](const auto& s) { return s.saved_register == reg; }))
+            native::add_callee_save(f, reg, "$save." + reg_name(id));
+    };
+    if (link) save(ra);
+    if (layout.has_frame_pointer) save(base(f));
+    unsigned outgoing = 0;
+    machine::StackSlot* home = nullptr;
+    std::vector<machine::StackSlotId> locals;
+    std::vector<machine::StackSlot*> saves;
+    for (auto& s : f.stack_slots) {
+        if (s.elided) continue;
+        if (s.kind == Kind::IncomingArgument) {
+            if (s.name == "$variadic.home") home = &s;
+        } else if (s.kind == Kind::OutgoingArgument) {
+            s.frame_offset = 0;
+            outgoing = s.size;
+        } else if (s.kind == Kind::CalleeSave) {
+            saves.push_back(&s);
+        } else {
+            locals.push_back(s.id);
+            p.body_alignment = std::max(p.body_alignment, s.alignment);
+        }
+    }
+    layout.local_size = machine::place_frame_slots(f, locals, outgoing);
+    const auto pad = p.body_alignment - p.entry_alignment;
+    const auto total = std::uint64_t(layout.local_size) + pad + (home ? home->size : 0) + saves.size() * (bits / 8);
+    if (total + p.entry_alignment > INT32_MAX) return error("RISC-V frame exceeds signed 32-bit offsets");
+    const auto size = aligned(static_cast<unsigned>(total), p.entry_alignment);
+    p.target_stack_effects = pad != 0;
+    p.stack_size = size;
+    for (const auto [slot, offset] : selected.incoming_arguments)
+        f.stack_slots[slot.value].frame_offset = static_cast<int>(size + offset);
+    unsigned top = size;
+    if (home) home->frame_offset = static_cast<int>(top -= home->size);
+    scratch = pad || !fits(size);
+    machine::for_each_instruction(f, [&](const auto& i) {
+        for (const auto& arg : i.operands) if (auto at = std::get_if<machine::StackSlotOperand>(&arg)) {
+            const auto& slot = f.stack_slots[at->slot.value];
+            if (slot.frame_offset && !fits(std::int64_t(*slot.frame_offset) + at->offset)) scratch = true;
+        }
+    });
+    const auto pair = [&](machine::FrameEffect enter, machine::FrameEffect leave, bool temp = false) {
+        const auto append = [&](auto& list, machine::FrameEffect effect) {
+            auto& i = list.emplace_back(machine::frame_instruction(Opcode::Frame, std::move(effect), f.location));
+            if (temp && f.expansion_registers) i.clobbers = {hard_register(f.expansion_registers->front().value, bits)};
+        };
+        append(p.prologue, std::move(enter));
+        append(p.epilogue, std::move(leave));
+    };
+    if (size) {
+        machine::FrameEffect e;
+        e.base = stack;
+        e.operation = F::AdjustStack;
+        e.stack_delta = -static_cast<int>(size);
+        auto exit = e;
+        exit.stack_delta = static_cast<int>(size);
+        pair(e, exit, !fits(size));
+    }
+    for (auto* slot : saves) {
+        top -= bits / 8;
+        const auto offset = static_cast<int>(top);
+        slot->frame_offset = offset;
+        machine::FrameEffect e;
+        e.base = stack;
+        e.operation = F::Save;
+        e.transfers.push_back({*slot->saved_register, offset, slot->id});
+        auto exit = e;
+        exit.operation = F::Restore;
+        pair(e, exit, !fits(offset));
+    }
+    if (layout.has_frame_pointer) {
+        machine::FrameEffect e;
+        e.operation = F::CopyBase;
+        e.base = stack;
+        e.destination = hard_register(base(f), bits);
+        auto exit = e;
+        exit.base = *e.destination;
+        exit.destination = stack;
+        pair(e, exit);
+    }
+    std::ranges::reverse(p.epilogue);
+    layout.finalized = true;
+    return true;
+}
+
+machine::Operand imm(std::int64_t n) { return native::immediate_operand(static_cast<std::uint64_t>(n), true); }
+
+class Words final : public native::WordSelector {
+public:
+    using WordSelector::WordSelector;
+
+private:
+    Register hard(unsigned id) const { return hard_register(id, facts_.word_bits); }
+    void frame_access(Instruction& i) {
+        const auto index = i.may_store ? 1U : 0U;
+        auto* at = std::get_if<machine::StackSlotOperand>(&i.operands[index]);
+        if (!at) return;
+        const auto& slot = function_.stack_slots[at->slot.value];
+        auto r = hard(slot_base(function_, slot));
+        auto offset = std::int64_t(*slot.frame_offset) + at->offset;
+        const auto& p = *function_.frame.program;
+        const bool round = p.target_stack_effects && slot.kind != Kind::IncomingArgument &&
+                           slot.kind != Kind::OutgoingArgument;
+        if (!fits(offset) || round) {
+            const auto tmp = hard(function_.expansion_registers->front().value);
+            const auto bias = round ? p.body_alignment - 1 : 0;
+            word(Opcode::Constant, {tmp}, {}, {imm((offset & ~std::int64_t(bias)) + bias)});
+            word(Opcode::Add, {tmp}, {r, tmp}, {register_operand(r), register_operand(tmp)});
+            if (round) {
+                const auto shift = std::countr_zero(p.body_alignment);
+                word(Opcode::Srli, {tmp}, {tmp}, {register_operand(tmp), imm(shift)});
+                word(Opcode::Slli, {tmp}, {tmp}, {register_operand(tmp), imm(shift)});
+                offset -= offset & -std::int64_t(p.body_alignment);
+                if (!fits(offset)) {
+                    diagnostics_.error(i.location, "RISC-V over-aligned slot offset exceeds 12 bits");
+                }
+            } else offset = 0;
+            r = tmp;
+        }
+        i.uses.push_back(r);
+        i.operands[index] = register_operand(r);
+        i.operands.insert(i.operands.begin() + index + 1, imm(offset));
+    }
+    void copy(Instruction& i) override {
+        i.kind = machine::InstructionKind::Target;
+        if (i.defs.empty() || i.uses.empty()) {
+            const bool load = !i.defs.empty();
+            const auto r = load ? i.defs.front() : i.uses.front();
+            i.opcode = access(load, (r.mode.bits + 7) / 8);
+            if (!load) i.operands.insert(i.operands.begin(), register_operand(r));
+            frame_access(i);
+        } else if (i.defs.front().id == i.uses.front().id) {
+            debug_anchor();
+            keep_ = false;
+        } else {
+            i.opcode = Opcode::Addi;
+            i.operands = {register_operand(i.uses.front()), imm(0)};
+        }
+    }
+    void trap(Instruction& i) override { i.opcode = Opcode::Trap; }
+    void branch(Instruction& i, bool invert) override {
+        i.opcode = Opcode::Branch;
+        if (invert) std::get<machine::ImmediateOperand>(i.operands[0]).value ^= 1;
+    }
+    void adjust(std::int64_t delta) {
+        const auto r = hard(sp);
+        while (delta) {
+            const auto step = std::clamp<std::int64_t>(delta, -2048, 2032);
+            word(Opcode::Addi, {r}, {r}, {register_operand(r), imm(step)});
+            delta -= step;
+        }
+    }
+    void reclaim_arguments(std::uint64_t n) override { adjust(-static_cast<std::int64_t>(n)); }
+    void release_arguments(std::uint64_t n) override { adjust(static_cast<std::int64_t>(n)); }
+
+    void select_target(Instruction& i) override {
+        const auto op = decode(i.opcode);
+        if (op == Opcode::StackAddress) {
+            i.opcode = Opcode::Addi;
+            frame_access(i);
+        } else if (op == Opcode::ReadStackPointer || op == Opcode::StackSave) {
+            i.opcode = Opcode::Addi;
+            i.uses = {hard(sp)};
+            i.operands = {register_operand(hard(sp)), imm(0)};
+        } else if (op == Opcode::StackRestore) {
+            i.opcode = Opcode::Addi;
+            i.defs = {hard(sp)};
+            i.operands.push_back(imm(0));
+        } else if (op == Opcode::StackAllocate) {
+            diagnostics_.error(i.location, "RISC-V dynamic allocation is unsupported");
+        } else if (memory(op)) frame_access(i);
+    }
+};
+
+} // namespace
+
+bool allocate(native::FunctionLowering& lowering, const native::AllocationPolicy& policy) {
+    auto& selected = lowering.selected;
+    auto& f = selected.function;
+    auto& file = lowering.file;
+    auto busy = file.reserved;
+    machine::for_each_instruction(f, [&](const auto& i) {
+        for (const auto* list : {&i.defs, &i.uses}) for (const auto r : *list)
+            if (r.kind == machine::RegisterKind::Physical) busy.insert(r.id);
+    });
+    if (f.frame.dynamic_stack || f.frame.cfa_anchor_register) {
+        unsigned id = fp;
+        while (id < 32 && (busy.contains(id) || !lowering.own.preserved_bits[id])) ++id;
+        if (id == 32) {
+            lowering.diagnostics.error(f.location, "no available RISC-V frame pointer");
+            return false;
+        }
+        f.frame.cfa_anchor_register = machine::PhysicalRegisterId{id};
+        file.reserved.insert(id);
+    }
+    auto original = selected;
+    for (;;) {
+        if (!native::allocate_registers(f, file, lowering.own, policy, lowering.diagnostics).valid) return false;
+        bool scratch{};
+        if (!frame(lowering, scratch)) return false;
+        if (!scratch || f.expansion_registers) break;
+        unsigned id = 5;
+        while (id < 32 && (busy.contains(id) || lowering.own.preserved_bits[id])) ++id;
+        if (id == 32) {
+            lowering.diagnostics.error(f.location, "no temporary for a large RISC-V frame");
+            return false;
+        }
+        selected = std::move(original);
+        file.reserved.insert(id);
+        f.expansion_registers.emplace().front().value = id;
+    }
+    lowering.printer.print(native::MachinePoint::Allocation, f);
+    return true;
+}
+
+void final_words(machine::Function& f, const native::TargetFacts& facts, bool debug, Diagnostics& d) {
+    Words(f, facts, debug, d).run();
+}
+
+} // namespace cross::riscv

@@ -1589,7 +1589,7 @@ bool resolve_registered_options(
     const auto code_model = resolved_text(options, "m.cmodel", "small");
     options.code_model = code_model == "kernel"
         ? CodeModel::Kernel
-        : code_model == "medium"
+        : code_model == "medium" || code_model == "medany"
               ? CodeModel::Medium
               : code_model == "large" ? CodeModel::Large
               : code_model == "tiny" ? CodeModel::Tiny : CodeModel::Small;

@@ -1460,11 +1460,11 @@ void FunctionSelector::indexed_copy_loop(const Instruction& item, machine::Block
                            Register flags, unsigned ne) {
     const auto bytes = static_cast<unsigned>(std::get<machine::ImmediateOperand>(item.operands[0]).value);
     const auto count = std::get<machine::ImmediateOperand>(item.operands[1]).value;
-    const auto current = new_register(32);
-    const auto next = new_register(32);
+    const auto current = new_register(word_bits_);
+    const auto next = new_register(word_bits_);
     block_ = &before;
-    const auto first = constant(32, 0);
-    const auto end = constant(32, count * bytes);
+    const auto first = constant(word_bits_, 0);
+    const auto end = constant(word_bits_, count * bytes);
     Instruction jump;
     jump.kind = machine::InstructionKind::Branch;
     jump.operands = {block_operand(loop.id.value)};
@@ -1476,16 +1476,25 @@ void FunctionSelector::indexed_copy_loop(const Instruction& item, machine::Block
     phi.operands = {block_operand(before.id.value), register_operand(first),
                     block_operand(loop.id.value), register_operand(next)};
     emit(std::move(phi));
-    const auto data = new_register(32);
+    const auto data = new_register(word_bits_);
     const auto alignment = item.may_be_unaligned ? 1U : bytes;
     load_bytes(data, Address::indexed(item.uses[1], current, 0), bytes, false, false, alignment);
     store(data, Address::indexed(item.uses[0], current, 0), bytes, alignment);
     define(add, next, {current}, {bytes});
-    define(compare, flags, {next, end});
+
     Instruction branch;
     branch.kind = machine::InstructionKind::ConditionalBranch;
-    branch.uses = {flags};
-    branch.operands = {immediate_operand(ne), block_operand(loop.id.value), block_operand(done.value)};
+    branch.operands = {immediate_operand(ne)};
+    if (compare.valid()) {
+        define(compare, flags, {next, end});
+        branch.uses = {flags};
+    } else {
+        branch.uses = {next, end};
+        branch.operands.push_back(register_operand(next));
+        branch.operands.push_back(register_operand(end));
+    }
+    branch.operands.push_back(block_operand(loop.id.value));
+    branch.operands.push_back(block_operand(done.value));
     emit(std::move(branch));
 }
 

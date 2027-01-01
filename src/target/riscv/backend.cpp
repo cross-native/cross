@@ -1,0 +1,120 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "target/riscv/backend.hpp"
+
+#include "backend/native/call_interfaces.hpp"
+#include "backend/native/control_flow.hpp"
+#include "backend/native/machine_transform.hpp"
+#include "backend/native/register_allocation.hpp"
+#include "backend/native/variable_locations.hpp"
+#include "target/riscv/emission.hpp"
+#include "target/riscv/machine.hpp"
+
+namespace cross::riscv {
+namespace {
+
+native::InstructionConstraints constraints(const machine::Instruction& i) {
+    native::InstructionConstraints result;
+    result.same_bits = i.kind == machine::InstructionKind::Copy && !i.may_load && !i.may_store;
+    return result;
+}
+
+class Backend final : public native::FunctionBackend {
+public:
+    Backend() : FunctionBackend(facts(0)) {}
+    std::string_view architecture() const override { return "riscv"; }
+    native::MachineNames machine_names() const override {
+        return {mnemonic, [](machine::PhysicalRegisterId id, machine::IntegerMode) { return reg_name(id.value); }};
+    }
+    native::JumpTableCosts dispatch_costs(const Subtarget&, const CompilerOptions&, unsigned bits) const override {
+        return table_costs(bits);
+    }
+    bool validate_hir(const hir::Module& module, const Subtarget& cpu, const CompilerOptions& options,
+                      Diagnostics& diagnostics) const override {
+        if (options.position_independent) diagnostics.command_error("RISC-V PIC code generation is unsupported");
+        for (const auto& f : module.functions) {
+            const auto* abi = native::interfaces::abi_model(f.abi, cpu.target());
+            if (!abi) continue;
+            if (abi->elf_abi_tag == "single" || abi->elf_abi_tag == "double")
+                diagnostics.error(f.location, "RISC-V hardware floating-point ABIs are unsupported");
+        }
+        native::check_data_base_registers(module, cpu, options, diagnostics);
+        validate_interfaces(module, cpu, diagnostics);
+        return diagnostics.errors() == 0;
+    }
+
+private:
+    std::optional<native::SelectedFunction> select_function(const mir::ManagedFunction& function,
+        const hir::Module& module, const Subtarget& cpu, const CompilerOptions& options, Diagnostics& d) const override {
+        return riscv::select(function, module, cpu, options, d);
+    }
+    native::RegisterFile register_file(const Subtarget& cpu, const CompilerOptions& options,
+                                       const AbiEntry& abi) const override {
+        return registers(cpu, options, abi);
+    }
+    std::span<const native::MachinePassInfo> selected_passes() const override { return {}; }
+    std::optional<unsigned> lower_function(native::FunctionLowering& lowering) const override {
+        const auto& options = lowering.options;
+        auto& f = lowering.selected.function;
+        native::widen_integer_registers(f);
+        if (options.cprop_registers) (void)native::propagate_word_copies(f, Opcode::Phi);
+        if (options.register_allocation) (void)native::eliminate_dead_definitions(f, {}, true);
+        native::AllocationPolicy policy;
+        policy.enabled = options.register_allocation || lowering.entity.naked;
+        policy.track_fixed_operands = lowering.entity.naked;
+        policy.coalesce_colored_copies = options.register_allocation;
+        policy.leave_wanted_registers = options.register_allocation;
+        policy.is_phi = [](const auto& i) { return i.opcode == Opcode::Phi; };
+        policy.constraints = constraints;
+        if (options.rematerialize) policy.is_rematerializable = [](const auto& i) {
+            return i.opcode == Opcode::Constant || i.opcode == Opcode::Address;
+        };
+        native::place_implicit_defs(f, policy.is_phi);
+        if (!allocate(lowering, policy)) return {};
+        return lowering.module.address_bits;
+    }
+
+    bool finalize_machine(machine::Module& module, const hir::Module& hir_module,
+                          const Subtarget& base_cpu, const CompilerOptions& options, Diagnostics& d) const override {
+        if (!machine::verify(module, d)) return false;
+        for (auto& f : module.functions) {
+            const auto& entity = hir_module.function(f.source);
+            const auto& cpu = entity.processor(base_cpu);
+            const auto* abi = native::interfaces::abi_model(f.abi, cpu.target());
+            auto file = registers(cpu, options, *abi);
+            if (f.expansion_registers) file.home_address = f.expansion_registers->front().value;
+            if (!finish_allocation(f, file, entity, *abi, hir_module, cpu, options, d, base(f), Opcode::Xor,
+                                   constraints)) return false;
+            native::settle_resolved_locations(f);
+            native::physicalize_registers(f);
+            if (options.reorder_blocks && !entity.naked) native::gain_fallthroughs(f);
+            final_words(f, facts(hir_module.address_bits, cpu.has_feature("e")), options.debug_info.has_value(), d);
+        }
+        return d.errors() == 0;
+    }
+    mir::ManagedAssembly emit_machine_assembly(machine::Module& machine_module,
+                                               const mir::ManagedModule&,
+                                               const hir::Module& hir_module,
+                                               const Subtarget& subtarget,
+                                               const CompilerOptions& options,
+                                               Diagnostics& diagnostics) const override {
+        return emit_assembly(machine_module, hir_module, subtarget, options, diagnostics, nullptr);
+    }
+
+    mir::ManagedAssembly emit_machine_assembly_with_debug(
+        machine::Module& machine_module, const mir::ManagedModule&,
+        const hir::Module& hir_module, const Subtarget& subtarget,
+        const CompilerOptions& options, native::DebugInfo& debug,
+        Diagnostics& diagnostics) const override {
+        return emit_assembly(machine_module, hir_module, subtarget, options, diagnostics, &debug);
+    }
+};
+
+} // namespace
+
+const TargetBackend& backend() {
+    static const Backend result;
+    return result;
+}
+
+} // namespace cross::riscv

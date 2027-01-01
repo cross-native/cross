@@ -2524,12 +2524,21 @@ compute `(f32)*p * 0.25f32` from an `i8` and a store compute
 Use a little-endian `riscv32-*` or `riscv64-*` triple. The ELF profiles
 are `riscv32-elf`, `riscv64-elf`, `riscv32-linux` and `riscv64-linux`.
 The defaults are RV32IMAC or RV64IMAFDC with Zicsr and Zifencei.
-`cc` supports preprocessing and model queries. It has no RISC-V code
-generator. For example, inspect the extensions with
+`cc` emits assembly and ELF objects for integer code. The width of an
+integer register follows the triple. The compiler uses the M extension
+for division and either M or Zmmul for multiplication. It can use Zba,
+Zbb and Zbs instructions where enabled. For example, inspect the
+extensions with
 
 ```sh
 cc -target riscv32-unknown-elf -march=rv32imac_zba_zbb --print-features
 ```
+
+The default `-mcmodel=medlow` (also `small`) uses absolute addresses
+with `%hi` and `%lo`. Use `-mcmodel=medany` (also `medium`) for
+PC-relative references with `%pcrel_hi` and an anchored `%pcrel_lo`.
+The displacement must fit the signed high and low parts. Both models
+use direct PC-relative calls. PIC and thread-local code are unsupported.
 
 The CPU models include `hazard3`, `sifive-u74`, `sifive-p550`,
 `rva20u64`, `rva22u64` and `rva23u64`. The RVA models describe user
@@ -2543,7 +2552,8 @@ of two words can occupy the last register and the first stack slot.
 Larger integer-convention values travel indirectly. The stack alignment
 is 16 bytes. `ilp32e` uses x10 through x15 and four-byte alignment.
 
-The suffixes `f` and `d` select the hardware floating-point conventions
+Hardware floating-point conventions are available for layout queries
+and assembly only. The suffixes `f` and `d` select
 `ilp32f`, `ilp32d`, `lp64f` and `lp64d`. Named arguments and results use
 f10 through f17 and f10 through f11 respectively for eligible values
 up to 32 or 64 bits per floating-point member. A record of at most

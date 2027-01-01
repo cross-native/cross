@@ -19,8 +19,7 @@ for width in (32, 64):
     text = run(width, f"rv{width}i2p1mac_zba_zbb", "--print-features")
     for ext in ("i", "m", "a", "c", "zba", "zbb", "zca", "zmmul"):
         assert f"::{ext} target extension [enabled]" in text
-    assert "code generation for riscv is not implemented" in run(
-        width, f"rv{width}i", "-S", "empty.x", ok=False)
+    run(width, f"rv{width}i", "-S", "empty.x")
     run(width, f"rv{96-width}i", "--print-features", ok=False)
     for bad in ("", "i9p1", "ii", "imm", "iam", "i_", "i_zunknown", "ig"):
         run(width, f"rv{width}{bad}", "--print-features", ok=False)

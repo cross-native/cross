@@ -317,7 +317,7 @@ bool FunctionBackend::plan_dynamic_interfaces(const mir::ManagedModule& managed,
             const auto& assignment = layout->call.arguments[index];
             if (parameter.mode == ParameterMode::In || !is_general_scalar(module, parameter.type) ||
                 (type_bits(module, parameter.type) != 32 &&
-                 type_bits(module, parameter.type) != facts_.word_bits) ||
+                 type_bits(module, parameter.type) != (facts_.word_bits ? facts_.word_bits : module.address_bits)) ||
                 type.is_volatile || type.is_atomic ||
                 (inout && (assignment.pieces.size() != 1 ||
                            assignment.pieces.front().location.kind != LocationKind::Register)) ||
@@ -659,7 +659,7 @@ machine::Module FunctionBackend::lower_functions(const mir::ManagedModule& manag
         FunctionLowering lowering{function, hir_module, entity, *abi, cpu, options, local_printer, local, file, own,
             [&](hir::FunctionId callee) {
                 const auto* fact = callee_summary(callee);
-                return fact ? fact->result_width : facts_.word_bits;
+                return fact ? fact->result_width : facts_.word_bits ? facts_.word_bits : hir_module.address_bits;
             }};
         const auto result_width = lower_function(lowering);
         if (!result_width) return;

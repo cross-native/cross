@@ -1,0 +1,537 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "target/riscv/machine.hpp"
+
+#include "backend/native/jump_tables.hpp"
+
+#include <algorithm>
+#include <bit>
+
+namespace cross::riscv {
+namespace {
+
+using machine::Register;
+using native::Address;
+using native::block_operand;
+using native::immediate_operand;
+using native::register_operand;
+using B = mir::BinaryOperation;
+using K = mir::ValueKind;
+using V = mir::ManagedValue;
+using Id = mir::ValueId;
+using Op = Opcode;
+
+enum Test : unsigned { Eq, Ne, Lt, Ge, Ltu, Geu };
+
+class Selector final : public native::FunctionSelector {
+public:
+    using FunctionSelector::FunctionSelector;
+
+private:
+    using FunctionSelector::constant;
+
+    native::RegisterFile register_file(const AbiEntry& abi) const override {
+        return registers(subtarget_, options_, abi);
+    }
+    bool lives_in_floating(hir::TypeId) const override { return false; }
+    bool lives_in_pair(hir::TypeId type) const override { return type_bits(hir_, type) == 2 * word_bits_; }
+    std::string_view unsupported_type(hir::TypeId type) const override {
+        if (is_void(hir_, type) || native::interfaces::is_general_scalar(hir_, type) ||
+            native::interfaces::is_aggregate(hir_, type) || wide_integer(type)) return {};
+        return "this scalar or vector type";
+    }
+    void prepare(const hir::Function&) override {
+        count_uses();
+        find_fused_comparisons(true);
+    }
+    bool compared_type(hir::TypeId type) const override { return type_bits(hir_, type) <= word_bits_; }
+    bool absorbed(Id id) const override { return fused_.contains(id.value); }
+    Register zero() const { return native::hard_register(0, word_bits_); }
+    Register temp() { return new_register(word_bits_); }
+    Register calc(Op op, Register a, Register b) { return compute(op, word_bits_, {a, b}); }
+    Register unary(Op op, Register a, std::uint64_t n) { return compute(op, word_bits_, {a}, {n}); }
+    bool has(std::string_view feature) const { return subtarget_.has_feature(feature); }
+    void move(Register to, Register from) override { copy(to, from); }
+    void constant(Register to, std::uint64_t n) override {
+        if (word_bits_ == 32) n = static_cast<std::uint32_t>(n);
+        define(Op::Constant, to, {}, {n});
+    }
+    void floating_constant(Register to, std::uint64_t n) override { constant(to, n); }
+    void join_pair(Register, Register, Register) override { unsupported(location_, "floating registers"); }
+    void split_pair(Register, Register, Register) override { unsupported(location_, "floating registers"); }
+    std::optional<Register> vector_piece(Register, const ValuePiece&) override { return {}; }
+    void compose_vector(Register, const std::vector<std::pair<Register, const ValuePiece*>>&) override {
+        unsupported(location_, "vectors");
+    }
+    void vector_memory(Id, Address, bool, unsigned, bool) override { unsupported(location_, "vectors"); }
+    void lower_atomic(const V& v) override { unsupported(v.location, "atomic operations"); }
+
+    Register extend(Register r, unsigned bits, bool sign, unsigned width) override {
+        if (bits >= width) return r;
+        if (!sign && bits <= 11) return compute(Op::Andi, width, {r}, {(1U << bits) - 1});
+        if (sign && bits == 32) return unary(Op::Addiw, r, 0);
+        if (!sign && bits == 32 && has("zba")) return calc(Op::Adduw, r, zero());
+        if (has("zbb")) {
+            if (bits == 16) return compute(sign ? Op::Sexth : Op::Zexth, width, {r});
+            if (sign && bits == 8) return compute(Op::Sextb, width, {r});
+        }
+        const auto up = unary(Op::Slli, r, word_bits_ - bits);
+        return compute(sign ? Op::Srai : Op::Srli, width, {up}, {word_bits_ - bits});
+    }
+    Register extend_field(Register r, unsigned bits, bool sign, unsigned width) override {
+        return extend(r, bits, sign, width);
+    }
+    Register low_bits(Register r, unsigned kept, unsigned width) override {
+        return extend(r, kept, false, width);
+    }
+    Register promoted(Id id, bool sign) { return extend(reg(id), bits_of(id), sign, word_bits_); }
+    void bitwise(B op, Register to, Register a, Register b) override {
+        define(op == B::BitAnd ? Op::And : op == B::BitOr ? Op::Or : Op::Xor, to, {a,b});
+    }
+    void shift(B op, Register to, Register r, unsigned n) override {
+        define(op == B::ShiftLeft ? Op::Slli : op == B::ShiftRightLogical ? Op::Srli : Op::Srai,
+               to, {r}, {n % word_bits_});
+    }
+
+    // Keep both operands alive up to the branch. A low bit in the
+    // predicate selects its complement when the true edge falls through.
+    struct Condition { Test test; Register left, right; };
+    Condition comparison(const V& v) {
+        if (v.kind == K::Unary) return {Eq, promoted(v.operands[0], false), zero()};
+        auto op = v.binary;
+        auto [a,b] = ordered_operands(v);
+        if (op == B::SignedGreater || op == B::UnsignedGreater ||
+            op == B::SignedLessEqual || op == B::UnsignedLessEqual) {
+            std::swap(a,b);
+            op = mir::swapped_comparison(op);
+        }
+        const bool sign = op == B::SignedLess || op == B::SignedGreaterEqual;
+        const auto test = op == B::Equal ? Eq : op == B::NotEqual ? Ne : op == B::SignedLess ? Lt :
+                          op == B::UnsignedLess ? Ltu : op == B::SignedGreaterEqual ? Ge : Geu;
+        const auto left = promoted(a, sign);
+        const auto right = constant_of(b) == 0 ? zero() : promoted(b, sign);
+        return {test, left, right};
+    }
+    Condition condition(Id id) {
+        if (absorbed(id)) return comparison(value(id));
+        return {Ne, promoted(id, false), zero()};
+    }
+    void branch(Condition c, Instruction& i) {
+        i.operands = {immediate_operand(c.test), register_operand(c.left), register_operand(c.right)};
+        i.uses = {c.left};
+        if (!is_zero_register(c.right)) i.uses.push_back(c.right);
+    }
+    void branch_on(Id id, Instruction& i) override {
+        const auto& v = value(id);
+        if (options_.jump_tables && absorbed(id) && v.kind == K::Binary &&
+            (v.binary == B::Equal || v.binary == B::NotEqual)) {
+            const auto [a,b] = ordered_operands(v);
+            if (const auto n = constant_of(b)) {
+                i.uses = {reg(a)};
+                i.operands = {immediate_operand(v.binary == B::Equal ? Eq : Ne), register_operand(reg(a)),
+                              immediate_operand(*n & (UINT64_MAX >> (64 - bits_of(a))))};
+                return;
+            }
+        }
+        branch(condition(id), i);
+    }
+    static std::optional<native::EqualityBranch> equality(const machine::Block& block) {
+        const auto& i = block.instructions.back();
+        if (i.kind != machine::InstructionKind::ConditionalBranch ||
+            !std::holds_alternative<machine::ImmediateOperand>(i.operands[2])) return {};
+        const auto n = std::get<machine::ImmediateOperand>(i.operands[2]).value;
+        const bool eq = std::get<machine::ImmediateOperand>(i.operands[0]).value == Eq;
+        const auto yes = std::get<machine::BlockOperand>(i.operands[eq ? 3 : 4]).target;
+        const auto no = std::get<machine::BlockOperand>(i.operands[eq ? 4 : 3]).target;
+        return native::EqualityBranch{i.uses.front(), n, yes, no, {}};
+    }
+    void dispatch(machine::Block& head, Instruction& i, std::size_t index) {
+        auto& f = result_.function;
+        const auto& table = f.jump_tables[index];
+        auto key = i.uses.front();
+        const auto bits = key.mode.bits;
+        if (table.base) {
+            const auto origin = constant(word_bits_, table.base);
+            key = calc(Op::Sub, key, origin);
+        }
+        key = extend(key, bits, false, word_bits_);
+        std::vector<machine::BlockId> destinations;
+        for (auto id : table.entries)
+            if (std::ranges::find(destinations, id) == destinations.end()) destinations.push_back(id);
+        if (table.bounded) {
+            const auto limit = constant(word_bits_, table.entries.size());
+            Instruction check;
+            check.location = location_;
+            branch({Geu, key, limit}, check);
+            block_ = &native::checked_dispatch(f, head, table, destinations, std::move(check));
+        }
+        machine::SymbolOperand symbol;
+        symbol.name = table_label(hir_, f, index);
+        symbol.jump_table = static_cast<unsigned>(index);
+        const auto table_base = temp();
+        symbol_address(table_base, std::move(symbol), {});
+        const auto offset = unary(Op::Slli, key, word_bits_ == 64 ? 3 : 2);
+        const auto address = calc(Op::Add, table_base, offset);
+        const auto entry = temp();
+        load_bytes(entry, Address::at(address), word_bits_ / 8, false, false);
+        i.uses = {entry};
+        i.operands = {register_operand(entry)};
+        for (auto id : destinations) i.operands.push_back(block_operand(id.value));
+    }
+    void complete() override {
+        if (!options_.jump_tables) return;
+        auto& f = result_.function;
+        native::JumpTablePolicy policy;
+        policy.goal = options_.optimize_for;
+        policy.costs = table_costs(word_bits_);
+        policy.equality_branch = equality;
+        policy.is_phi = [](const auto& i) { return i.opcode == Op::Phi; };
+        policy.is_addressable = [&](auto id) {
+            return std::ranges::any_of(f.labels, [&](const auto& l) { return l.block == id; });
+        };
+        if (!hir_.function(source_->source).naked) {
+            (void)native::eliminate_dead_definitions(f, {}, true);
+            (void)native::form_jump_tables(f, policy);
+        }
+        const auto count = f.blocks.size();
+        for (std::size_t at = 0; at < count; ++at) {
+            auto& block = f.blocks[at];
+            if (block.instructions.empty()) continue;
+            const auto test = equality(block);
+            const auto table = native::jump_table_index(block.instructions.back());
+            if (!test && !table) continue;
+            auto i = std::move(block.instructions.back());
+            block.instructions.pop_back();
+            block_ = &block;
+            location_ = i.location;
+            site_ = i.inline_site;
+            if (table) dispatch(block, i, *table);
+            else {
+                const auto a = extend(test->selector, test->bits(), false, word_bits_);
+                const auto b = test->value ? constant(word_bits_, test->value) : zero();
+                i.operands[1] = register_operand(a);
+                i.operands[2] = register_operand(b);
+                i.uses = {a};
+                if (test->value) i.uses.push_back(b);
+            }
+            emit(std::move(i));
+        }
+        block_ = nullptr;
+    }
+    void branch_on_label(Register destination, std::uint32_t block, Instruction& i) override {
+        const auto label = temp();
+        block_address(label, block);
+        branch({Eq, destination, label}, i);
+    }
+    void boolean(Register to, Condition c) {
+        auto [test, a, b] = c;
+        if (test == Eq || test == Ne) {
+            if (!is_zero_register(b)) a = calc(Op::Xor, a, b);
+            if (test == Eq) define(Op::Sltiu, to, {a}, {1});
+            else define(Op::Sltu, to, {zero(), a});
+        } else {
+            const bool invert = test == Ge || test == Geu;
+            const auto result = invert ? temp() : to;
+            define(test == Lt || test == Ge ? Op::Slt : Op::Sltu, result, {a,b});
+            if (invert) define(Op::Xori, to, {result}, {1});
+        }
+    }
+    void choose(Id id, std::initializer_list<Choice> choices) override {
+        const auto bit = temp();
+        boolean(bit, condition(id));
+        const auto mask = calc(Op::Sub, zero(), bit);
+        for (const auto& c : choices) {
+            const auto delta = calc(Op::Xor, c.truth, c.falsity);
+            const auto selected = calc(Op::And, delta, mask);
+            define(Op::Xor, c.to, {selected, c.falsity});
+        }
+    }
+
+    void symbol_address(Register to, machine::SymbolOperand symbol, std::optional<std::uint64_t> fixed) override {
+        if (fixed) return constant(to, *fixed + symbol.addend);
+        define(Op::Address, to, {}).operands.push_back(std::move(symbol));
+    }
+    void block_address(Register to, std::uint32_t block) override {
+        define(Op::Address, to, {}).operands.push_back(block_operand(block));
+    }
+    bool calls_through_register(const hir::Function& f) const override { return f.fixed_address.has_value(); }
+    void thread_local_address(Register, hir::ObjectId) override { unsupported(location_, "thread-local storage"); }
+    Address object_address(hir::ObjectId id, std::int64_t offset, unsigned) override {
+        const auto& obj = hir_.object(id);
+        const auto r = temp();
+        if (obj.is_thread_local) thread_local_address(r, id);
+        else symbol_address(r, {obj.link_symbol, offset, false, id}, obj.fixed_address);
+        return Address::at(r);
+    }
+    Register address_register(const Address& a) override {
+        if (a.kind == Address::Kind::Slot) return slot_address(a.slot, static_cast<int>(a.offset));
+        if (a.kind == Address::Kind::Indexed) return calc(Op::Add, a.base, a.index);
+        if (!a.offset) return a.base;
+        if (fits(a.offset)) return unary(Op::Addi, a.base, static_cast<std::uint64_t>(a.offset));
+        const auto n = constant(word_bits_, static_cast<std::uint64_t>(a.offset));
+        return calc(Op::Add, a.base, n);
+    }
+    Address advanced(const Address& a, std::int64_t delta, unsigned) override {
+        if (a.kind == Address::Kind::Slot) return Address::in_slot(a.slot, a.offset + delta);
+        if (a.kind == Address::Kind::Indexed) return Address::at(address_register(a), delta);
+        return Address::at(a.base, a.offset + delta);
+    }
+    Address address_of(Id id, unsigned) override {
+        const auto& v = value(through_casts(id));
+        if (frame_address(v)) return Address::in_slot({v.slot->value});
+        return Address::at(reg(id));
+    }
+    Address indexed_address(Id base_id, Id index, std::uint64_t size, unsigned bytes) override {
+        const auto sign = is_signed_integer(hir_, value(index).type);
+        if (auto n = constant_of(index)) {
+            const auto shift = 64 - bits_of(index);
+            const auto offset = sign ? static_cast<std::uint64_t>(std::int64_t(*n << shift) >> shift) : *n;
+            const auto displacement = offset * size;
+            return field_address(base_id, word_bits_ == 64 ? std::int64_t(displacement) : std::int32_t(displacement),
+                                 bytes, 2047);
+        }
+        auto offset = promoted(index, sign);
+        const auto address = reg(base_id);
+        if (std::has_single_bit(size)) {
+            if (has("zba") && size >= 2 && size <= 8)
+                return Address::at(calc(size == 2 ? Op::Sh1add : size == 4 ? Op::Sh2add : Op::Sh3add, offset, address));
+            if (size > 1) offset = unary(Op::Slli, offset, std::countr_zero(size));
+        } else if (has("zmmul")) {
+            const auto scale = constant(word_bits_, size);
+            offset = calc(Op::Mul, offset, scale);
+        } else {
+            auto sum = zero();
+            for (; size; size &= size - 1) {
+                const auto term = unary(Op::Slli, offset, std::countr_zero(size));
+                sum = calc(Op::Add, sum, term);
+            }
+            offset = sum;
+        }
+        return Address::at(calc(Op::Add, address, offset));
+    }
+    void append_address(Instruction& i, Address a) {
+        if (a.kind == Address::Kind::Slot) {
+            i.operands.emplace_back(machine::StackSlotOperand{a.slot, static_cast<int>(a.offset), {word_bits_}});
+            return;
+        }
+        if (a.kind == Address::Kind::Indexed || !fits(a.offset)) a = Address::at(address_register(a));
+        i.uses.push_back(a.base);
+        i.operands.push_back(register_operand(a.base));
+        i.operands.push_back(immediate_operand(static_cast<std::uint64_t>(a.offset), true));
+    }
+    void load_bytes(Register to, const Address& a, unsigned bytes, bool sign, bool vol, unsigned alignment = 16) override {
+        if (alignment < bytes) {
+            const auto raw = load_piece(a, bytes * 8, alignment, vol);
+            copy(to, extend(raw, bytes * 8, sign, word_bits_));
+            return;
+        }
+        auto i = target(access(true, bytes, sign || word_bits_ == 32));
+        i.defs = {to};
+        i.may_load = true;
+        i.has_side_effects = vol;
+        append_address(i, a);
+        emit(std::move(i));
+    }
+    void store(Register data, const Address& a, unsigned bytes, unsigned alignment = 16, bool vol = false) override {
+        if (alignment < bytes) return store_piece(data, a, bytes * 8, alignment, vol);
+        auto i = target(access(false, bytes));
+        i.uses = {data};
+        i.operands = {register_operand(data)};
+        i.may_store = true;
+        i.has_side_effects = vol;
+        append_address(i, a);
+        emit(std::move(i));
+    }
+    void load(const V& v, Register to, const Address& a, unsigned bytes) override {
+        load_bytes(to, a, bytes, false, v.is_volatile_access, access_alignment(v, v.type));
+    }
+    void store_value(const V& v, Id data, const Address& a) override {
+        store(reg(data), a, (bits_of(data) + 7) / 8, access_alignment(v, value(data).type), v.is_volatile_access);
+    }
+    Instruction word_load(Register to, machine::StackSlotOperand from) const override {
+        auto i = target(word_bits_ == 64 ? Op::Ld : Op::Lw);
+        i.defs = {to};
+        i.operands = {from};
+        i.may_load = true;
+        return i;
+    }
+    std::optional<machine::TargetOpcodeId> variadic_save(std::uint32_t, unsigned bits, SourceLocation) override {
+        return machine_opcode(access(false, bits / 8));
+    }
+    unsigned copy_unit() const override { return word_bits_ / 8; }
+    unsigned assumed_alignment(unsigned a) const override { return std::max(a, 1U); }
+    void fill_copy_loop(const Instruction& i, machine::Block& before, machine::Block& loop, machine::BlockId done) override {
+        indexed_copy_loop(i, before, loop, done, Op::Addi, {}, {}, Ne);
+    }
+
+    void rotate(Register to, Register a, Register b, unsigned bits, bool left) {
+        const bool word = bits == 32 && word_bits_ == 64;
+        if (has("zbb") && bits >= 32) {
+            define(left ? (word ? Op::Rolw : Op::Rol) : (word ? Op::Rorw : Op::Ror), to, {a,b});
+            return;
+        }
+        a = extend(a, bits, false, word_bits_);
+        const auto neg = calc(Op::Sub, zero(), b);
+        const auto l = unary(Op::Andi, left ? b : neg, bits - 1);
+        const auto r = unary(Op::Andi, left ? neg : b, bits - 1);
+        const auto up = calc(Op::Sll, a, l);
+        const auto down = calc(Op::Srl, a, r);
+        define(Op::Or, to, {up, down});
+    }
+
+    void binary(const V& v) {
+        const auto op = v.binary;
+        const auto to = reg(v.id);
+        if (mir::is_comparison(op)) return boolean(to, comparison(v));
+        const auto [left, right] = ordered_operands(v);
+        auto a = reg(left);
+        auto b = reg(right);
+        const auto bits = bits_of(v.id);
+        const auto c = constant_of(right);
+        if (c) {
+            const auto n = op == B::Subtract ? -*c : *c;
+            const auto s = bits <= 32 ? std::int32_t(n) : std::int64_t(n);
+            if (fits(s)) {
+                const auto value = static_cast<std::uint64_t>(s);
+                if (op == B::Add || op == B::Subtract) {
+                    define(Op::Addi, to, {a}, {value});
+                    return;
+                }
+                if (op == B::BitAnd || op == B::BitOr || op == B::BitXor) {
+                    define(op == B::BitAnd ? Op::Andi : op == B::BitOr ? Op::Ori : Op::Xori, to, {a}, {value});
+                    return;
+                }
+            }
+            if (has("zbs") && (op == B::BitAnd || op == B::BitOr || op == B::BitXor)) {
+                const auto mask = (op == B::BitAnd ? ~n : n) & (UINT64_MAX >> (64 - bits));
+                if (std::has_single_bit(mask)) {
+                    define(op == B::BitAnd ? Op::Bclri : op == B::BitOr ? Op::Bseti : Op::Binvi, to,
+                           {a}, {static_cast<unsigned>(std::countr_zero(mask))});
+                    return;
+                }
+            }
+        }
+        switch (op) {
+        case B::Add: case B::Subtract: define(op == B::Add ? Op::Add : Op::Sub, to, {a,b}); return;
+        case B::BitAnd: case B::BitOr: case B::BitXor: bitwise(op, to, a, b); return;
+        case B::Multiply:
+            if (!has("zmmul")) return unsupported(v.location, "multiplication without Zmmul");
+            define(Op::Mul, to, {a,b});
+            return;
+        case B::SignedMultiplyHigh: case B::UnsignedMultiplyHigh: {
+            const bool sign = op == B::SignedMultiplyHigh;
+            if (bits == word_bits_) define(sign ? Op::Mulh : Op::Mulhu, to, {a,b});
+            else {
+                a = promoted(left, sign);
+                b = promoted(right, sign);
+                const auto product = calc(Op::Mul, a, b);
+                shift(B::ShiftRightLogical, to, product, bits);
+            }
+            return;
+        }
+        case B::SignedDivide: case B::SignedRemainder: case B::UnsignedDivide: case B::UnsignedRemainder: {
+            if (!has("m")) return unsupported(v.location, "division without M");
+            const bool sign = op == B::SignedDivide || op == B::SignedRemainder;
+            a = promoted(left, sign);
+            b = promoted(right, sign);
+            define(op == B::SignedDivide ? Op::Div : op == B::UnsignedDivide ? Op::Divu :
+                   op == B::SignedRemainder ? Op::Rem : Op::Remu, to, {a,b});
+            return;
+        }
+        case B::ShiftLeft: case B::ShiftRightLogical: case B::ShiftRightArithmetic: {
+            const bool word = bits == 32 && word_bits_ == 64 && !c;
+            if (op != B::ShiftLeft && !word) a = promoted(left, op == B::ShiftRightArithmetic);
+            if (c) return shift(op, to, a, static_cast<unsigned>(*c));
+            if (bits < 32) b = unary(Op::Andi, b, bits - 1);
+            define(op == B::ShiftLeft ? (word ? Op::Sllw : Op::Sll) :
+                   op == B::ShiftRightLogical ? (word ? Op::Srlw : Op::Srl) : (word ? Op::Sraw : Op::Sra), to, {a,b});
+            return;
+        }
+        case B::RotateLeft: case B::RotateRight: return rotate(to, a, b, bits, op == B::RotateLeft);
+        default: unsupported(v.location, "this binary operation");
+        }
+    }
+
+    void clz(Register to, Register a, unsigned bits) {
+        if (has("zbb") && bits >= 32) {
+            define(bits < word_bits_ ? Op::Clzw : Op::Clz, to, {a});
+            return;
+        }
+        a = extend(a, bits, false, word_bits_);
+        auto n = constant(word_bits_, bits);
+        for (unsigned step = bits / 2; step; step /= 2) {
+            const auto hi = unary(Op::Srli, a, step);
+            const auto nonzero = calc(Op::Sltu, zero(), hi);
+            const auto count = unary(Op::Slli, nonzero, std::countr_zero(step));
+            n = calc(Op::Sub, n, count);
+            a = calc(Op::Srl, a, count);
+        }
+        define(Op::Sub, to, {n,a});
+    }
+    void bswap(Register to, Register a, unsigned bits) {
+        if (has("zbb")) {
+            if (bits == word_bits_) define(Op::Rev8, to, {a});
+            else {
+                const auto reversed = compute(Op::Rev8, word_bits_, {a});
+                shift(B::ShiftRightLogical, to, reversed, word_bits_ - bits);
+            }
+            return;
+        }
+        auto result = zero();
+        for (unsigned i = 0; i < bits; i += 8) {
+            const auto low = i ? unary(Op::Srli, a, i) : a;
+            auto byte = unary(Op::Andi, low, 255);
+            if (i + 8 < bits) byte = unary(Op::Slli, byte, bits - 8 - i);
+            result = calc(Op::Or, result, byte);
+        }
+        copy(to, result);
+    }
+    void lower_operation(const V& v) override {
+        using C = mir::CastOperation;
+        using I = mir::IntrinsicOperation;
+        switch (v.kind) {
+        case K::IndexedAddress: {
+            const auto a = indexed_address(v.operands[0], v.operands[1], element_size(v), 1);
+            copy(reg(v.id), address_register(a));
+            return;
+        }
+        case K::Cast: {
+            const auto id = v.operands.front();
+            const auto to = reg(v.id);
+            if (v.cast == C::SignExtend || v.cast == C::ZeroExtend)
+                copy(to, extend(reg(id), bits_of(id), v.cast == C::SignExtend, bits_of(v.id)));
+            else copy(to, reg(id));
+            return;
+        }
+        case K::Unary: {
+            const auto a = reg(v.operands.front());
+            const auto to = reg(v.id);
+            if (v.unary == mir::UnaryOperation::Negate) define(Op::Sub, to, {zero(),a});
+            else if (v.unary == mir::UnaryOperation::IsZero) boolean(to, comparison(v));
+            else define(Op::Xori, to, {a}, {UINT64_MAX});
+            return;
+        }
+        case K::Binary: return binary(v);
+        case K::Select: return choose(v.operands[0], {{reg(v.id), reg(v.operands[1]), reg(v.operands[2])}});
+        case K::Intrinsic:
+            switch (v.intrinsic) {
+            case I::Trap: case I::Unreachable: case I::Assume: return;
+            case I::MachineNop: emit(target(Op::Nop)).has_side_effects = true; return;
+            case I::Expect: return copy(reg(v.id), reg(v.operands[0]));
+            case I::Clz: return clz(reg(v.id), reg(v.operands[0]), bits_of(v.operands[0]));
+            case I::Bswap: return bswap(reg(v.id), reg(v.operands[0]), bits_of(v.operands[0]));
+            default: return unsupported(v.location, "this intrinsic");
+            }
+        default: unsupported(v.location, "this operation");
+        }
+    }
+};
+
+} // namespace
+
+std::optional<native::SelectedFunction> select(const mir::ManagedFunction& function, const hir::Module& module,
+                                               const Subtarget& cpu, const CompilerOptions& options, Diagnostics& d) {
+    return Selector(module, cpu, options, d, facts(module.address_bits, cpu.has_feature("e"))).select(function);
+}
+
+} // namespace cross::riscv

@@ -474,6 +474,11 @@ add_library(cross_native_backend
     src/target/powerpc/relaxation.cpp
     src/target/powerpc/schedule.cpp
     src/target/powerpc/selection.cpp
+    src/target/riscv/backend.cpp
+    src/target/riscv/machine.cpp
+    src/target/riscv/frame.cpp
+    src/target/riscv/selection.cpp
+    src/target/riscv/emission.cpp
     src/target/backend.cpp
     src/target/mips/assembly_printer.cpp
     src/target/mips/backend.cpp
@@ -20455,6 +20460,11 @@ if(BUILD_TESTING)
     set_tests_properties(cross_riscv_abi_layouts PROPERTIES
         LABELS "check.unit;arch.riscv;feature.abi;feature.model")
     if(Python3_Interpreter_FOUND)
+        foreach(bits 32 64)
+            cross_target_tests(cross_codegen_rv${bits} "${CMAKE_SOURCE_DIR}/test/target/riscv/codegen.py"
+                ARCHS riscv LABELS backend.native feature.integer feature.frame feature.debug SKIP_RETURN_CODE 77
+                ARGS "$<TARGET_FILE:cross_cc>" "$<TARGET_FILE:cross_as>" "$<TARGET_FILE:cross_ld>" "${bits}")
+        endforeach()
         foreach(case contents debug far icf image)
             cross_target_tests(cross_relax_${case} "${CMAKE_SOURCE_DIR}/test/target/riscv/relax.py"
                 ARCHS riscv LABELS feature.linker feature.assembly SKIP_RETURN_CODE 77

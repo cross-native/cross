@@ -91,6 +91,8 @@ TargetInfo make_target() {
     t.triple_prefixes = {{"riscv32-", 32}, {"riscv64-", 64}};
     t.data_layout = {ByteOrder::Little, 8, 16, 16, BitFieldOrder::LeastSignificantFirst, CodeAddressRepresentation::Flat, {}};
     t.options = {
+        {"m.cmodel", {}, OptionValueKind::Enumeration, std::string("medlow"), {"medlow", "medany", "small", "medium"},
+         0, 0, OptionCategory::Target, false, OptionImplementation::Implemented, "RISC-V address model"},
         {"m.arch", {}, OptionValueKind::Text, std::string("generic"), {}, 0, 0, OptionCategory::Target, false,
          OptionImplementation::Partial, "RISC-V ISA string or CPU"},
         {"m.tune", {}, OptionValueKind::Text, std::string("generic"), {}, 0, 0, OptionCategory::Target, true,
@@ -110,7 +112,13 @@ TargetInfo make_target() {
             const auto& name = names.emplace_back(prefix + std::to_string(i));
             const auto& storage = names.emplace_back((fp ? "f" : "x") + std::to_string(i));
             t.registers.push_back({name, storage, *prefix == 's' ? 32U : 64U,
-                                   fp ? "floating" : "integer", fp ? "f" : "riscv", false, {}});
+                                   fp ? "floating" : "integer", fp ? "f" : "riscv", !fp, {}});
+            if (!fp) {
+                auto& reg = t.registers.back();
+                reg.hard_scalar_modes = {{8,false}, {16,false}, {32,false}, {64,false}};
+                reg.compiler_owned = i >= 1 && i <= 4;
+                reg.reads_zero = i == 0;
+            }
         }
     }
     t.subtargets = &extensions;
@@ -120,6 +128,33 @@ TargetInfo make_target() {
     t.data_base_registers = {"x3"};
     t.integrated_assembler = &riscv::assemble;
     t.linker = &riscv::make_linker_target;
+    t.naked_lowering = NakedLowering::Constrained;
+    t.places_naked_endpoints = true;
+    t.round_overaligned_locals = true;
+    t.supports_manual_variadic_parameters = true;
+    t.supports_manual_tail_outputs = true;
+    t.selected_integer_bits = [](const Subtarget& cpu) { return cpu.abi_info().address_bits; };
+    t.cost_model.integer_register_bits = t.selected_integer_bits;
+    t.modular_shift_counts = true;
+    t.language_features = {{"variadics", {}}, {"integer128", {}}};
+    t.cost_model.integer_operation = [](const Subtarget& cpu, CostedIntegerOperation op,
+                                        const IntegerOperationCostQuery& q) -> std::vector<InstructionCostId> {
+        using O = CostedIntegerOperation;
+        if (q.bits > cpu.target().selected_integer_bits(cpu)) return {};
+        std::string_view name;
+        switch (op) {
+        case O::Multiply: if (!cpu.has_feature("zmmul")) return {}; name = "mul"; break;
+        case O::MultiplyHigh: if (!cpu.has_feature("zmmul")) return {}; name = q.is_signed ? "mulh" : "mulhu"; break;
+        case O::Divide: if (!cpu.has_feature("m")) return {}; name = q.is_signed ? "div" : "divu"; break;
+        case O::Add: name = "add"; break;
+        case O::Subtract: case O::Negate: name = "sub"; break;
+        case O::ShiftLeft: name = "sll"; break;
+        case O::CompareLess: name = "slt"; break;
+        default: return {};
+        }
+        if (const auto cost = find_instruction_cost(cpu.target(), name)) return {*cost};
+        return {};
+    };
     t.elf_machine = riscv::em_riscv;
     return t;
 }

@@ -8,6 +8,7 @@
 #include "target/arm/backend.hpp"
 #include "target/mips/backend.hpp"
 #include "target/powerpc/backend.hpp"
+#include "target/riscv/backend.hpp"
 #include "target/x86_64/backend.hpp"
 
 namespace cross {
@@ -27,6 +28,7 @@ const std::vector<const TargetBackend*>& all_target_backends() {
         &arm::backend(),
         &mips::backend(),
         &powerpc::backend(),
+        &riscv::backend(),
         &x86_64::backend(),
     };
     return backends;
