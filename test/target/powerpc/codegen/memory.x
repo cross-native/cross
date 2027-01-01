@@ -136,6 +136,11 @@ static u32 distant[16386];
 [[noinline]] global u32 far_read(in const u32 *p) { return p[8192]; }
 [[noinline]] global void far_write(u32 *p, u32 x) { p[-8193] = x; }
 
+struct Buffer { u8 prefix[32769]; u8 data[65536]; };
+static struct Buffer buffer;
+[[noinline]] global u8 *last_byte(struct Buffer *p) { return p->data + 65535; }
+[[noinline]] global u8 read_last(in const struct Buffer *p) { return p->data[65535]; }
+
 global i32 test() {
     u8 bytes[16];
     for (u32 i = 0u32; i < 16u32; ++i) bytes[i] = (u8)(0xf1u32 + i);
@@ -201,5 +206,7 @@ global i32 test() {
     if (byte != 1 || half != 0x34fb) return 28;
     masked_sum(&byte, 125, 4);
     if (byte != 1) return 29;
+    *last_byte(&buffer) = 61u8;
+    if (read_last(&buffer) != 61u8 || ((u8 *)&buffer)[98304] != 61u8) return 30;
     return 0;
 }

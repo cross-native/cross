@@ -903,8 +903,21 @@ private:
         return Address::at(reg(id));
     }
     Address indexed_address(mir::ValueId base, mir::ValueId index, std::uint64_t size, unsigned bytes) override {
-        if (const auto n = constant_of(index))
-            return field_address(base, static_cast<std::int32_t>(*n * size), bytes, 30000);
+        if (const auto n = constant_of(index)) {
+            auto offset = static_cast<std::int32_t>(*n * size);
+            // Combine the field and element displacements before splitting
+            // either one into an adjusted high half and a signed low half.
+            if (options_.combine_addresses && !fits(offset)) {
+                const auto& field = value(through_casts(base));
+                if (field.kind == K::IndexedAddress) {
+                    if (const auto m = constant_of(field.operands[1])) {
+                        offset = static_cast<std::int32_t>(*m * element_size(field) + *n * size);
+                        base = field.operands[0];
+                    }
+                }
+            }
+            return field_address(base, offset, bytes, 30000);
+        }
         auto offset = promoted(index, is_signed_integer(hir_, value(index).type));
         if (size != 1) {
             if (std::has_single_bit(size))
