@@ -5,6 +5,15 @@
 // ones that must keep their order or width. test_main returns zero when each
 // function agrees with accesses of single bytes at every alignment.
 
+[[noinline, runtime_only]] global void from_be(u16 *d, const u8 *s, u32 n) {
+    for (u32 i = 0; i < n; ++i, ++d, s += 2)
+        *d = (u16)(s[0] << 8 | s[1]);
+}
+[[noinline, runtime_only]] global void from_le(u16 *d, const u8 *s, u32 n) {
+    for (u32 i = 0; i < n; ++i, ++d, s += 2)
+        *d = (u16)(s[1] << 8 | s[0]);
+}
+
 [[noinline]] global u32 read_be32(const u8 *p) {
     return (u32)p[0] << 24 | (u32)p[1] << 16 | (u32)p[2] << 8 | (u32)p[3];
 }
@@ -393,6 +402,23 @@ global u32 test_main() {
     expect(h[0].tag[0] == 0x52 && h[0].tag[1] == 0x49 && h[0].tag[2] == 0x46 && h[0].tag[3] == 0x58);
     expect(h[0].size == 77 && h[0].open && !h[0].dirty && h[0].version == 0x203);
     expect(h[0].first == 0 && h[0].last == 0 && h[0].next == 0 && h[1].tag[0] == 0xee);
+    // Equal pointers, both directions of overlap, odd source offsets
+    // and every possible alignment prefix and tail.
+    for (u32 count = 0; count <= 17; ++count)
+        for (u32 d = 0; d <= 6; ++d)
+            for (u32 s = 0; s <= 12; ++s)
+                for (u32 order = 0; order < 2; ++order) {
+                    u16 a[24], b[24];
+                    for (u32 i = 0; i < 24; ++i) a[i] = b[i] = (u16)(i * 503 + 341);
+                    if (order) from_be(a + d, (u8 *)a + s, count);
+                    else from_le(a + d, (u8 *)a + s, count);
+                    const volatile u8 *r = (u8 *)b + s;
+                    for (u32 i = 0; i < count; ++i, r += 2) {
+                        u8 hi = r[1 - order], lo = r[order];
+                        b[d + i] = (u16)(hi << 8 | lo);
+                    }
+                    for (u32 i = 0; i < 24; ++i) expect(a[i] == b[i]);
+                }
     return failures;
 }
 

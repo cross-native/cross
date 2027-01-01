@@ -736,6 +736,9 @@ adds more than one instruction fetch group.
 
 The instruction set and tuning costs determine the width. Even without
 SIMD, byte and halfword operations can share an integer register.
+A loop that joins successive byte pairs into halfwords in the target's
+byte order can copy whole words. A run-time check keeps scalar accesses
+when alignment or overlap would change the result.
 A word search with no measured iteration count must also cost at most
 1.1 times its scalar loop over lengths 4 through 16 (geometric mean).
 With sample counts, the estimated saving at the observed length decides.

@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "middle/mir_access_merge.hpp"
 #include "middle/mir_loop_builder.hpp"
 #include "target/subtarget.hpp"
 
@@ -37,14 +38,17 @@ struct MemoryLoop {
     std::unordered_set<std::uint32_t> expression;
     std::vector<ValueId> sources;
     unsigned alignment{1};
+    struct Stream { ValueId phi, initial, next; };
+    std::vector<Stream> streams{};
 };
 
 // A top-tested unit induction, one store stream, and loads/bitwise expressions
 // whose lanes do not communicate. Other effects and carried state stay scalar.
-std::optional<MemoryLoop> memory_loop(const ManagedFunction& function,
-                                      const hir::Module& module,
-                                      const TargetInfo& target,
+std::optional<MemoryLoop> memory_loop(ManagedFunction& function,
+                                      hir::Module& module,
+                                      const Subtarget& subtarget, const CompilerOptions& options,
                                       const CanonicalLoop& loop, bool fill) {
+    const auto& target = subtarget.target();
     if (loop.blocks.size() < 2 || loop.blocks.size() > 3) return std::nullopt;
     for (const auto& label : function.labels)
         if (loop.blocks.contains(label.block.value)) return std::nullopt;
@@ -133,10 +137,14 @@ std::optional<MemoryLoop> memory_loop(const ManagedFunction& function,
         return std::all_of(value.operands.begin(), value.operands.end(), invariant);
     };
     if (!invariant(result.bound)) return std::nullopt;
+    unsigned pointers = 0;
     for (const auto id : header.values) {
         const auto& value = function.values[id.value];
         if (value.effect_input || value.effect_output) return std::nullopt;
-        if (value.kind == ValueKind::Phi && id != index) return std::nullopt;
+        if (value.kind == ValueKind::Phi && id != index) {
+            if (fill || value.rare->patch_sink || module.type(value.type).kind != hir::Type::Kind::Pointer || ++pointers > 2)
+                return std::nullopt;
+        }
     }
     std::optional<ValueId> store_id;
     for (const auto id : body_block.values) {
@@ -172,9 +180,7 @@ std::optional<MemoryLoop> memory_loop(const ManagedFunction& function,
              extension.cast == CastOperation::SignExtend)) subscript = extension.operands[0];
         return subscript == index ? std::optional{address.operands[0]} : std::nullopt;
     };
-    const auto destination = address_base(store.operands[0]);
-    if (!destination) return std::nullopt;
-    result.destination = *destination;
+
     const std::function<bool(ValueId)> expression = [&](ValueId id) {
         if (integer_bits(module, function.values[id.value].type) < result.element_bits)
             return false;
@@ -224,12 +230,60 @@ std::optional<MemoryLoop> memory_loop(const ManagedFunction& function,
             return expression(value.operands[0]);
         return false;
     };
-    if (!expression(store.operands[1])) return std::nullopt;
+    if (!pointers) {
+        const auto destination = address_base(store.operands[0]);
+        if (!destination || !expression(store.operands[1])) return std::nullopt;
+        result.destination = *destination;
+    } else {
+        // Two pointers advancing by the same number of bytes. A join of
+        // narrow reads can copy whole words only in native byte order.
+        if (pointers != 2 || store.rare->patch_sink || result.element_bits != 16 ||
+            store.access_offset.value_or(0)) return std::nullopt;
+        const auto stream = [&](ValueId id, unsigned stride) {
+            const auto& phi = function.values[id.value];
+            if (id == index || phi.kind != ValueKind::Phi ||
+                std::ranges::find(header.values, id) == header.values.end()) return false;
+            const auto& ptr = module.type(phi.type);
+            if (ptr.address_space || !ptr.pointee ||
+                hir::layout_size(module, *ptr.pointee, target) != result.element_bits / 8 / stride) return false;
+            const auto base = incoming_from(phi, loop.preheader);
+            const auto advance = incoming_from(phi, latch);
+            if (!base || !advance || !result.values.contains(advance->value) ||
+                std::ranges::find(header.values, *advance) != header.values.end()) return false;
+            const auto& plus = function.values[advance->value];
+            if (plus.kind != ValueKind::IndexedAddress || plus.rare->patch_sink ||
+                plus.operands.front() != id || !constant(plus.operands.back(), stride)) return false;
+            result.streams.push_back({id, *base, *advance});
+            return true;
+        };
+        if (!stream(store.operands[0], 1)) return std::nullopt;
+        const auto loads = native_load_pieces(function, module, subtarget, options, body, store.operands[1]);
+        if (loads.size() != 2) return std::nullopt;
+        const auto& first = function.values[loads.front().value];
+        auto source = first.operands.front();
+        const auto& address = function.values[source.value];
+        if (address.kind == ValueKind::IndexedAddress && constant(address.operands.back(), 0))
+            source = address.operands.front();
+        if (first.access_offset.value_or(0) || !stream(source, 2)) return std::nullopt;
+        for (const auto load : loads) result.expression.insert(load.value);
+        result.destination = result.streams[0].initial;
+        result.sources.push_back(result.streams[1].initial);
+        result.alignment = 1;
+    }
     bool stored = false;
     for (const auto block : {body, latch}) {
         if (block == body && latch == body && stored) continue;
         for (const auto id : function.blocks[block.value].values) {
             const auto& value = function.values[id.value];
+            // The prefix copies the two pointer phis and the index.
+            // Any other input from the header must be safe to hoist.
+            if (pointers) {
+                if (value.rare->patch_sink) return std::nullopt;
+                for (const auto operand : value.operands)
+                    if (function.values[operand.value].kind != ValueKind::Phi &&
+                        std::ranges::find(header.values, operand) != header.values.end() &&
+                        !invariant(operand)) return std::nullopt;
+            }
             if (id == *store_id) { stored = true; continue; }
             if (value.effect_input || value.effect_output) {
                 if (block != body || stored || !result.expression.contains(id.value) ||
@@ -353,6 +407,10 @@ void widen_memory_loop(ManagedFunction& function, hir::Module& module,
     const auto peeled_index = b.phi(peel_header, index_type, {{peel_entry, zero}, {peel_body, {}}});
     const auto peeling = b.binary(peel_header, bool_type, BinaryOperation::UnsignedLess, peeled_index, peel_limit);
     std::unordered_map<std::uint32_t, ValueId> copies{{pattern.index.value, peeled_index}};
+    for (const auto& stream : pattern.streams) {
+        const auto type = function.values[stream.phi.value].type;
+        copies.emplace(stream.phi.value, b.phi(peel_header, type, {{peel_entry, stream.initial}, {peel_body, {}}}));
+    }
     auto peel_effect = function.blocks[peel_body.value].effect;
     const auto scalar_copy = [&](ValueId id) -> std::optional<ValueId> {
         if (const auto at = copies.find(id.value); at != copies.end()) return at->second;
@@ -378,6 +436,8 @@ void widen_memory_loop(ManagedFunction& function, hir::Module& module,
         copy_debug_bindings(function, original, function.blocks[peel_body.value], first, scalar_copy);
         if (pattern.latch == pattern.body) break;
     }
+    for (const auto& stream : pattern.streams)
+        function.values[copies.at(stream.phi.value).value].incoming[1].value = copies.at(stream.next.value);
     kill_packed_debug_bindings(function, pattern.loop, unit_header);
     const auto peel_next = b.binary(peel_body, index_type, BinaryOperation::Add, peeled_index, one);
     function.values[peeled_index.value].incoming[1].value = peel_next;
@@ -397,17 +457,26 @@ void widen_memory_loop(ManagedFunction& function, hir::Module& module,
     if (integer_bits(module, index_type) < module.address_bits)
         wide_index = b.cast(unit_body, address_type, CastOperation::ZeroExtend, unit_index);
     std::unordered_map<std::uint32_t, ValueId> unit_bases;
+    const auto advance = [&](BlockId block, ValueId base, ValueId index) {
+        const auto type = function.values[base.value].type;
+        auto offset = index;
+        if (integer_bits(module, index_type) < module.address_bits)
+            offset = b.cast(block, address_type, CastOperation::ZeroExtend, offset);
+        if (!pattern.streams.empty() && base == pattern.sources.front()) {
+            if (function.values[offset.value].type != address_type)
+                offset = b.cast(block, address_type, CastOperation::Reinterpret, offset);
+            offset = b.binary(block, address_type, BinaryOperation::Add, offset, offset);
+        }
+        ManagedValue start;
+        start.kind = ValueKind::IndexedAddress;
+        start.type = type;
+        start.operands = {invariant(base), offset};
+        return b.append(block, std::move(start));
+    };
     const auto address = [&](ValueId base) {
         auto found = unit_bases.find(base.value);
         if (found == unit_bases.end()) {
-            auto offset = peeled_index;
-            if (integer_bits(module, index_type) < module.address_bits)
-                offset = b.cast(setup, address_type, CastOperation::ZeroExtend, offset);
-            ManagedValue start;
-            start.kind = ValueKind::IndexedAddress;
-            start.type = function.values[base.value].type;
-            start.operands = {invariant(base), offset};
-            const auto pointer = b.append(setup, std::move(start));
+            const auto pointer = advance(setup, base, peeled_index);
             const auto unit_base = b.cast(setup, module.pointer_to(unit_type),
                                           CastOperation::Reinterpret, pointer);
             found = unit_bases.emplace(base.value, unit_base).first;
@@ -473,7 +542,16 @@ void widen_memory_loop(ManagedFunction& function, hir::Module& module,
         packed.emplace(id.value, result);
         return result;
     };
-    const auto stored = widen(function.values[pattern.store.value].operands[1]);
+    const auto stored_value = function.values[pattern.store.value].operands[1];
+    ValueId stored;
+    if (!pattern.streams.empty()) {
+        ManagedValue read;
+        read.kind = ValueKind::PointerLoad;
+        read.type = unit_type;
+        read.operands = {address(pattern.sources.front())};
+        read.memory_alignment = peel ? bytes : pattern.alignment;
+        stored = b.operation(unit_body, std::move(read), unit_effect);
+    } else stored = widen(stored_value);
     auto store = function.values[pattern.store.value];
     store.operands = {address(pattern.destination), stored};
     store.access_offset.reset();
@@ -493,13 +571,18 @@ void widen_memory_loop(ManagedFunction& function, hir::Module& module,
     auto& incoming = function.values[pattern.index.value].incoming;
     erase_if(incoming, [&](const PhiIncoming& edge) { return edge.predecessor == pre; });
     auto scalar = header;
-    if (scalar_preheader && safe) {
+    if ((scalar_preheader || !pattern.streams.empty()) && safe) {
         // On a target that must compute each indexed address, let address
         // induction consider the scalar loop reached by both entry paths.
         // The alignment fallback can run the entire original trip count.
         scalar = b.block();
         const auto initial = b.phi(scalar, index_type, {{guard, pattern.initial}, {unit_header, limit}});
         function.values[pattern.index.value].incoming.push_back({scalar, initial});
+        for (const auto& stream : pattern.streams) {
+            const auto resume = advance(scalar, stream.initial, initial);
+            for (auto& edge : function.values[stream.phi.value].incoming)
+                if (edge.predecessor == pre) edge = {scalar, resume};
+        }
         b.branch(scalar, {header}, function.blocks[scalar.value].effect);
     } else {
         if (safe) incoming.push_back({guard, pattern.initial});
@@ -531,7 +614,7 @@ bool form_loop_fills(ManagedFunction& function, hir::Module& module,
 
     bool changed = false;
     for (const auto& loop : loops) {
-        const auto pattern = memory_loop(function, module, subtarget.target(), loop, true);
+        const auto pattern = memory_loop(function, module, subtarget, options, loop, true);
         if (!pattern || !pattern->expression.empty()) continue;
         if (std::ranges::any_of(uses.uses(pattern->index), [&](const ValueUse& use) {
                 return !loop.blocks.contains(use.block.value);
@@ -626,7 +709,7 @@ bool vectorize_memory_loops(ManagedFunction& function, hir::Module& module,
         });
     bool changed = false;
     for (const auto& loop : loops) {
-        const auto pattern = memory_loop(function, module, target, loop, false);
+        const auto pattern = memory_loop(function, module, subtarget, options, loop, false);
         if (!pattern) continue;
         const auto element_bytes = pattern->element_bits / 8;
         const auto lanes = bytes / element_bytes;

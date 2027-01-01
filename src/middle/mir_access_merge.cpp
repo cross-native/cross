@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "middle/mir_access_merge.hpp"
 #include "middle/mir_loop_builder.hpp"
 #include "middle/mir_share.hpp"
 #include "middle/mir_transform.hpp"
@@ -56,6 +57,17 @@ public:
                  const CompilerOptions& options)
         : function_(function), module_(module), subtarget_(subtarget), options_(options),
           little_(subtarget.target().data_layout.byte_order == ByteOrder::Little) {}
+
+    std::vector<ValueId> native_pieces(BlockId block, ValueId root) {
+        if (function_.values[root.value].rare->patch_sink ||
+            !collect(block, root, root, 0, std::numeric_limits<unsigned>::max()) ||
+            load_width() != integer_bits(module_, function_.values[root.value].type)) return {};
+        const auto form = arrange(pieces_);
+        if (!form || form->swap || form->shift) return {};
+        std::vector<ValueId> result;
+        for (const auto& part : pieces_) result.push_back(part.access);
+        return result;
+    }
 
     bool merge_loads() {
         std::vector<bool> joined(function_.values.size());
@@ -743,6 +755,11 @@ private:
 };
 
 } // namespace
+
+std::vector<ValueId> native_load_pieces(ManagedFunction& function, hir::Module& module,
+    const Subtarget& subtarget, const CompilerOptions& options, BlockId block, ValueId root) {
+    return AccessMerger{function, module, subtarget, options}.native_pieces(block, root);
+}
 
 bool merge_loads(ManagedFunction& function, hir::Module& module, const Subtarget& subtarget,
                  const CompilerOptions& options) {

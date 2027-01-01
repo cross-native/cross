@@ -57,6 +57,14 @@ if(ARCH STREQUAL "mips")
     check("" sample 2 1 sample4 4 1)
     set(target -target mips-unknown-linux-gnu -march=mips32r2)
     check("" sample 2 2 sample4 4 4 sample_sparse 2 1 sample_volatile 2 1 sample_used 2 1)
+    # Only native-order samples can take the word loop. The scalar
+    # fallback must still work at every overlap and alignment.
+    string(REGEX MATCH "\nfrom_be:\n.*\n[.]end from_be" packed "${text}")
+    string(REGEX MATCH "\nfrom_le:\n.*\n[.]end from_le" swapped "${text}")
+    if(NOT packed MATCHES "\tlw\t" OR NOT packed MATCHES "\tsw\t" OR
+       NOT packed MATCHES "\tlbu\t" OR swapped MATCHES "\tsw\t")
+        message(FATAL_ERROR "unexpected native-order or swapped loop\n${packed}\n${swapped}")
+    endif()
     check("-fno-store-merging" sample 2 1 sample4 4 1)
     set(target -mprofile=vr4300-o32)
     check("" ${kept} read_be32 2 0 read_be64 2 0 read_halves 2 0 read_le32 4 0 read_be16 2 0
