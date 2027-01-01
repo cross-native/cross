@@ -1242,9 +1242,13 @@ SignatureClassificationResult classify_signature_values(
                         alignment = 1;
                     }
                 }
-                // Place a sub-slot value in the low bytes of its stack word.
+                // A direct argument occupies its whole carrier, including
+                // any promotion bits, in the low bytes of the slot.
                 const auto& value = arguments[index];
-                const auto bytes = value_bytes(value, abi);
+                auto bytes = value_bytes(value, abi);
+                if (work.lowered.rule && work.lowered.rule->action == AbiRuleAction::Direct &&
+                    !assignment.pieces.empty())
+                    bytes = (assignment.pieces.front().carrier_bits + 7U) / 8U;
                 if (work.lowered.rule && work.lowered.rule->stack_low_bytes &&
                     value.byte_order == ByteOrder::Big && bytes < abi.stack_slot_bytes &&
                     assignment.stack_size == abi.stack_slot_bytes && !assignment.indirect &&

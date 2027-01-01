@@ -1041,7 +1041,7 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
         {{32, 64, "integer", {0}, {}, {}, 16, "mips"},
          {64, 64, "integer", {0}, {}, {}, 16, "mips3"}},
         {{"fixed_vectors", {}}, {"integer128", {}}, {"atomics", "m.llsc"}, {"thread_local", {}}},
-        {{"eabi32", 32}},
+        {{"eabi32", 32}, {"n32", 32}},
         target_hazard_events(),
         {{"$::sqrt", "$::_sqrt"}},
     };
@@ -1108,13 +1108,15 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
     return result;
 }
 
-// mips64 triples produce ELF64 objects with 64-bit addresses. Not const:
+// More specific ILP32 triples precede the LP64 prefixes. Not const:
 // loading the models installs their instruction table.
 TargetInfo big_endian = make_target(
-    ByteOrder::Big, {{"mipsallegrex", 32}, {"mips64", 64}, {"mips", 32}});
+    ByteOrder::Big, {{"mips64-unknown-linux-gnuabin32", 32}, {"mips64-linux-gnuabin32", 32},
+                     {"mipsallegrex", 32}, {"mips64", 64}, {"mips", 32}});
 TargetInfo little_endian = make_target(
     ByteOrder::Little,
-    {{"mipsallegrexel", 32}, {"mips64el", 64}, {"mipsel", 32}});
+    {{"mips64el-unknown-linux-gnuabin32", 32}, {"mips64el-linux-gnuabin32", 32},
+     {"mips64r5900el", 32}, {"mipsallegrexel", 32}, {"mips64el", 64}, {"mipsel", 32}});
 
 } // namespace
 

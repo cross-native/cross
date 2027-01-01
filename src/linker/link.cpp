@@ -895,7 +895,6 @@ bool Link::read_inputs(const std::set<std::string_view>& scopes) {
         return false;
     }
     target_ = factory(object_);
-    object_.rela = target_->uses_rela(object_.elf64);
     page_size_ = options_.page_size.value_or(target_->page_size());
 
     for (auto& item : loaded) {
@@ -1618,8 +1617,9 @@ bool Link::run(std::span<const std::string> scope_definitions) {
         diagnostics_.command_error("COFF objects do not support ELF runtime linkage");
         return false;
     }
-    if (runtime_linkage() || options_.pie)
-        object_.rela = target_->dynamic_uses_rela(object_.elf64);
+    // The ABI flags of the admitted inputs can select RELA within ELF32.
+    object_.rela = runtime_linkage() || options_.pie
+        ? target_->dynamic_uses_rela(object_.elf64) : target_->uses_rela(object_.elf64);
     if (runtime_linkage()) {
         if (mapped) {
             diagnostics_.command_error("cache maps require a static final link");

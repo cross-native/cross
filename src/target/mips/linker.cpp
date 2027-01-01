@@ -51,7 +51,7 @@ constexpr ArchEdge arch_tree[] = {
     {arch_4 | 0x00990000, arch_4},       {arch_5, arch_4},
     {arch_3 | 0x00880000, arch_3 | 0x00830000}, {arch_3 | 0x00870000, arch_3 | 0x00830000},
     {arch_3 | 0x00820000, arch_3},       {arch_3 | 0x00830000, arch_3},
-    {arch_3 | 0x00850000, arch_3},       {arch_3 | 0x00920000, arch_3},
+    {arch_3 | 0x00850000, arch_3},       {arch_3 | ef_mips_mach_5900, arch_3},
     {arch_3 | 0x00a00000, arch_3},       {arch_3 | 0x00a10000, arch_3},
     {arch_4, arch_3},                    {arch_32r2, arch_32},
     {arch_3, arch_2},                    {arch_32, arch_2},
@@ -443,7 +443,9 @@ public:
         return output_.elf64 ? r_mips_64 : r_mips_32;
     }
 
-    // n64 objects carry explicit addends, but the loader reads REL. Its
+    bool uses_rela(bool wide) const override { return wide || (flags_ & ef_mips_abi2); }
+
+    // n32 and n64 objects carry explicit addends, but the loader reads REL. Its
     // second operation stores the result of REL32 in a full pointer.
     bool dynamic_uses_rela(bool) const override { return false; }
     std::uint32_t relative_relocation() const override {
@@ -1702,7 +1704,17 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
             whole_addresses.emplace(relocation.symbol.value, relocation.addend);
     }
     for (std::size_t index = 0; index < relocations.size(); ++index) {
-        const auto& relocation = relocations[index];
+        auto relocation = relocations[index];
+        // n32 spreads a compound record over consecutive RELA entries.
+        // Leave them separate for partial links.
+        if (flags_ & ef_mips_abi2) {
+            for (unsigned shift = 8; shift <= 16 && index + 1 < relocations.size(); shift += 8) {
+                const auto& next = relocations[index + 1];
+                if (next.offset != relocation.offset || next.symbol.value || next.addend) break;
+                relocation.type |= next.type << shift;
+                ++index;
+            }
+        }
         const auto type = relocation.type & 0xffU;
         const auto second = (relocation.type >> 8U) & 0xffU;
         const auto third = (relocation.type >> 16U) & 0xffU;

@@ -1753,6 +1753,9 @@ static void sys(uptr n "a7", uptr a "a0", const u8 *p "a1", uptr len "a2") {
 #if $::target::pointer_bytes == 8
 #define WRITE 5001
 #define EXIT 5058
+#elif defined(LINUX_N32)
+#define WRITE 6001
+#define EXIT 6058
 #else
 #define WRITE 4004
 #define EXIT 4001
@@ -1786,7 +1789,8 @@ global void start(uptr argc, ...) {
 }
 ```
 
-Save it as `args.x`. For example, on x86-64 Linux run
+Save it as `args.x`. On MIPS Linux n32, add `-DLINUX_N32` to select
+the n32 system call numbers. For example, on x86-64 Linux run
 
 ```sh
 cc -target x86_64-unknown-linux-gnu -O2 -c args.x -o args.o

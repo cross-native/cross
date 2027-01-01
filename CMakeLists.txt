@@ -778,6 +778,12 @@ if(BUILD_TESTING)
             ARCHS x86_64 arm aarch64 powerpc mips
             LABELS feature.vectors feature.codegen check.compile check.diagnostic
             ARGS $<TARGET_FILE:cross_cc>)
+        cross_target_tests(cross_mips_n32 "${CMAKE_SOURCE_DIR}/test/target/mips/n32.py"
+            ARCHS mips
+            LABELS feature.abi feature.variadic feature.pic feature.assembler feature.linker
+                   abi.n32 isa.mips64r2 isa.r5900 check.runtime check.diagnostic
+            SKIP_RETURN_CODE 77
+            ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>)
         cross_target_tests(cross_mips_issue "${CMAKE_SOURCE_DIR}/test/target/mips/issue.py"
             ARCHS mips
             LABELS feature.model feature.optimization feature.delay_slots feature.codegen isa.r5900 check.runtime

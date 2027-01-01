@@ -343,8 +343,6 @@ bool high_part_fixup(std::uint16_t kind) {
     }
 }
 
-enum class Abi : std::uint8_t { O32, N64, Eabi32 };
-
 // The pipeline interlocks of a CPU: hazards that `.set reorder` need not
 // separate with nops. They are the CPU model's facts, which the code
 // generator also follows.
@@ -467,8 +465,12 @@ enum class FprMode : std::uint8_t { Fp32, Fpxx, Fp64 };
 struct Model {
     bool elf64{};
     bool big_endian{};
-    Abi abi{};
+    ElfAbiTag tag{};
+    bool new_abi{};
     Architecture architecture;
+    bool r5900() const {
+        return tag == ElfAbiTag::N32 && (architecture.features & bit(Feature::EeFpu));
+    }
     // The ISA has 64-bit GPRs; the file assumes 64-bit GPRs for macros and
     // .MIPS.abiflags.
     bool isa64{};
@@ -522,9 +524,8 @@ Model model_for(const Subtarget& subtarget, bool compiler_output) {
     Model model;
     model.elf64 = subtarget.abi_info().address_bits > 32;
     model.big_endian = subtarget.target().data_layout.byte_order == ByteOrder::Big;
-    model.abi = model.elf64 ? Abi::N64
-                : subtarget.abi_info().elf_abi_tag == "eabi32" ? Abi::Eabi32
-                                                               : Abi::O32;
+    model.tag = elf_abi_tag(subtarget.abi_info());
+    model.new_abi = new_abi(subtarget);
     FeatureBits features{};
     for (unsigned index = 0; index < static_cast<unsigned>(Feature::Count); ++index) {
         if (has(static_cast<Feature>(index))) features |= FeatureBits{1} << index;
@@ -542,7 +543,7 @@ Model model_for(const Subtarget& subtarget, bool compiler_output) {
         model.fpr_mode = model.gp64 || has(Feature::Fp64) ? FprMode::Fp64
                          : has(Feature::Fpxx)            ? FprMode::Fpxx
                                                          : FprMode::Fp32;
-        model.odd_spreg = model.fpr_mode != FprMode::Fpxx && !model.soft_float;
+        model.odd_spreg = model.fpr_mode != FprMode::Fpxx && (!model.soft_float || model.tag == ElfAbiTag::N32);
         gnu_floating_abi(model);
         return model;
     }
@@ -551,8 +552,9 @@ Model model_for(const Subtarget& subtarget, bool compiler_output) {
     if (model.soft_float) {
         model.fp_abi = 3;
         model.cpr1_size = 0;
-    } else if (model.elf64) {
-        // The n64 object class is defined on a 64-bit FPU.
+    } else if (model.new_abi) {
+        // GNU records doubleword FPRs even for single-precision n32.
+        if (model.single_float) model.fp_abi = 2;
         model.cpr1_size = 2;
         model.fr1 = true;
     } else if (model.single_float) {
@@ -596,8 +598,8 @@ bool local_symbol(const assembler::Symbol& symbol) {
            (symbol.binding == Binding::Local || symbol.binding == Binding::Unset);
 }
 
-// GPR names of the o32 and EABI conventions; n64 renames 8-15.
-std::optional<unsigned> gpr_number(std::string_view name, bool n64) {
+// GPR names of the o32 and EABI conventions; n32 and n64 rename 8-15.
+std::optional<unsigned> gpr_number(std::string_view name, bool new_names) {
     unsigned number = 0;
     if (!name.empty() && std::all_of(name.begin(), name.end(),
                                      [](char c) { return c >= '0' && c <= '9'; })) {
@@ -619,7 +621,7 @@ std::optional<unsigned> gpr_number(std::string_view name, bool n64) {
         {"a4", 8}, {"a5", 9}, {"a6", 10}, {"a7", 11}, {"ta0", 8}, {"ta1", 9},
         {"ta2", 10}, {"ta3", 11}, {"t0", 12}, {"t1", 13}, {"t2", 14}, {"t3", 15}};
     if (const auto found = common.find(name); found != common.end()) return found->second;
-    const auto& table = n64 ? new_abi : o32;
+    const auto& table = new_names ? new_abi : o32;
     if (const auto found = table.find(name); found != table.end()) return found->second;
     return std::nullopt;
 }
@@ -826,14 +828,16 @@ public:
     }
 
     [[nodiscard]] assembler::ObjectInfo object() const override {
-        return {model_.elf64, model_.big_endian, 8, model_.elf64};
+        return {model_.elf64, model_.big_endian, 8, model_.new_abi};
     }
 
     [[nodiscard]] std::uint32_t elf_flags() const override {
         std::uint32_t flags = isa_level(model_.architecture.isa).elf_arch;
-        if (model_.abi == Abi::O32) flags |= ef_mips_abi_o32;
-        if (model_.abi == Abi::Eabi32) flags |= ef_mips_abi_eabi32;
-        if (model_.isa64 && !model_.elf64 && (!model_.gnu || model_.abi == Abi::O32)) {
+        if (model_.tag == ElfAbiTag::N32) flags |= ef_mips_abi2;
+        else if (model_.tag == ElfAbiTag::Eabi32) flags |= ef_mips_abi_eabi32;
+        else if (!model_.elf64) flags |= ef_mips_abi_o32;
+        if (model_.r5900()) flags |= ef_mips_mach_5900;
+        if (model_.isa64 && !model_.new_abi && (!model_.gnu || model_.tag == ElfAbiTag::Default)) {
             flags |= ef_mips_32bitmode;
         }
         if (noreorder_) flags |= ef_mips_noreorder;
@@ -904,7 +908,7 @@ public:
             if (const auto number = small_number(name.substr(1), 31)) return 32 + *number;
             return std::nullopt;
         }
-        return gpr_number(name, model_.elf64);
+        return gpr_number(name, model_.new_abi);
     }
 
     [[nodiscard]] assembler::FixupInfo fixup_info(FixupKind kind) const override {
@@ -1330,11 +1334,12 @@ std::optional<unsigned> MipsTarget::gpr(Assembler& as, Cursor& cursor) {
     std::size_t end = 0;
     while (end < rest.size() && (std::isalnum(static_cast<unsigned char>(rest[end])) != 0)) ++end;
     const auto name = rest.substr(0, end);
-    const auto number = gpr_number(name, model_.elf64);
+    const auto number = gpr_number(name, model_.new_abi);
     if (!number) {
-        if (model_.elf64 && (name == "t4" || name == "t5" || name == "t6" || name == "t7")) {
+        if (model_.new_abi && (name == "t4" || name == "t5" || name == "t6" || name == "t7")) {
             as.error(location, "register $" + std::string(name) +
-                                   " does not exist in the n64 ABI; use $12-$15 or $t0-$t3");
+                                   " does not exist in the " + (model_.elf64 ? "n64" : "n32") +
+                                   " ABI; use $12-$15 or $t0-$t3");
         } else {
             as.error(location, "unknown general register '$" + std::string(name) + "'");
         }
@@ -1423,8 +1428,8 @@ std::optional<Immediate> MipsTarget::immediate(Assembler& as, Cursor& cursor) {
         };
         if (names.size() == 3 && (names[0] == "hi" || names[0] == "lo") &&
             names[1] == "neg" && names[2] == "gp_rel") {
-            if (!model_.elf64) {
-                as.error(result.location, "%neg(%gp_rel(...)) needs a 64-bit (n64) object");
+            if (!model_.new_abi) {
+                as.error(result.location, "%neg(%gp_rel(...)) needs an n32 or n64 object");
                 return std::nullopt;
             }
             result.relocation = names[0] == "hi" ? fixup_gp_disp_hi16 : fixup_gp_disp_lo16;
@@ -2155,7 +2160,7 @@ bool MipsTarget::shape_matches(const ModelInstruction& entry,
         const auto& operand = entry.operands[index];
         const auto text = operands[index];
         if (operand.name.empty()) {
-            const auto number = text.starts_with('$') ? gpr_number(text.substr(1), model_.elf64)
+            const auto number = text.starts_with('$') ? gpr_number(text.substr(1), model_.new_abi)
                                                       : std::nullopt;
             if (!number || *number != operand.literal_number) return false;
             continue;
@@ -2204,7 +2209,7 @@ std::optional<const Form*> MipsTarget::fitting_form(Assembler& as, const Cursor&
                 return !operand.name.empty() && type_id(operand) == OperandTypeId::Gpr;
             })) {
             if (operands[index].starts_with('$')) {
-                if (const auto number = gpr_number(operands[index].substr(1), model_.elf64)) {
+                if (const auto number = gpr_number(operands[index].substr(1), model_.new_abi)) {
                     values[index] = *number;
                 }
             }
@@ -4545,7 +4550,7 @@ void MipsTarget::put(Assembler& as, std::string_view name,
 // field. NewABI .cpsetup and .cpreturn encode the low half directly.
 void MipsTarget::gp_stack_access(Assembler& as, std::string_view mnemonic, std::int64_t reg,
                                  std::int64_t base, std::int64_t offset, SourceLocation location) {
-    if (!model_.elf64) {
+    if (!model_.new_abi) {
         if (offset >= 0 && offset <= UINT32_MAX) offset = static_cast<std::int32_t>(offset);
         if (!is_int16(offset)) {
             if (!use_at(as, location)) return;
@@ -4565,13 +4570,13 @@ void MipsTarget::gp_stack_access(Assembler& as, std::string_view mnemonic, std::
 }
 
 // GNU as's PIC directives. Each is ignored outside SVR4 PIC mode, and
-// .cpload and .cprestore also in 64-bit objects, .cpsetup, .cplocal, and
-// .cpreturn in 32-bit ones.
+// .cpload and .cprestore apply to o32, .cpsetup, .cplocal and
+// .cpreturn to n32 and n64.
 void MipsTarget::pic_directive(Assembler& as, std::string_view name, Statement& statement) {
     auto& cursor = statement.operands;
     const auto location = statement.location;
     const bool new_abi = name == ".cpsetup" || name == ".cplocal" || name == ".cpreturn";
-    if (!pic_ || (name != ".cpadd" && new_abi != model_.elf64)) return;
+    if (!pic_ || (name != ".cpadd" && new_abi != model_.new_abi)) return;
     const auto gp = static_cast<std::int64_t>(gp_register_);
     const auto symbol = [&](std::string_view text) {
         const auto id = as.symbol(text, location);
@@ -4748,15 +4753,15 @@ void MipsTarget::pic_address(Assembler& as, unsigned dest, unsigned base, Expres
     }
     const auto symbol = as.symbol_reference(*value->add, location);
     const bool call_entry = call || (dest == 25 && !base && !offset);
-    const auto got = model_.elf64 ? fixup_got_disp : fixup_got16;
+    const auto got = model_.new_abi ? fixup_got_disp : fixup_got16;
     std::vector<OperandValue> load(2);
     load[0].value = temp;
     load[1].base = gp_register_;
     load[1].fixup = PendingFixup{call_entry ? fixup_call16 : got, call ? address : symbol, location};
     load[0].location = load[1].location = location;
-    if (model_.elf64 && (call || !offset)) {
+    if (model_.new_abi && (call || !offset)) {
         if (call_entry) load[1].fixup->kind = fixup_call16_or_disp;
-        (void)emit(as, named("ld"), load);
+        (void)emit(as, named(model_.elf64 ? "ld" : "lw"), load);
         if (base) put(as, add, {dest, temp, base}, std::nullopt, location);
         return;
     }
@@ -4765,7 +4770,7 @@ void MipsTarget::pic_address(Assembler& as, unsigned dest, unsigned base, Expres
         if (!options_.architecture.interlocks.load) put(as, "nop", {}, std::nullopt, location);
     };
     auto local_address = address;
-    if (large && !model_.elf64) {
+    if (large && !model_.new_abi) {
         local_address = as.binary(assembler::Operator::Add, symbol,
                                   as.constant(static_cast<std::int16_t>(offset), location));
     }
@@ -4785,7 +4790,7 @@ void MipsTarget::pic_address(Assembler& as, unsigned dest, unsigned base, Expres
     const auto tentative = tentative_;
     tentative_.reset();
     macro.local_tail = new_fragment();
-    if (!model_.elf64) {
+    if (!model_.new_abi) {
         if (!large || overlap) delay();
         if (large) {
             if (overlap) put(as, add, {dest, temp, base}, std::nullopt, location);
@@ -4840,9 +4845,9 @@ void MipsTarget::pic_jump(Assembler& as, bool call, Statement& statement) {
     const bool bare = expression.kind == assembler::Expression::Kind::Symbol &&
                       expression.specifier == 0;
     // The R_MIPS_JALR hint, which REL objects give only a bare symbol.
-    if (model_.elf64 || bare) as.add_fixup(FixupKind{fixup_jalr_hint}, *target, target_location);
+    if (model_.new_abi || bare) as.add_fixup(FixupKind{fixup_jalr_hint}, *target, target_location);
     put(as, "jalr", {31, 25}, std::nullopt, location);
-    if (model_.elf64) return;
+    if (model_.new_abi) return;
     if (!cprestore_offset_ || *cprestore_offset_ < 0) {
         as.warning(location, "no .cprestore pseudo-op used in PIC code");
         return;
@@ -4976,9 +4981,10 @@ void MipsTarget::finish(Assembler& as) {
         as.emit_integer(0, 8);
         as.pop_section({});
     } else {
-        const auto id = model_.gnu ? as.section(".reginfo", sht_mips_reginfo, 0, 1)
-                                   : as.section(".reginfo", sht_mips_reginfo, elf::shf_alloc, 24);
-        as.section(id).alignment = 4;
+        const auto id = model_.gnu && !model_.new_abi
+            ? as.section(".reginfo", sht_mips_reginfo, 0, 1)
+            : as.section(".reginfo", sht_mips_reginfo, elf::shf_alloc, 24);
+        as.section(id).alignment = model_.new_abi ? 8 : 4;
         as.push_section(id);
         as.emit_integer(gpr_mask_, 4);
         for (const auto mask : cpr_mask_) as.emit_integer(mask, 4);
@@ -5006,7 +5012,7 @@ void MipsTarget::finish(Assembler& as) {
     as.emit_integer(model_.cpr1_size, 1);
     as.emit_integer(0, 1);
     as.emit_integer(attribute_fp_.value_or(model_.fp_abi), 1);
-    as.emit_integer(0, 4);
+    as.emit_integer(model_.r5900() ? afl_ext_5900 : 0, 4);
     as.emit_integer(compressed_ases_, 4);
     const bool odd_flag = model_.gnu ? (model_.architecture.odd_single ||
                                         model_.fpr_mode == FprMode::Fp64) &&
@@ -5144,7 +5150,7 @@ bool MipsTarget::apply_fixup(Assembler& as, const assembler::Fixup& fixup, std::
             as.error(fixup.location, "%gp_rel needs a symbol");
             return false;
         }
-        if (!model_.elf64 && !is_int16(value)) {
+        if (!model_.new_abi && !is_int16(value)) {
             as.error(fixup.location, "the %gp_rel addend " + std::to_string(value) +
                                          " does not fit the 16-bit field of an o32 relocation");
             return false;
@@ -5241,7 +5247,7 @@ std::optional<assembler::RelocationChoice> MipsTarget::relocation(
             return assembler::RelocationChoice{type, true, -static_cast<std::int64_t>(pc->bias)};
         if (type == r_micromips_gprel7_s2) {
             bool keep = false;
-            if (!model_.elf64 && symbol_section) {
+            if (!model_.new_abi && symbol_section) {
                 const auto offset = static_cast<std::int64_t>(
                     as.address(symbol) + static_cast<std::uint64_t>(value.constant));
                 keep = offset < -256 || offset > 252;
@@ -5254,7 +5260,7 @@ std::optional<assembler::RelocationChoice> MipsTarget::relocation(
         if (standard == r_mips_got16 && local_symbol(symbol)) local_got16_.insert(value.add->value);
         return assembler::RelocationChoice{
             type, tls || mode != IsaMode::Standard || type == r_mips16_26 ||
-                  type == r_micromips_26_s1 || (merge && !model_.elf64)};
+                  type == r_micromips_26_s1 || (merge && !model_.new_abi)};
     }
     if (compressed_pc(kind)) {
         as.error(fixup.location, "short MIPS16e or PC-relative address operand needs a local target");
@@ -5267,7 +5273,7 @@ std::optional<assembler::RelocationChoice> MipsTarget::relocation(
     case 2:
         // As in GNU as: the n64 class has a 2-byte data relocation; o32 has
         // none (R_MIPS_16 relocates a word's low half).
-        if (model_.elf64) return assembler::RelocationChoice{r_mips_rel16};
+        if (model_.new_abi) return assembler::RelocationChoice{r_mips_rel16};
         as.error(fixup.location, "an o32 object has no relocation for a 2-byte field");
         return std::nullopt;
     case 4: case 8:
@@ -5276,12 +5282,12 @@ std::optional<assembler::RelocationChoice> MipsTarget::relocation(
     case assembler::fixup::data4_pc.value: return assembler::RelocationChoice{r_mips_pc32};
     // REL HI16/LO16 pairs carry the offset across both halves, which a
     // linker must reassemble to find mergeable data; keep the symbol.
-    case fixup_hi16: return assembler::RelocationChoice{r_mips_hi16, mode != IsaMode::Standard || (merge && !model_.elf64)};
-    case fixup_lo16: return assembler::RelocationChoice{r_mips_lo16, mode != IsaMode::Standard || (merge && !model_.elf64)};
+    case fixup_hi16: return assembler::RelocationChoice{r_mips_hi16, mode != IsaMode::Standard || (merge && !model_.new_abi)};
+    case fixup_lo16: return assembler::RelocationChoice{r_mips_lo16, mode != IsaMode::Standard || (merge && !model_.new_abi)};
     case fixup_gprel16: {
         // A REL addend has 16 bits: a local symbol farther into its section
         // keeps its name rather than becoming the section plus offset.
-        const bool far = !model_.elf64 && symbol.section &&
+        const bool far = !model_.new_abi && symbol.section &&
                          !is_int16(static_cast<std::int64_t>(as.address(symbol)) + value.constant);
         return assembler::RelocationChoice{r_mips_gprel16, far};
     }
@@ -5316,8 +5322,8 @@ std::optional<assembler::RelocationChoice> MipsTarget::relocation(
         // A %got of a local symbol pairs with the %lo that follows it.
         if (kind == fixup_got16 && local_symbol(symbol)) local_got16_.insert(value.add->value);
         if ((kind == fixup_gprel64 || kind == fixup_gp_disp_hi16 ||
-             kind == fixup_gp_disp_lo16) && !model_.elf64) {
-            as.error(fixup.location, "this relocation needs a 64-bit (n64) object");
+             kind == fixup_gp_disp_lo16) && !model_.new_abi) {
+            as.error(fixup.location, "this relocation needs an n32 or n64 object");
             return std::nullopt;
         }
         std::uint32_t type = 0;
@@ -5359,8 +5365,8 @@ std::optional<assembler::RelocationChoice> MipsTarget::relocation(
                            kind == fixup_got_hi16 || kind == fixup_got_lo16 ||
                            kind == fixup_call_hi16 || kind == fixup_call_lo16;
         const bool keep = tls_fixup(kind) ||
-                          (kind == fixup_jalr_hint && !model_.elf64) || (!model_.gnu && entry) ||
-                          (kind == fixup_got16 && merge && !model_.elf64);
+                          (kind == fixup_jalr_hint && !model_.new_abi) || (!model_.gnu && entry) ||
+                          (kind == fixup_got16 && merge && !model_.new_abi);
         return assembler::RelocationChoice{type, keep};
     }
     as.error(fixup.location, "this operand must be absolute; use a relocation operator such as %lo");
@@ -5617,6 +5623,10 @@ std::optional<std::vector<std::uint8_t>> assemble(
     }
     if (options.small_data_limit.value_or(0) && subtarget.has_feature(Feature::AbiCalls)) {
         diagnostics.command_error("nonzero -G may not be used with abicalls");
+        return std::nullopt;
+    }
+    if (new_abi(subtarget) && !subtarget.has_feature(Feature::Mips3)) {
+        diagnostics.command_error("the new MIPS ABIs require 64-bit general registers");
         return std::nullopt;
     }
     MipsTarget target(model_for(subtarget, options.compiler_output), subtarget, options);

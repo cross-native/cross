@@ -5682,6 +5682,15 @@ std::vector<std::uint8_t> Assembler::Impl::write_elf_object() {
                 entries.u32(relocation.offset);
                 entries.u32((std::uint64_t{symbol} << 8U) | (relocation.type & 0xffU));
                 if (as.object_.rela) entries.u32(static_cast<std::uint64_t>(relocation.addend));
+                // MIPS n32 writes the remaining operations at the same
+                // offset with no symbol or addend of their own.
+                if (as.object_.machine == 8 && as.object_.rela) {
+                    for (auto tail = relocation.type >> 8U; tail; tail >>= 8U) {
+                        entries.u32(relocation.offset);
+                        entries.u32(tail & 0xffU);
+                        entries.u32(0);
+                    }
+                }
             }
         }
         rel.data = std::move(entries.data());

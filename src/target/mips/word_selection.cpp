@@ -701,13 +701,13 @@ private:
         auto original = ref;
         std::int64_t addend = 0;
         if (!local) addend = std::exchange(std::get<machine::SymbolOperand>(ref).addend, 0);
-        const auto reloc = wide_address() ? (local ? MipsRelocation::GotPage : MipsRelocation::GotDisp) :
+        const auto reloc = new_abi(subtarget_) ? (local ? MipsRelocation::GotPage : MipsRelocation::GotDisp) :
                                            MipsRelocation::Got;
         memory_word(wide_address() ? O::DataLd : O::DataLw, result,
                     {got_base(), 0, with_relocation(std::move(ref), reloc)});
         if (!local) return external_addend(result, addend);
         return {result, 0, with_relocation(std::move(original),
-                                           wide_address() ? MipsRelocation::GotOfst : MipsRelocation::Lo)};
+                                           new_abi(subtarget_) ? MipsRelocation::GotOfst : MipsRelocation::Lo)};
     }
 
     R read_thread_pointer(R result) {
@@ -863,7 +863,7 @@ private:
                 const bool based = table && *table < function_.jump_tables.size() && pic_ != PicModel::Pic &&
                     !large_model() && jump_table_data_base(options_, function_.jump_tables[*table].entries.size() * 4U);
                 auto relocation = based ? MipsRelocation::GpRel : MipsRelocation::Lo;
-                if (table && pic_ == PicModel::Pic && wide_address())
+                if (table && pic_ == PicModel::Pic && new_abi(subtarget_))
                     relocation = MipsRelocation::GotOfst;
                 address.reference = sym->relocation.value ? *sym : relocated(*sym, relocation);
             }

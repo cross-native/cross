@@ -52,7 +52,7 @@ targets = {
     "aarch64": ["aarch64"],
     "arm": ["armv7"],
     "powerpc": ["powerpc"],
-    "mips": ["mips", "mipsel", "mips64", "mips64el"],
+    "mips": ["mips", "mipsel", "mips64", "mips64el", "mipsn32", "mipsn32el"],
     "riscv": ["riscv32", "riscv64"],
 }
 
@@ -121,7 +121,9 @@ missing = []
 for machine in targets[arch]:
     triple = machine + ("-unknown-linux-gnueabihf" if arch == "arm" else "-unknown-linux-gnu")
     flags = ["-target", triple]
-    if arch == "mips":
+    if machine.startswith("mipsn32"):
+        flags = ["-target", machine.replace("n32", "64") + "-unknown-linux-gnuabin32", "-DLINUX_N32"]
+    elif arch == "mips":
         flags += ["-mabi=n64", "-march=mips64r2"] if "64" in machine else ["-mabi=o32", "-march=mips32r2"]
     if machine == targets[arch][0]:
         diagnostics(flags)

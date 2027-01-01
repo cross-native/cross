@@ -496,7 +496,7 @@ void FunctionPlanner::analyze_gp(const machine::Function& function) {
 bool FunctionPlanner::use_t9_got_base(const machine::Function& function) const {
     const machine::PhysicalRegisterId t9{25};
     const auto& signature = *plan_.active_signature;
-    if (!wide_addresses_ || function.needs_branch_base || !function.jump_tables.empty() ||
+    if (!new_abi(subtarget_) || function.needs_branch_base || !function.jump_tables.empty() ||
         hir_.function(function.source).naked ||
         !abi_clobbers(*signature.abi, "t9", true) ||
         layout_uses_register(signature.layout, "t9") ||
@@ -609,7 +609,7 @@ void FunctionPlanner::select_gp_entry(machine::Function& function) {
         setup.push_back(control_word(LateNop));
         setup.push_back(control_word(LateLabel, {}, {}, here));
     }
-    if (pic_ == PicModel::Executable || !wide_addresses_) {
+    if (pic_ == PicModel::Executable || !new_abi(subtarget_)) {
         machine::SymbolOperand base;
         base.name = pic_ == PicModel::Executable ? "__gnu_local_gp" : "_gp_disp";
         setup.push_back(control_word(LateLui, {gp}, {}, relocated(base, Hi)));
@@ -621,8 +621,8 @@ void FunctionPlanner::select_gp_entry(machine::Function& function) {
         base.name = origin;
         const auto high = gp == pc ? control_register("at") : gp;
         setup.push_back(control_word(LateLui, {high}, {}, relocated(base, GpRelNegHi)));
-        setup.push_back(control_word(LateDaddu, {gp}, {high, pc}));
-        setup.push_back(control_word(LateDaddiu, {gp}, {gp}, relocated(base, GpRelNegLo)));
+        setup.push_back(control_word(wide_addresses_ ? LateDaddu : LateAddu, {gp}, {high, pc}));
+        setup.push_back(control_word(address_adjustment(), {gp}, {gp}, relocated(base, GpRelNegLo)));
     }
     if (!plan_.gp_reloads.empty()) {
         const auto address = call_frame_address(function, "$gp.home");
@@ -811,7 +811,7 @@ void FunctionPlanner::select_frame_program(machine::Function& function, bool pin
     const IntegerMode address_mode{static_cast<std::uint16_t>(address_bytes() * 8U)};
     const auto sp = Register::physical_register({29}, address_mode);
     const auto fp = Register::physical_register({30}, address_mode);
-    const auto ra = Register::physical_register({31}, address_mode);
+    const auto ra = Register::physical_register({31}, new_abi(subtarget_) ? i64 : address_mode);
     FrameProgram program;
     program.stack_pointer = sp;
     program.stack_size = plan_.frame_size;
@@ -883,7 +883,7 @@ void FunctionPlanner::select_frame_program(machine::Function& function, bool pin
             // An o32 unwinder reads one word even if the private ABI
             // preserves the whole GPR. Point it at the low word. In
             // particular, the caller may use this register as its CFA.
-            const bool low_word = !options_.unwind_records && address_bytes() == 4 &&
+            const bool low_word = !options_.unwind_records && !new_abi(subtarget_) &&
                 reg.id < fpr_physical_base && reg.mode.bits == 64 &&
                 subtarget_.target().data_layout.byte_order == ByteOrder::Big;
             const auto offset = static_cast<std::int64_t>(*slot->frame_offset) - plan_.frame_size;
@@ -1282,15 +1282,15 @@ bool FunctionPlanner::finalize_frame(machine::Function& function) {
     function.frame.has_frame_pointer = has_dynamic_stack(function) ||
         (plan_.realignment && !static_outgoing) || anchor_is_fp || !options_.omit_frame_pointer;
     // $fp and $ra carry addresses, so their homes are as wide as the
-    // ABI's address model: one word under o32/EABI, a doubleword under
-    // n64. The home of $fp also keeps all the bits that the ABI
+    // object's GPR convention: one word under o32/EABI, a doubleword
+    // under n32 and n64. The home of $fp also keeps all the bits that the ABI
     // preserves of the caller's $fp, which may hold a value: a
     // doubleword under x64 with 32-bit addresses.
-    const auto pointer_bytes = address_bytes();
-    plan_.saved_fp_bytes = std::max(pointer_bytes,
+    const auto link_bytes = new_abi(subtarget_) ? 8U : address_bytes();
+    plan_.saved_fp_bytes = std::max(link_bytes,
         preserved_integer_bits(*abi_model(function.abi),
                                subtarget_.integer_register_bits()) / 8U);
-    offset = align_up(offset, pointer_bytes);
+    offset = align_up(offset, link_bytes);
     plan_.saves_fp = function.frame.has_frame_pointer && !anchor_is_fp &&
                 !function.frame.elide_incoming_saves;
     if (plan_.saves_fp && !ordered(30)) {
@@ -1308,7 +1308,7 @@ bool FunctionPlanner::finalize_frame(machine::Function& function) {
              function.callee_saved_registers.end());
     if (plan_.saves_ra && !ordered(31)) {
         plan_.saved_ra_offset = offset;
-        offset += pointer_bytes;
+        offset += link_bytes;
     } else {
         plan_.saved_ra_offset = 0;
     }
@@ -1333,7 +1333,7 @@ bool FunctionPlanner::finalize_frame(machine::Function& function) {
                 homes.push_back({slot.saved_register->id, slot.size, &slot});
         }
         if (plan_.saves_fp && ordered(30)) homes.push_back({30, plan_.saved_fp_bytes, {}, &plan_.saved_fp_offset});
-        if (plan_.saves_ra && ordered(31)) homes.push_back({31, pointer_bytes, {}, &plan_.saved_ra_offset});
+        if (plan_.saves_ra && ordered(31)) homes.push_back({31, link_bytes, {}, &plan_.saved_ra_offset});
         std::ranges::sort(homes, {}, [&](const Home& item) { return save_order->rank(item.reg); });
         const auto stride = static_cast<std::uint64_t>(std::abs(options_.unwind_records->stride));
         std::uint64_t next = offset;
@@ -1365,7 +1365,7 @@ bool FunctionPlanner::finalize_frame(machine::Function& function) {
         // Pack the save area down from its caller's SP, independent of
         // holes among locals. Keep the original placement if it fits better.
         const auto rounded = (frame_size + 15) & ~std::uint64_t{15};
-        auto next = static_cast<std::uint32_t>(rounded - pointer_bytes);
+        auto next = static_cast<std::uint32_t>(rounded - link_bytes);
         std::vector<machine::StackSlot*> saves;
         std::uint32_t lower = function.frame.outgoing_argument_size;
         for (auto& s : function.stack_slots) {
@@ -1384,7 +1384,7 @@ bool FunctionPlanner::finalize_frame(machine::Function& function) {
         }
         if (next >= lower && places.size() == saves.size()) {
             frame_size = rounded;
-            plan_.saved_ra_offset = static_cast<std::uint32_t>(rounded - pointer_bytes);
+            plan_.saved_ra_offset = static_cast<std::uint32_t>(rounded - link_bytes);
             for (std::size_t i = 0; i < saves.size(); ++i) saves[i]->frame_offset = places[i];
         }
     }
@@ -1714,8 +1714,8 @@ void FunctionPlanner::append_jump_address(std::vector<machine::Instruction>& cod
     };
     if (got) {
         field(wide_addresses_ ? LateLd : LateLw, {control_register(gpr_name(plan_.got_base))},
-              wide_addresses_ ? GotPage : Got);
-        field(address_adjustment(), {reg}, wide_addresses_ ? GotOfst : Lo);
+              new_abi(subtarget_) ? GotPage : Got);
+        field(address_adjustment(), {reg}, new_abi(subtarget_) ? GotOfst : Lo);
         return;
     }
     field(LateLui, {}, large_code_model() ? Highest : Hi);

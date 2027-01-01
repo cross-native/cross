@@ -112,13 +112,14 @@ ABI names and aliases are unique per
 `architecture` and address width, so ABIs with different address widths may
 share a name. A shared name resolves to the entry with the address width of
 the target triple's objects: 32 bits for `mips`, `mipsel`, and
-`mipsallegrexel` triples, and 64 bits for `mips64`, `mips64el`, x86-64, and
-AArch64 triples. An entry without `address_bits` ([Entry
+`mipsallegrexel` triples, the MIPS Linux `gnuabin32` triples and
+`mips64r5900el-ps2-elf`. Other `mips64` and `mips64el` triples, x86-64 and
+AArch64 have 64-bit addresses. An entry without `address_bits` ([Entry
 properties](#entry-properties)) has every address width of its
 architecture's triples. One of its aliases may also name an entry of the
 same file that states `address_bits`; at that width, the alias denotes the
 entry that states it. On MIPS, `x` therefore denotes `x32` for 32-bit
-triples and `x64` for `mips64` triples.
+triples and `x64` for 64-bit triples.
 
 `-mprofile=NAME`, `-O=NAME`, `-mabi=NAME`, and `-mmangling=NAME` select
 entries; `-mabi` also accepts an alias. Naming an entry that is not loaded
@@ -502,7 +503,10 @@ implied by the triple and `address_bits`. Each architecture defines the tags
 it accepts, and any other tag is an error when the file loads. x86-64 and
 AArch64 define none. MIPS defines `"eabi32"`, which requires
 `address_bits = 32` and writes `EF_MIPS_ABI_EABI32` and GNU's
-`.mdebug.eabi32` and `.gcc_compiled_long32` marker sections.
+`.mdebug.eabi32` and `.gcc_compiled_long32` marker sections. The MIPS tag
+`"n32"` also requires 32-bit addresses. It selects `EF_MIPS_ABI2`, RELA,
+the `.mdebug.abiN32` marker and the same assembler register names and
+call frame register widths as ELF64.
 
 With `bare_elf_traditional_format = true`, the standalone assembler defaults
 to `--traditional-format` on triples ending in `-elf`. On MIPS ELF32 this
@@ -518,8 +522,8 @@ prerequisites the CPU lacks, or that conflicts with a CPU fact that options
 cannot select, is not selected, and `-m` options override the list. Each
 name may appear once, the listed features and their prerequisites may not
 conflict, and a CPU fact that options cannot select, such as `allegrex`, is
-an error. The shipped MIPS `o32`, `x32`, and `eabi32` list `fp32` and `n64`
-lists `fp64`, as GCC derives the FPR width from the ABI's general registers;
+an error. The shipped MIPS `o32`, `x32`, and `eabi32` list `fp32` and `n32` and `n64`
+list `fp64`, as GCC derives the FPR width from the ABI's general registers;
 `x64` keeps the CPU's, and so does every ABI on a Release 6 CPU, whose
 `mips32r6` or `mips64r6` conflicts with `fp32`.
 
@@ -568,7 +572,7 @@ Model and command-line register reservations still apply throughout.
 that a scalar type has by its size in compilations with the entry as their
 ABI; records, arrays, and alignment requests follow from it. Without it the
 target's applies: 8 on MIPS and 16 on x86-64 and AArch64. The shipped
-`n64` and `x64` set 16, so `i128` and `u128` have the 16-byte alignment of
+`n32`, `n64` and `x64` set 16, so `i128` and `u128` have the 16-byte alignment of
 GCC's `__int128`. `vector_alignment_limit` is the same for fixed vectors.
 Without it the target's applies: 16 on AArch64, 8 on ARM, and none elsewhere,
 where a vector is aligned to its size.
@@ -872,9 +876,10 @@ aligned above 16 bytes at a 16-byte boundary. The outgoing argument area is alig
 entry's `stack_alignment` and the alignments of the values on the stack,
 and its size is rounded up to that alignment.
 
-When `stack_low_bytes` is true, a record or vector argument smaller than a
-stack slot and passed entirely in that slot occupies its least significant
-bytes. This advances its address by the unused bytes on big-endian
+With `stack_low_bytes`, a record or vector argument or the carrier of
+a direct integer or pointer argument smaller than one slot and passed
+entirely on the stack occupies the least significant bytes of the slot.
+This advances its address by the unused bytes on big-endian
 targets. The slot size and subsequent offsets stay the same.
 
 A `"flatten"` rule may set `require_natural_alignment`, `member_banks`,
@@ -1056,7 +1061,7 @@ which names in it other states of the entry, each once and none of kind
 `cursor`, `base`, `stride`, `limit`, and `llvm_va_list_offset`. The shipped
 C ABIs define a state `va_list` that exposes the argument list: in `sysv_abi` a `"record_address"` state
 of `gp_offset`, `fp_offset`, `overflow_arg_area`, and `reg_save_area`, the
-address of a `__va_list_tag`, and in `ms_abi`, `o32`, and `n64` the address
+address of a `__va_list_tag`, and in `ms_abi`, `o32`, `n32`, and `n64` the address
 of the next argument slot. In MIPS EABI32 it is the address of the next
 argument slot without a double-precision FPU, or the address of a record
 containing `overflow_arg_area`, `gpr_top`, `fpr_top`, `gpr_offset`, and
@@ -1171,7 +1176,7 @@ take no arguments.
 The shipped x86-64 model defines the default Cross ABI `x` and the C ABIs
 `sysv_abi` and `ms_abi`. The shipped MIPS model defines the Cross ABIs `x32`,
 with 32-bit registers and addresses, and `x64`, with 64-bit registers and the
-address width of the triple, and the C ABIs `o32`, `n64`, and `eabi32`.
+address width of the triple, and the C ABIs `o32`, `n32`, `n64`, and `eabi32`.
 The shipped AArch64 model defines the Cross ABI `x` and the C ABIs `aapcs64`
 and `aapcs64_darwin`. The latter uses byte slots for named arguments,
 `promote_stack = false`, eight-byte variadic slots and one `stack_address`

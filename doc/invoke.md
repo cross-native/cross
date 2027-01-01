@@ -1412,7 +1412,7 @@ Continue with [Linking on Apple Silicon](#linking-on-apple-silicon).
 | --- | --- |
 | `-mipsN` | Select an ISA level, for example `-mips1` or `-mips64r6`. |
 | `-mips16`, `-no-mips16` | Select or leave MIPS16 mode. |
-| `-32`, `-64` | Select o32 or n64 as with `-mabi=32` or `-mabi=64`. The latter switches to a 64-bit triple. `-mabi=eabi` selects EABI32. |
+| `-32`, `-n32`, `-64` | Select o32, n32 or n64 as with `-mabi=32`, `-mabi=n32` or `-mabi=64`. The latter switches to a 64-bit triple. `-mabi=eabi` selects EABI32. |
 | `-EB`, `-EL` | Select big or little endian in place of the triple's byte order. |
 | `-G N` | Maximum small common size in bytes (default 8, zero with abicalls). |
 | `-mgp32`, `-mgp64` | Override the general-register width for macros and `.MIPS.abiflags`. Default to the narrower of ISA and ABI widths. |
@@ -1440,7 +1440,7 @@ A single top-level image can define the file format.
 | PowerPC | Big-endian ELF32 | ELF executable, static PIE, shared library, DOL or RPX |
 | ARM | Little-endian ELF32 | ELF executable, static PIE, shared library, GBA, DS or 3DSX image |
 | RISC-V | Little-endian ELF32 or ELF64 | ELF executable, PIE, shared library or binary image |
-| MIPS | ELF32 or ELF64, either byte order, o32, n64 or EABI32 | ELF executable, o32 and n64 PIE or shared library, Z64, PS-X EXE, PBP or PRX |
+| MIPS | ELF32 or ELF64, either byte order, o32, n32, n64 or EABI32 | ELF executable, o32, n32 and n64 PIE or shared library, Z64, PS-X EXE, PBP or PRX |
 
 RISC-V objects must agree on the ELF class, floating-point convention,
 E and TSO flags and stack alignment. The linker combines ISA attributes
@@ -1527,7 +1527,7 @@ absolute symbols unless named as entry or required by `-u` or `EXTERN`.
 | `-r`, `-i`, `--relocatable` | Produce a relocatable object. |
 | `-pie`, `--pie`, `-no-pie`, `--no-pie` | Write a position-independent executable, or (the default) an executable for its link addresses. |
 | `-E`, `--export-dynamic` | Make the executable’s visible definitions available for dynamic lookup, including by libraries loaded later. |
-| `-shared`, `--shared` | Write an x86-64, ARM, AArch64, MIPS (o32 or n64), RISC-V or PowerPC ELF shared library from PIC objects or a Windows DLL from AMD64 COFF. |
+| `-shared`, `--shared` | Write an x86-64, ARM, AArch64, MIPS (o32, n32 or n64), RISC-V or PowerPC ELF shared library from PIC objects or a Windows DLL from AMD64 COFF. |
 | `--dll`, `-dll` | Write a [Windows DLL](#windows-dlls). |
 | `--out-implib FILE` | Write a short import library for the DLL. |
 | `--output-def FILE` | Write the DLL's exports and ordinals as a module definition file. |
@@ -2271,7 +2271,7 @@ relative relocations may also target read-only sections and the dynamic
 table advertises text relocations. `-z text` restores the default. The
 linker writes System V and GNU hash tables linked to `.dynsym` and tags
 them with `DT_HASH` and `DT_GNU_HASH`. Its default program headers include
-`PT_PHDR` when a load segment maps the header table. ARM, AArch64, MIPS (o32 or n64), PowerPC and x86-64 objects link this way.
+`PT_PHDR` when a load segment maps the header table. ARM, AArch64, MIPS (o32, n32 or n64), PowerPC and x86-64 objects link this way.
 
 ### Dynamic ELF linking
 
@@ -2412,14 +2412,15 @@ unwind tables the same way, without sharing CIEs.
 
 ### MIPS
 
-For an o32 or n64 static PIE, compile with `-fPIE` and link with `-pie`.
+For an o32, n32 or n64 static PIE, compile with `-fPIE` and link with `-pie`.
 The startup code adds the load bias to `R_MIPS_REL32` pointers and to
 the local GOT entries counted by `DT_MIPS_LOCAL_GOTNO`. The GOT base
 is in `DT_PLTGOT`. On n64, `R_MIPS_64` follows `R_MIPS_REL32` in the
 same record. The loader takes the addend from the pointer.
 
 For dynamic executables and shared objects use abicalls. The default
-interpreter is `/lib/ld.so.1` for o32 and `/lib64/ld.so.1` for n64.
+interpreter is `/lib/ld.so.1` for o32, `/lib32/ld.so.1` for n32 and
+`/lib64/ld.so.1` for n64.
 Global GOT entries follow the local entries in dynamic symbol order.
 The loader resolves them at startup. Initial-exec TLS uses
 `R_MIPS_TLS_TPREL32` or `R_MIPS_TLS_TPREL64`. The linker also handles
@@ -2434,7 +2435,7 @@ own entries.
 `ld` applies `R_MIPS_16`, `_32`, `_64`, `_26`, `_HI16`, `_LO16`,
 `_GPREL16`, `_GPREL32`, `_LITERAL`, `_PC16`, `_PC32`, the Release 6
 `_PC21_S2`, `_PC26_S2`, `_PC18_S3`, `_PC19_S2`, `_PCHI16`, `_PCLO16`, `_HIGHER`, and
-`_HIGHEST`, the n64 combinations with `R_MIPS_64` and with `R_MIPS_SUB` and
+`_HIGHEST`, the n32 and n64 combinations with `R_MIPS_64` and with `R_MIPS_SUB` and
 `_HI16` or `_LO16`, the GOT relocations `R_MIPS_GOT16`, `_CALL16`,
 `_GOT_DISP`, `_GOT_PAGE`, `_GOT_OFST`, `_GOT_HI16`, `_GOT_LO16`,
 `_CALL_HI16`, and `_CALL_LO16`, and the TLS relocations `R_MIPS_TLS_GD`,

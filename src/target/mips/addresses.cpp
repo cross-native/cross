@@ -887,7 +887,7 @@ bool MachineLowerer::split_pic_addresses(machine::Function& function) {
         (!options_.machine_cse && !options_.move_loop_invariants)) return false;
     bool changed = false;
     const machine::IntegerMode mode{static_cast<std::uint16_t>(hir_.address_bits)};
-    const bool wide = mode.bits > 32;
+    const bool rela = new_abi(subtarget_);
     // Hand-written instructions can change UserLocal directly.
     const bool share_tls = std::none_of(function.blocks.begin(), function.blocks.end(),
         [](const auto& block) {
@@ -949,11 +949,11 @@ bool MachineLowerer::split_pic_addresses(machine::Function& function) {
             } else if (local_symbol(hir_, symbol)) {
                 // For REL, the matching LO16 carries the GOT16 addend.
                 // Both references keep the original symbol and addend.
-                base = emit(wide ? Opcode::LoadGotPage : Opcode::LoadGot, {symbol});
-                displacement = relocated(symbol, wide ? GotOfst : Lo);
+                base = emit(rela ? Opcode::LoadGotPage : Opcode::LoadGot, {symbol});
+                displacement = relocated(symbol, rela ? GotOfst : Lo);
             } else {
                 const auto offset = std::exchange(symbol.addend, 0);
-                base = emit(wide ? Opcode::LoadGotDisp : Opcode::LoadGot, {symbol});
+                base = emit(rela ? Opcode::LoadGotDisp : Opcode::LoadGot, {symbol});
                 if (offset) displacement = immediate_operand(static_cast<std::uint64_t>(offset),
                                                              0, mode, true);
             }

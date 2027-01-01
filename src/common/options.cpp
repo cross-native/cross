@@ -2036,6 +2036,12 @@ bool parse_as_options(int argc, char** argv, CompilerOptions& options,
             command.big_endian = argument == "-EB";
             continue;
         }
+        if (argument == "-n32") {
+            command.address_bits.reset();
+            options.abi = "n32";
+            options.abi_explicit = true;
+            continue;
+        }
         if (argument == "-32" || argument == "-64") {
             command.address_bits = argument == "-32" ? 32U : 64U;
             continue;
@@ -2050,10 +2056,6 @@ bool parse_as_options(int argc, char** argv, CompilerOptions& options,
             } else {
                 command.small_data_limit = limit;
             }
-            continue;
-        }
-        if (argument == "-n32") {
-            diagnostics.command_error("the n32 ABI is not supported");
             continue;
         }
         if (argument == "--fatal-warnings") {
@@ -2276,7 +2278,7 @@ void print_as_help() {
   --traditional-format  use the native embedded MIPS ELF32 layout
   --trap, --break       select traps or breakpoints for MIPS divide checks
   -G N                  maximum MIPS small common object size (default 8)
-  -32, -64              select the o32 or n64 ABI and its ELF class
+  -32, -n32, -64        select the o32, n32 or n64 ABI and its ELF class
   -EB, -EL              select big- or little-endian output
   -mFEATURE/-mno-FEATURE
                         enable or disable a registered target feature

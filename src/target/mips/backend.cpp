@@ -234,7 +234,7 @@ public:
                 "mips64 target triple; use -mabi=x, -mabi=n64, or a "
                 "mips/mipsel triple");
         }
-        if (wide_abi && !subtarget.has_feature(Feature::Mips3)) {
+        if (new_abi(subtarget) && !subtarget.has_feature(Feature::Mips3)) {
             diagnostics.command_error(
                 "the MIPS '" + std::string(subtarget.abi()) +
                 "' ABI needs the 64-bit MIPS III register file; select a "
@@ -268,7 +268,7 @@ public:
                 diagnostics.command_error(
                     "MIPS position-independent code needs -mabicalls");
             }
-            if (elf_abi_tag(subtarget.abi_info()) != ElfAbiTag::Default) {
+            if (elf_abi_tag(subtarget.abi_info()) == ElfAbiTag::Eabi32) {
                 diagnostics.command_error(
                     "-mabicalls code is not defined for the '" +
                     std::string(subtarget.abi()) + "' ABI");
@@ -307,7 +307,8 @@ public:
                 const auto& cpu = *function.target_override;
                 if (cpu.has_feature(Feature::Mips16) || cpu.has_feature(Feature::MicroMips))
                     diagnostics.error(function.location, "MIPS16 and microMIPS encodings are registered but not lowered yet");
-                else if (wide_abi && (!cpu.has_feature(Feature::Mips3) || cpu.has_feature(Feature::SingleFloat)))
+                else if ((new_abi(subtarget) && !cpu.has_feature(Feature::Mips3)) ||
+                         (wide_abi && cpu.has_feature(Feature::SingleFloat)))
                     diagnostics.error(function.location, "target disables the 64-bit register file required by the ABI");
                 else if (cpu.has_feature(Feature::FixR10000) && !cpu.has_feature(Feature::BranchLikely))
                     diagnostics.error(function.location, "-mfix-r10000 requires branch-likely instructions");

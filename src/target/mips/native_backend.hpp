@@ -27,12 +27,6 @@ namespace cross::mips {
 [[nodiscard]] native::JumpTableCosts jump_table_costs(
     const Subtarget& subtarget, const CompilerOptions& options, unsigned address_bits);
 
-// The ELF ABI tag an ABI model requests through `elf_abi_tag`, which model
-// loading checks against the target's tags. Default keeps the tag the object
-// writer derives from the triple.
-enum class ElfAbiTag : std::uint8_t { Default, Eabi32 };
-[[nodiscard]] ElfAbiTag elf_abi_tag(const AbiEntry& abi);
-
 // The SVR4 abicalls code model of a compilation (-mabicalls, which -fpic
 // and -fpie imply): none, position-independent code, which reaches every
 // symbol through the GOT, or -mno-shared code of an executable with 32-bit

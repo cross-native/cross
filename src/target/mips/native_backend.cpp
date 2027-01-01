@@ -1670,11 +1670,6 @@ PicModel pic_model(const Subtarget& subtarget, const CompilerOptions& options) {
                : PicModel::Pic;
 }
 
-ElfAbiTag elf_abi_tag(const AbiEntry& abi) {
-    return abi.elf_abi_tag == "eabi32" ? ElfAbiTag::Eabi32
-                                       : ElfAbiTag::Default;
-}
-
 native::MachineNames machine_names() {
     return {opcode_name, [](machine::PhysicalRegisterId id, machine::IntegerMode) {
                 if (id == hi_storage) return std::string("hi");

@@ -3120,13 +3120,15 @@ private:
                 return false;
             }
             if (rule.stack_low_bytes &&
-                (rule.results || std::any_of(rule.matches.begin(), rule.matches.end(),
-                    [](AbiValueKind kind) {
+                (!rule.arguments || std::any_of(rule.matches.begin(), rule.matches.end(),
+                    [&](AbiValueKind kind) {
+                        if (rule.action == AbiRuleAction::Direct &&
+                            (kind == AbiValueKind::Integer || kind == AbiValueKind::Pointer)) return false;
                         return kind != AbiValueKind::Aggregate && kind != AbiValueKind::Structure &&
                                kind != AbiValueKind::Union && kind != AbiValueKind::Array &&
                                kind != AbiValueKind::Vector && kind != AbiValueKind::Pair;
                     }))) {
-                fail(rule_line, rule_model + " uses stack_low_bytes outside record and vector arguments");
+                fail(rule_line, rule_model + " uses stack_low_bytes outside direct integer, pointer, record or vector arguments");
                 return false;
             }
             if ((!rule.merge_banks.empty() || !rule.member_banks.empty() ||

@@ -721,7 +721,8 @@ void Link::create_runtime_sections() {
     }
     const auto interp = options_.interpreter.value_or(object_.machine == riscv::em_riscv ?
         riscv::interpreter(object_.elf64, target_->output_flags()) : mips_abi && object_.elf64 ? "/lib64/ld.so.1" :
-                                                      ppc || mips_abi ? "/lib/ld.so.1" : object_.machine == arm::em_arm ?
+        mips_abi && (target_->output_flags() & mips::ef_mips_abi2) ? "/lib32/ld.so.1" :
+        ppc || mips_abi ? "/lib/ld.so.1" : object_.machine == arm::em_arm ?
         (target_->output_flags() & 0x400 ? "/lib/ld-linux-armhf.so.3" : "/lib/ld-linux.so.3") :
         object_.machine == em_aarch64
         ? "/lib/ld-linux-aarch64.so.1" : "/lib64/ld-linux-x86-64.so.2");

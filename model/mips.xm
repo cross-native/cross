@@ -1071,6 +1071,45 @@ abi "n64" {
     }
 }
 
+# The two new ABIs share the slot sequence and record rules. n32 uses
+# word pointers (sign-extended like int), and preserves the even FPRs
+# starting at f20 instead of all eight from f24.
+abi "n32" {
+    inherits = "n64";
+    aliases = ["abin32"];
+    address_bits = 32;
+    elf_abi_tag = "n32";
+    type.long = "i32";
+    type.size_t = "u32";
+    type.ptrdiff_t = "i32";
+    variadic_va_list_bytes = 4;
+    variadic_va_list_alignment = 4;
+    call_clobbers = [
+        "at", "v0", "v1", "a0", "a1", "a2", "a3",
+        "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7",
+        "t8", "t9", "k0", "k1", "ra", "hi", "lo", "hi1", "lo1", "sa",
+        "f0", "f1", "f2", "f3", "f4", "f5", "f6", "f7",
+        "f8", "f9", "f10", "f11", "f12", "f13", "f14", "f15",
+        "f16", "f17", "f18", "f19", "f21", "f23", "f25", "f27", "f29", "f31",
+        "memory"
+    ];
+    # GCC stores the low word of an eight-byte stack slot. In a
+    # register it sign-extends the word, even for unsigned int.
+    remove rule "integer-narrow";
+    rule "integer-word" {
+        match = ["integer", "pointer"];
+        action = "direct";
+        bank = "integer";
+        min_bits = 1;
+        max_bits = 32;
+        carrier_bits = 32;
+        promotion = "type";
+        extension = "sign";
+        stack_low_bytes = true;
+        requires_features = ["mips3"];
+    }
+}
+
 # MIPS EABI32 keeps integer and floating argument allocation independent.
 # This is the ABI used by the PSPDEV Allegrex toolchain.  Feature-dependent
 # rules also describe ordinary double-float EABI targets without giving the
@@ -3022,6 +3061,20 @@ profile "mips64el-n64" {
     target = "mips64el-unknown-elf";
 }
 
+profile "mips64-n32" {
+    inherits = "mips-elf";
+    default_for = ["mips64-unknown-linux-gnuabin32", "mips64-linux-gnuabin32"];
+    target = "mips64-unknown-linux-gnuabin32";
+    abi = "n32";
+    m.arch = "mips64r2";
+}
+
+profile "mips64el-n32" {
+    inherits = "mips64-n32";
+    default_for = ["mips64el-unknown-linux-gnuabin32", "mips64el-linux-gnuabin32"];
+    target = "mips64el-unknown-linux-gnuabin32";
+}
+
 profile "vr4300-x64" {
     inherits = "vr4300-o32";
     abi = "x64";
@@ -3054,6 +3107,13 @@ profile "ps2-ee" {
     abi = "o32";
     m.arch = "r5900";
     m.tune = "r5900";
+}
+
+profile "ps2-n32" {
+    inherits = "ps2-ee";
+    default_for = ["mips64r5900el-ps2-elf"];
+    target = "mips64r5900el-ps2-elf";
+    abi = "n32";
 }
 
 profile "psp-allegrex" {

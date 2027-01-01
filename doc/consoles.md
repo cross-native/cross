@@ -412,12 +412,54 @@ untouched by ordinary vector selection.
 
 ## PlayStation 2
 
-Use `-mprofile=ps2-ee` for little-endian R5900 ELF with the o32 ABI.
+Use `-mprofile=ps2-n32` or `-target mips64r5900el-ps2-elf` to link
+with the Emotion Engine libraries of ps2sdk built for n32. For an o32
+library use `-mprofile=ps2-ee`. Both produce little-endian ELF32 for
+the R5900. Check a library with `readelf -hA`. The header flags show
+`abi2` for n32 or `o32` for o32. The FP ABI tells you which floating-point
+options to use.
+
 The default uses software floating point. For programs that accept the
 Emotion Engine's arithmetic, pass `-mnon-ieee-float` to all compilations
 and assembly steps, or put `m.non-ieee-float = true;` in a derived profile.
 This selects the single-precision hardware ABI. Keep the software ABI
 for code that needs IEEE arithmetic. Use matching libraries for each ABI.
+
+For example, save this as `sum.x`. The C caller passes a four-byte
+pointer and an element count. The result occupies one 64-bit register.
+
+```text
+global i64 sum(const i32 *p, u32 n) {
+    i64 total = 0;
+    for (u32 i = 0; i < n; ++i) total += p[i];
+    return total;
+}
+```
+
+Save the caller as `main.c`.
+
+```c
+extern long long sum(const int *, unsigned);
+
+int main(void) {
+    const int values[] = { 17, -3, 28 };
+    return sum(values, 3) != 42;
+}
+```
+
+Build a relocatable object for an SDK project using software floating
+point. Here `cc` and `ld` are the Cross tools.
+
+```sh
+cc -mprofile=ps2-n32 -O2 -c sum.x -o sum.o
+mips64r5900el-ps2-elf-gcc -mabi=n32 -msoft-float -G0 -O2 -c main.c -o main.o
+ld -r main.o sum.o -o program.o
+```
+
+Use `program.o` in the SDK link with the usual startup object, linker
+script and libraries. For single-precision libraries add
+`-mnon-ieee-float` to the Cross command and replace `-msoft-float`
+with `-msingle-float` on the GCC command.
 
 The assembler accepts the multimedia operations on the usual integer
 registers. Use `lq` and `sq` only at 16-byte aligned addresses. Both

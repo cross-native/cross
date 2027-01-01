@@ -69,10 +69,10 @@ the model's CPU of that name, dropping a CPU extension such as Allegrex's,
 and also sets 64-bit general and floating-point registers for a 64-bit ISA
 and 64-bit floating-point registers for Release 6;
 the PIC directives do nothing outside SVR4 PIC code, `.cpload` and
-`.cprestore` nothing in ELF64 objects, and `.cpsetup`, `.cplocal`, and
-`.cpreturn` nothing in ELF32 ones; and `.gpword` and `.gpdword` give plain
+`.cprestore` nothing in n32 or n64 objects, and `.cpsetup`, `.cplocal`, and
+`.cpreturn` nothing in o32 ones; and `.gpword` and `.gpdword` give plain
 words outside SVR4 PIC code. In o32, `.cprestore` accepts a word-sized
-stack offset and the PIC call reload uses the same offset. In n64,
+stack offset and the PIC call reload uses the same offset. In n32 and n64,
 `.cpsetup` saves the selected gp register on the stack or in another register
 and `.cpreturn` restores it. With `-mno-shared` and `-msym32`
 (`.set sym32`), `.cpsetup` initializes gp from `__gnu_local_gp`.
@@ -118,7 +118,7 @@ no register mask, but not in arithmetic. The relocation operators are
 operators `%got`, `%call16`, `%got_disp`, `%got_page`, `%got_ofst`,
 `%got_hi`, `%got_lo`, `%call_hi`, and `%call_lo`; the TLS operators
 `%gottprel`, `%tprel_hi`, `%tprel_lo`, `%tlsgd`, `%tlsldm`, `%dtprel_hi`, and
-`%dtprel_lo`; and n64's `%hi(%neg(%gp_rel(SYMBOL)))` and `%lo` form. Labels
+`%dtprel_lo`; and the n32 and n64 `%hi(%neg(%gp_rel(SYMBOL)))` and `%lo` form. Labels
 in TLS sections are TLS symbols. The shipped macros are
 `li` and `dli`, expanded as GNU as expands 32-bit values (a `li` value that
 only layout settles becomes one `addiu`, whose immediate must then fit),
@@ -186,9 +186,11 @@ addend encodes the rounded high half of the selected low relocation’s addend.
 
 ### MIPS objects
 
-Objects carry ELF header flags, `.MIPS.abiflags`, unloaded `.reginfo`
+Objects carry ELF header flags, `.MIPS.abiflags`, `.reginfo`
 (ELF32) or `.MIPS.options` (ELF64), one `.pdr` record per `.end`, and the
-floating-point ABI in `.gnu.attributes`.
+floating-point ABI in `.gnu.attributes`. For n32, `.reginfo` is allocated
+and the header carries `EF_MIPS_ABI2`. Use `$a4` through `$a7` for
+registers 8–11 and `$t0` through `$t3` for 12–15 in both n32 and n64.
 
 - `.half`, `.word`, `.dword`, `.float`, `.double` and `.align` align
   the value and move preceding labels with it. `.align 0` disables
@@ -205,7 +207,7 @@ floating-point ABI in `.gnu.attributes`.
   and size unless it sets its own. The first `.file` gives the file
   symbol. Without `.loc` it produces no line table.
 - `.2byte` or `.half` of a symbol is an error under o32 and uses
-  `R_MIPS_REL16` under n64. Release 6 retains relocations for all
+  `R_MIPS_REL16` under n32 and n64. Release 6 retains relocations for all
   PC-relative fields, including local branches.
 
 Three differences from GNU as affect hand-written assembly. CPU interlocks

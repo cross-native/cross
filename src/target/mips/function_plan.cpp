@@ -299,6 +299,8 @@ mir::ManagedAssembly FunctionPlanner::run(
     // SVR4 abicalls code: EF_MIPS_PIC and EF_MIPS_CPIC, as GNU as and
     // LLVM MC set them for both directives.
     if (pic_ != PicModel::None) result.header += ".abicalls\n.option pic2\n";
+    if (elf_abi_tag(subtarget_.abi_info()) == ElfAbiTag::N32)
+        result.header += ".section .mdebug.abiN32\n.previous\n";
     if (elf_abi_tag(subtarget_.abi_info()) == ElfAbiTag::Eabi32) {
         // GNU MIPS linkers use this conventional empty marker in addition
         // to EF_MIPS_ABI_EABI32.
@@ -543,7 +545,7 @@ bool FunctionPlanner::prepare_function(machine::Function& function) {
                                "under -mabicalls");
             return false;
         }
-        if (plan_.gp_after_prologue && !wide_addresses_) {
+        if (plan_.gp_after_prologue && !new_abi(subtarget_)) {
             diagnostics_.error(function.location,
                                "the ABI preserves $gp, which -mabicalls code with 32-bit "
                                "addresses sets up at entry");

@@ -30,6 +30,20 @@ enum class Feature : std::uint16_t {
     return {};
 }
 
+// The new MIPS object conventions use RELA, a common GPR spelling and
+// a function-relative GOT setup at either address width.
+enum class ElfAbiTag : std::uint8_t { Default, Eabi32, N32 };
+
+inline ElfAbiTag elf_abi_tag(const AbiEntry& abi) {
+    if (abi.elf_abi_tag == "n32") return ElfAbiTag::N32;
+    if (abi.elf_abi_tag == "eabi32") return ElfAbiTag::Eabi32;
+    return ElfAbiTag::Default;
+}
+
+inline bool new_abi(const Subtarget& cpu) {
+    return cpu.abi_info().address_bits == 64 || elf_abi_tag(cpu.abi_info()) == ElfAbiTag::N32;
+}
+
 // The ABI bank can use words even on a CPU that has doubleword GPRs.
 inline unsigned abi_gpr_bits(const AbiEntry& abi) {
     for (const auto& bank : abi.banks) {
