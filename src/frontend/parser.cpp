@@ -122,6 +122,7 @@ bool visit_captured_type_errors(const TypePtr& type, SyntaxExecution* execution,
         pending.push_back(next->pointee);
         pending.push_back(next->element);
         expressions.push_back(next->array_bound.get());
+        expressions.push_back(next->rare->typeof_operand.get());
         expressions.push_back(next->rare->vector_bound.get());
         if (next->function) {
             pending.push_back(next->function->result);
@@ -2605,7 +2606,7 @@ void Parser::apply_type_attribute(
             reject(attribute.location, "a type has at most one vector type attribute");
             return;
         }
-        if (type->kind != Type::Kind::Generic &&
+        if (type->kind != Type::Kind::Generic && type->kind != Type::Kind::Typeof &&
             ((!is_integer(type) && !is_floating(type)) || type->is_atomic ||
             type->builtin == BuiltinType::Bool || type->builtin == BuiltinType::F80 ||
             type->builtin == BuiltinType::F128 || type->builtin == BuiltinType::Fptr)) {
@@ -2632,7 +2633,7 @@ void Parser::apply_type_attribute(
             return;
         }
         std::uint64_t lanes = amount;
-        if (type->kind == Type::Kind::Generic) lanes = 0;
+        if (type->kind == Type::Kind::Generic || type->kind == Type::Kind::Typeof) lanes = 0;
         else if (attribute.name == "vector_size" && literal) {
             auto element_bits = type_bits(type);
             if (type->kind == Type::Kind::Builtin &&
@@ -3189,6 +3190,7 @@ std::shared_ptr<const CarriedDefinitions> Parser::block_definitions(const TypePt
         types.push_back(next->pointee);
         types.push_back(next->element);
         expressions.push_back(next->array_bound.get());
+        expressions.push_back(next->rare->typeof_operand.get());
         expressions.push_back(next->rare->vector_bound.get());
         if (next->function) {
             types.push_back(next->function->result);
@@ -3601,7 +3603,7 @@ EvaluationTask<bool> Parser::type_start_async(TypeProbe probe) {
            token.is("$::meta::context") || token.is("$::meta::type") ||
            token.is("$::meta::bytes") || token.is("$::meta::buffer") ||
            token.is("$::meta::call") ||
-           token.is("restrict") || token.is("enum") ||
+           token.is("restrict") || token.is("enum") || token.is("typeof") ||
            token.is("struct") || token.is("union") ||
            builtin_kind(token.text).has_value() ||
            std::find(active_generic_types_.begin(), active_generic_types_.end(),
@@ -3797,6 +3799,25 @@ EvaluationTask<TypePtr> Parser::parse_type_async(bool record_specifiers,
                     }
                 }
             }
+        } else if ((co_await consume_async("typeof"))) {
+            co_await expect_async("(", "after typeof");
+            type = std::make_shared<Type>();
+            type->kind = Type::Kind::Typeof;
+            const auto location = (co_await current_async()).location;
+            type->rare.edit().typeof_location = location;
+            if (parsing_public_fragment_ && macro_start()) throw DeferredNameRecognition{};
+            if (co_await type_start_async(TypeProbe::ExpressionAlternative)) {
+                ProductionScope type_name(*this, SyntaxProduction::TypeName);
+                std::optional<std::string> name;
+                auto operand = co_await parse_type_async();
+                if (operand) type->element = co_await parse_declarator_async(
+                    std::move(operand), name, DeclaratorContext::TypeName);
+                if (name) diagnostics_.error(location, "a typeof type name cannot declare an object");
+            } else {
+                type->rare.edit().typeof_operand = co_await parse_expression_async();
+                header_type_bounds_.insert(type->rare->typeof_operand.get());
+            }
+            co_await expect_async(")", "after typeof operand");
         } else if ((co_await current_async()).is("$::meta::context")) {
             type = context_type();
             type->is_const = is_const;
@@ -4244,7 +4265,7 @@ EvaluationTask<TypePtr> Parser::parse_type_async(bool record_specifiers,
     type->is_const = type->is_const || is_const;
     type->is_volatile = type->is_volatile || is_volatile;
     type->is_restrict = type->is_restrict || is_restrict;
-    if (type->is_restrict && type->kind != Type::Kind::Pointer) {
+    if (type->is_restrict && type->kind != Type::Kind::Pointer && type->kind != Type::Kind::Typeof) {
         type_error(type, restrict_location.value_or((co_await current_async()).location),
                            "restrict qualifier requires a pointer type");
     }
@@ -4369,6 +4390,14 @@ EvaluationTask<std::vector<std::string>> Parser::preview_generic_types_async(boo
             tokens_[cursor].is("{") || tokens_[cursor].is("=") ||
             tokens_[cursor].is(",") || tokens_[cursor].is("$::static_assert") ||
             tokens_[cursor].is("$::eval")) break;
+        if (tokens_[cursor].is("typeof")) {
+            if (cursor + 1 >= tokens_.size() || !tokens_[cursor + 1].is("(")) break;
+            const auto end = co_await group_end_async(cursor + 1);
+            if (!end) break;
+            cursor = *end;
+            have_type = true;
+            continue;
+        }
         if (tokens_[cursor].is("struct") || tokens_[cursor].is("union") ||
             tokens_[cursor].is("enum")) {
             // A written tag definition is part of the result specifier, not
@@ -4573,7 +4602,7 @@ Parser::parse_angle_generic_parameters_impl_async() {
             // A type-parameter-typed value is checked for each instance.
             if (value_type && !is_integer(value_type) &&
                 value_type->kind != Type::Kind::Pointer &&
-                value_type->kind != Type::Kind::Generic &&
+                value_type->kind != Type::Kind::Generic && value_type->kind != Type::Kind::Typeof &&
                 !(value_type->kind == Type::Kind::Builtin &&
                   value_type->builtin == BuiltinType::Label))
                 diagnostics_.error(location,
@@ -5148,10 +5177,32 @@ EvaluationTask<TypePtr> Parser::parse_array_suffix_async(
     co_return element;
 }
 
+void apply_function_signature(FunctionDecl& function, const FunctionType& signature) {
+    const auto location = function.location;
+    function.parameters = signature.parameters;
+    function.variadic = signature.variadic;
+    function.result_location = signature.result_location;
+    if (!signature.abi.empty() && !function.attribute("abi")) {
+        function.attributes.push_back(
+            {"abi", {"\"" + signature.abi + "\""}, location});
+    }
+    if (!function.attribute("clobber")) {
+        for (const auto& resource : signature.clobbers)
+            function.attributes.push_back(
+                {"clobber", {"\"" + resource + "\""}, location});
+    }
+    if (signature.stack_cleanup &&
+        !function.attribute("stack_cleanup")) {
+        function.attributes.push_back(
+            {"stack_cleanup", {"\"" + *signature.stack_cleanup + "\""},
+             location});
+    }
+}
+
 // Each unit owns its file-scope aliases and tags. Check ordinary names
 // after splices have placed their declarations in the destination unit.
 // Same-kind redeclarations still go through their compatibility checks.
-static void check_ordinary_names(const Program& program, Diagnostics& diagnostics) {
+void check_ordinary_names(const Program& program, Diagnostics& diagnostics) {
     struct Declaration {
         std::string_view kind;
         SourceLocation location;
@@ -5202,7 +5253,11 @@ EvaluationTask<Program> Parser::parse_async() {
     drain_pending_tags(program);
     program.static_assertions = std::move(static_assertions_);
     program.required_types = std::move(required_types_);
-    if (diagnostics_.errors() == 0) check_ordinary_names(program, diagnostics_);
+    // A declaration with no derived declarator can still name a function.
+    // Defer name conflicts until those declarations have been classified.
+    if (diagnostics_.errors() == 0 && std::ranges::none_of(program.objects, [](const auto& object) {
+            return object->type->kind == Type::Kind::Typeof;
+        })) check_ordinary_names(program, diagnostics_);
     if (syntax_ && diagnostics_.errors() == 0)
         (void)co_await syntax_->execution()->validate_functions_async();
     co_return program;
@@ -5311,7 +5366,9 @@ AliasDefinitionPtr Parser::register_typedef(SourceLocation location, std::string
     }
     for (const auto& attribute : attributes) {
         if (attribute.name != "byte_order") continue;
-        if (type->kind != Type::Kind::Builtin || !type->nominal_key().empty() ||
+        if (type->kind == Type::Kind::Typeof) {
+            type->byte_order = parse_byte_order(attribute);
+        } else if (type->kind != Type::Kind::Builtin || !type->nominal_key().empty() ||
             (!is_integer(type) && !is_floating(type))) {
             type_error(type, attribute.location, "byte_order requires an integer or floating typedef");
         } else if (const auto order = parse_byte_order(attribute); order && byte_order_scalar(*type)) {
@@ -7214,24 +7271,7 @@ Parser::parse_function_async(std::size_t header_first, SourceLocation location, 
     function->inline_hint = inline_hint;
     function->attributes = std::move(attributes);
     if (signature) {
-        function->parameters = signature->parameters;
-        function->variadic = signature->variadic;
-        function->result_location = signature->result_location;
-        if (!signature->abi.empty() && !function->attribute("abi")) {
-            function->attributes.push_back(
-                {"abi", {"\"" + signature->abi + "\""}, location});
-        }
-        if (!function->attribute("clobber")) {
-            for (const auto& resource : signature->clobbers)
-                function->attributes.push_back(
-                    {"clobber", {"\"" + resource + "\""}, location});
-        }
-        if (signature->stack_cleanup &&
-            !function->attribute("stack_cleanup")) {
-            function->attributes.push_back(
-                {"stack_cleanup", {"\"" + *signature->stack_cleanup + "\""},
-                 location});
-        }
+        apply_function_signature(*function, *signature);
     } else {
         (co_await expect_async("("));
         co_await parse_parameter_list_async(function->parameters, function->variadic);
@@ -7345,6 +7385,11 @@ Parser::parse_function_async(std::size_t header_first, SourceLocation location, 
         if (!type) return;
         if (!bound_types.insert(type.get()).second) return;
         bind_generic_type(*type, function->generic_parameters);
+        if (type->rare->typeof_operand && header_type_bounds_.contains(type->rare->typeof_operand.get())) {
+            auto expression = copy_expression(*type->rare->typeof_operand);
+            bind_attribute_name(bind_attribute_name, *expression);
+            type->rare.edit().typeof_operand = std::move(expression);
+        }
         if (type->rare->vector_bound && header_type_bounds_.contains(type->rare->vector_bound.get())) {
             auto expression = copy_expression(*type->rare->vector_bound);
             bind_attribute_name(bind_attribute_name, *expression);
@@ -7612,6 +7657,8 @@ Parser::parse_local_declaration_async(std::vector<Attribute> attributes,
             diagnostics_.error(declaration.location,
                                "an omitted array bound requires an eligible initializer");
         }
+        if (syntax_ && !parsing_public_fragment_ && !preparing_header_)
+            syntax_->execution()->publish_local_type(declaration);
         result->statements.push_back(std::move(statement));
     } while ((co_await consume_async(",")));
     list.finish();

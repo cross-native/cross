@@ -26,7 +26,7 @@ static $::meta::tokens swap($::meta::tokens input) {
     $::meta::tokens right = $::meta::at(input, 2);
     $::meta::tokens temp = $::meta::gensym("temp");
     return $::quote {
-        u32 $::unquote(temp) = $::unquote(left);
+        typeof($::unquote(left)) $::unquote(temp) = $::unquote(left);
         $::unquote(left) = $::unquote(right);
         $::unquote(right) = $::unquote(temp);
     };
@@ -119,6 +119,29 @@ taken from the macro's input are resolved at the invocation, and tokens
 written in a quote where the quote is. A record is complete for a query if it
 is complete where the expansion runs, so a macro invoked after a definition,
 including a block-scope one, can inspect it.
+
+To inspect an expression, quote a `typeof` type name around the input.
+The caller's names keep their bindings. The following macro returns a type
+that can be used in a declaration. The increment appears only in the
+unevaluated operand, so `index` stays zero.
+
+```x
+[[macro]]
+static $::meta::tokens element_type($::meta::tokens input) {
+    $::meta::type t = $::meta::type($::quote { typeof($::unquote(input)) });
+    return $::meta::type_tokens(t);
+}
+
+global u16 read_first(u16 *items) {
+    uptr index = 0;
+    element_type!(items[index++]) first = items[index];
+    return first;
+}
+```
+
+When the macro only needs a temporary, put `typeof` directly in the output
+as in [the swap example](#procedural-macros). Use reflection when the macro
+itself needs to inspect the type.
 
 | Operation | Result |
 | --- | --- |

@@ -10,7 +10,7 @@
 namespace cross {
 
 inline const char* vector_element_error(const TypePtr& element) {
-    if (element && element->kind == Type::Kind::Generic) return nullptr;
+    if (element && (element->kind == Type::Kind::Generic || element->kind == Type::Kind::Typeof)) return nullptr;
     if (!element || (!is_integer(element) && !is_floating(element)) || element->is_atomic ||
         element->builtin == BuiltinType::Bool || element->builtin == BuiltinType::F80 ||
         element->builtin == BuiltinType::F128 || element->builtin == BuiltinType::Fptr)

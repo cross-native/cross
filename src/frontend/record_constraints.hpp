@@ -152,7 +152,8 @@ inline std::optional<RecordSourceError> record_source_error(const RecordDecl& so
             }
         }
         if (member.bit_width) {
-            if (!member.type || (!is_integer(member.type) && member.type->kind != Type::Kind::Generic))
+            if (!member.type || (!is_integer(member.type) && member.type->kind != Type::Kind::Generic &&
+                                 member.type->kind != Type::Kind::Typeof))
                 return error("bit-field base type must be bool, an integer, or an enumeration");
             if (member.type->is_atomic) return error("a bit-field cannot have atomic type");
             if (member.type->alignment || !member.type->rare->alignment_requests.empty())

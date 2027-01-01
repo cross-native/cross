@@ -213,7 +213,7 @@ EvaluationTask<bool> prepare_inferred_array_async(VariableDecl& declaration, Pro
     co_return true;
 }
 
-EvaluationTask<void> normalize_automatic_array_bound_async(VariableDecl& declaration, FunctionDecl* caller,
+EvaluationTask<void> normalize_automatic_array_bound_async(VariableDecl& declaration, const FunctionDecl* caller,
     Program& program, Diagnostics& diagnostics,
     std::span<const std::pair<NameKey, TypePtr>> local_types) {
     if (!declaration.dynamic_array_bound || !declaration.type ||

@@ -89,6 +89,7 @@ void type_storage(const TypePtr& root, Add&& add, Name&& name, const bool& over_
         pending.push_back(next->pointee);
         pending.push_back(next->element);
         expressions.push_back(next->array_bound.get());
+        expressions.push_back(next->rare->typeof_operand.get());
         expressions.push_back(next->rare->vector_bound.get());
         if (next->function) {
             add(96); name(next->function->abi);

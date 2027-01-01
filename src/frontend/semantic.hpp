@@ -28,6 +28,8 @@ std::unique_ptr<Expr> copy_expression(const Expr& source);
 // inspection. Attribute spellings are contextual and therefore omit "$::".
 std::span<const std::string_view> core_attribute_names();
 bool is_known_attribute(std::string_view name);
+void apply_function_signature(FunctionDecl& function, const FunctionType& signature);
+void check_ordinary_names(const Program& program, Diagnostics& diagnostics);
 bool same_function_entity(const FunctionDecl& left, const FunctionDecl& right);
 // Expansion declarations use ordinary source attribute constraints before
 // registration, including when the expansion is never invoked.
@@ -78,6 +80,9 @@ public:
     ~ExpansionSemantics();
     std::unique_ptr<FunctionDecl> prepare(const FunctionDecl& function);
     ContinuationTask<std::unique_ptr<FunctionDecl>> prepare_async(const FunctionDecl& function);
+    TypePtr local_type(const VariableDecl& local) const;
+    ContinuationTask<bool> prepare_type_async(TypePtr type, SourceLocation location,
+        std::vector<std::pair<NameKey, TypePtr>> locals);
     bool validate_source(const FunctionDecl& function);
     ContinuationTask<bool> validate_source_async(const FunctionDecl& function);
     bool validate_assertions();

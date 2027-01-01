@@ -27,8 +27,8 @@ The keywords are:
 ```text
 bool break case const continue default do else enum f32 f64 f80 f128 for fptr
 global goto i8 i16 i32 i64 i128 if in inline inout iptr label namespace out
-register restrict return sizeof stack static struct switch syntax typedef u8
-u16 u32 u64 union u128 uptr using void volatile while
+register restrict return sizeof stack static struct switch syntax typedef typeof
+u8 u16 u32 u64 union u128 uptr using void volatile while
 ```
 
 A keyword cannot name anything a program declares, and neither can `_`,
@@ -289,6 +289,24 @@ $::static_assert(sizeof(flat_word) == 4, "flat32 stores four bytes");
 
 See [Compiler models](models.md#address-space-entries) for how to declare
 a space with a constant base or a global pointer object.
+
+### Naming an expression's type
+
+Use `typeof(expr)` wherever you would use a typedef name. It checks the
+expression without evaluating it. For example, `typeof(a[i++]) item` leaves
+`i` alone. You can also write a type name inside the parentheses.
+
+```x
+static u16 samples[8] = {1, 2};
+typedef typeof(samples) block;           // u16[8]
+static typeof(samples[0]) first = 1;     // u16
+static const typeof(first) *p = &first;
+```
+
+An object keeps its qualifiers and an array keeps its bound. A function
+keeps its ABI, so `typeof(f) *callback = f` declares a function pointer.
+For a bit-field, use `typeof(+s.f)` to get the promoted type or cast to the
+type you want. A void expression or an incomplete type is allowed.
 
 ## Declarations and linkage
 
@@ -1013,6 +1031,34 @@ Deduction requires every use of a type parameter to agree exactly: there is no
 conversion, ranking, or default argument. `name::<u64>` is an unambiguous
 alternative spelling of `name<u64>`. Each argument list produces one instance,
 whose default link name is `name::<u64>`.
+
+An occurrence inside `typeof` does not deduce a type. For example, in
+`T pick<T>(T x, typeof(x) y)` the first argument determines `T` and the second
+converts to that type. The compiler resolves the operand for each instance.
+
+Prefer a generic function for ordinary values, especially when an argument
+has side effects. A macro can work directly on the caller's declarations.
+This swap macro takes two simple variable names of the same assignable type.
+It repeats both names, so use the generic form for indexed expressions.
+
+```x
+static void swap<T>(inout T a, inout T b) {
+    T temp = a;
+    a = b;
+    b = temp;
+}
+
+#define SWAP(a, b) do { typeof(a) swap_temp = (a); (a) = (b); (b) = swap_temp; } while (0)
+
+global void sort_pair(u32 *p) {
+    if (p[0] > p[1]) swap(p[0], p[1]);
+}
+
+global u32 smaller(u32 a, u32 b) {
+    if (a > b) SWAP(a, b);
+    return a;
+}
+```
 
 A record, union, or enumeration defined in a generic function's header belongs
 to that function: each instance has its own type, and the tag and enumerators

@@ -74,6 +74,7 @@ struct GenericExpansionState : FunctionBindings {
     // Objects whose type bounds and initializer are rewritten (true) or
     // being rewritten (false).
     std::unordered_map<const ObjectDecl*, bool> prepared_objects;
+    std::unordered_set<const Type*> resolving_queries;
     unsigned depth{};
     GenericPointerResolver pointer_resolver;
     GenericAbiCanonicalizer canonical_abi;
@@ -139,6 +140,9 @@ TypePtr source_function_type(const FunctionDecl& function,
 bool validate_generic_redeclarations(const Program& program,
                                      GenericExpansionState& state,
                                      Diagnostics& diagnostics);
+
+EvaluationTask<void> rewrite_generic_type_bounds_async(TypePtr type, const FunctionDecl* caller, Program& program,
+    Diagnostics& diagnostics, GenericExpansionState& state, std::string_view mangling, SourceLocation location = {});
 
 EvaluationTask<void> rewrite_generic_expr_async(std::unique_ptr<Expr>& expression,
     const FunctionDecl* caller, Program& program, Diagnostics& diagnostics,

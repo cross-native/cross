@@ -67,6 +67,14 @@ ContinuationTask<TypePtr> clone_type_async(const TypePtr& source,
         result = source->nominal_key().empty()
                      ? builtin_type(source->builtin)
                      : enum_type(source->nominal_name, source->builtin);
+    } else if (source->kind == Type::Kind::Typeof) {
+        result = std::make_shared<Type>();
+        result->kind = Type::Kind::Typeof;
+        result->rare.edit().typeof_location = source->rare->typeof_location;
+        if (source->rare->typeof_operand)
+            result->rare.edit().typeof_operand = co_await clone_expr_async(
+                *source->rare->typeof_operand, substitutions, values);
+        else result->element = co_await clone_type_async(source->element, substitutions, values);
     } else if (source->kind == Type::Kind::Pointer) {
         result = pointer_type(co_await clone_type_async(source->pointee, substitutions, values));
     } else if (source->kind == Type::Kind::Function && source->function) {
@@ -95,6 +103,8 @@ ContinuationTask<TypePtr> clone_type_async(const TypePtr& source,
         result = array_type(co_await clone_type_async(source->element, substitutions, values),
                             source->lanes);
         result->array_extent_dependency = source->array_extent_dependency;
+        if (source->rare->extent_owner)
+            result->rare.edit().extent_owner = co_await clone_expr_async(*source->rare->extent_owner, substitutions, values);
         if (source->array_bound)
             result->array_bound = co_await clone_expr_async(*source->array_bound, substitutions, values);
     } else if (source->kind == Type::Kind::Record) {

@@ -29,6 +29,8 @@ private:
         release.take(node.element);
         release.take(node.array_bound);
         if (auto* rare = node.rare.get()) {
+            release.take(rare->typeof_operand);
+            release.take(rare->extent_owner);
             release.take(rare->vector_bound);
             for (auto& request : rare->alignment_requests) release.take(request);
         }
@@ -191,7 +193,7 @@ bool has_pending_type_bound(const TypePtr& type) {
             (next->kind == Type::Kind::Array && !next->lanes &&
              next->array_extent_dependency == Type::ArrayExtentDependency::ExpansionContext) ||
             deferred_vector_extent(next) || !next->rare->alignment_requests.empty() ||
-            next->kind == Type::Kind::Generic) return true;
+            next->kind == Type::Kind::Generic || next->kind == Type::Kind::Typeof) return true;
         // Written values of a generic record use compare only once evaluated.
         if (next->nominal_arguments && !next->nominal_arguments->normalized)
             for (const auto& item : next->nominal_arguments->items) {
@@ -239,7 +241,7 @@ std::span<const std::string_view> core_keyword_names() {
         "enum", "f32", "f64", "f80", "f128", "for", "fptr", "global", "goto",
         "i8", "i16", "i32", "i64", "i128", "if", "in", "inline", "inout", "iptr",
         "label", "namespace", "out", "register", "restrict", "return", "sizeof",
-        "stack", "static", "struct", "switch", "syntax", "typedef", "u8", "u16",
+        "stack", "static", "struct", "switch", "syntax", "typedef", "typeof", "u8", "u16",
         "u32", "u64", "union", "u128", "uptr", "using", "void", "volatile", "while"
     };
     return names;
@@ -578,6 +580,7 @@ std::string type_name(const TypePtr& type) {
             result += " [[stack_cleanup(\"" + *signature.stack_cleanup + "\")]]";
         return prefix + result;
     }
+    if (type->kind == Type::Kind::Typeof) return prefix + "typeof(...)";
     if (type->kind == Type::Kind::Generic) return prefix + type->rare->generic_name;
     if (type->kind == Type::Kind::Vector) {
         return prefix + (type->scalable ? "scalable_vector<" : "vector<") +
@@ -717,6 +720,11 @@ static bool same_type_impl(const TypePtr& left, const TypePtr& right,
     const auto same = [&](const TypePtr& a, const TypePtr& b) {
         return same_type_impl(a, b, mode, pending_extent);
     };
+    if (left && right && (left->kind == Type::Kind::Typeof || right->kind == Type::Kind::Typeof)) {
+        if (mode == TypeComparisonMode::Exact) return left == right;
+        pending_extent = true;
+        return true;
+    }
     if (!left || !right || left->kind != right->kind || left->is_const != right->is_const ||
         left->is_volatile != right->is_volatile ||
         left->is_restrict != right->is_restrict ||

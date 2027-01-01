@@ -229,6 +229,7 @@ public:
     std::vector<Token> prepare(const SourceFile& source);
     bool validate_functions();
     ContinuationTask<bool> validate_functions_async();
+    void publish_local_type(const VariableDecl& local);
     void publish_declarations(Program& program,
         std::span<const RecordDecl> pending_records = {},
         std::span<const EnumDecl> pending_enumerations = {});
@@ -325,6 +326,9 @@ private:
     std::unique_ptr<ExpansionSemantics> semantics_;
     std::unordered_set<const FunctionDecl*> published_functions_;
     std::unordered_set<const ObjectDecl*> published_objects_;
+    // A macro runs while its caller's body is still being parsed. Its local
+    // bindings can supply types, never runtime values, to reflection.
+    std::unordered_map<const ValuePlacementIdentity*, TypePtr> local_types_;
     std::unordered_map<NominalTypeKey, bool, NominalTypeKeyHash> published_records_;
     std::unordered_set<NominalTypeKey, NominalTypeKeyHash> published_enumerations_;
     std::uint64_t work_{};

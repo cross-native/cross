@@ -53,6 +53,7 @@ struct Type {
         Builtin,
         Pointer,
         Generic,
+        Typeof,
         Vector,
         Array,
         Record,
@@ -117,6 +118,11 @@ struct Type {
     // generic address space; the source location supports target diagnostics.
     std::uint32_t address_space{};
     struct RareMembers {
+        // A type query retains either its expression or a type name (element).
+        std::shared_ptr<const Expr> typeof_operand;
+        SourceLocation typeof_location;
+        // A variable-length array's extent can be read from its lexical owner.
+        std::shared_ptr<const Expr> extent_owner;
         // The use of a generic parameter.
         std::string generic_name;
         SourceLocation generic_location;

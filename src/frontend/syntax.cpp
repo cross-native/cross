@@ -282,7 +282,7 @@ public:
             for (const auto spelling : {"void", "bool", "i8", "i16", "i32", "i64", "i128", "iptr",
                                        "u8", "u16", "u32", "u64", "u128", "uptr", "f32", "f64",
                                        "f80", "f128", "fptr", "label", "const", "volatile", "restrict",
-                                       "struct", "union", "enum"})
+                                       "struct", "union", "enum", "typeof"})
                 current.exact.push_back({TokenKind::Identifier, spelling});
             current.exact.push_back({TokenKind::Punctuator, "[["});
         };
@@ -490,6 +490,11 @@ SyntaxExecution::SyntaxExecution(SourceManager& sources, Diagnostics& diagnostic
 
 std::vector<Token> SyntaxExecution::prepare(const SourceFile& source) {
     return Lexer(source, diagnostics_).lex();
+}
+
+void SyntaxExecution::publish_local_type(const VariableDecl& local) {
+    if (parser_expansion_ && local.type && local.binding.placement)
+        local_types_[local.binding.placement.get()] = semantics_->local_type(local);
 }
 
 void SyntaxExecution::publish_declarations(Program& program,
@@ -981,7 +986,22 @@ ContinuationTask<TypePtr> SyntaxExecution::parse_type_async(const TokenSequence&
     // Parse errors become one evaluation error at the operation.
     std::ostringstream output;
     Diagnostics quiet(output);
-    co_return co_await Parser::parse_type_tokens_async(std::move(tokens), std::move(context), quiet);
+    auto type = co_await Parser::parse_type_tokens_async(std::move(tokens), context, quiet);
+    if (!type || !has_pending_type_bound(type)) co_return type;
+    const auto& environment = *context->parse_environment;
+    std::vector<std::pair<NameKey, TypePtr>> locals;
+    for (const auto& parameter : environment.parameters)
+        locals.emplace_back(name_key(parameter), copy_type(parameter.type));
+    for (const auto& scope : environment.values)
+        for (const auto& [name, binding] : scope) {
+            const auto found = local_types_.find(binding.placement.get());
+            if (found == local_types_.end()) continue;
+            auto key = name;
+            key.bind(binding);
+            locals.emplace_back(std::move(key), copy_type(found->second));
+        }
+    if (!(co_await semantics_->prepare_type_async(type, location, std::move(locals)))) co_return {};
+    co_return type;
 }
 
 std::optional<SyntaxExecution::Output> SyntaxExecution::materialize_node(

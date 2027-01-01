@@ -245,8 +245,8 @@ else      enum      f32       f64       f80        f128       for        fptr
 global    goto      i8        i16       i32        i64        i128       if
 in        inline    inout     iptr      label      namespace out
 register  restrict  return    sizeof    stack      static    struct
-switch    syntax    typedef   u8        u16       u32        u64       union
-u128      uptr      using     void      volatile  while
+switch    syntax    typedef   typeof    u8         u16       u32       u64
+union     u128      uptr      using     void       volatile  while
 ```
 
 A reserved keyword cannot name a declared entity, member, parameter, generic
@@ -255,9 +255,9 @@ a keyword but the discard of an `out` argument (see “Abstract parameter
 cells”). No other word is reserved. In particular, `auto`, `char`, `double`,
 `extern`, `float`, `int`, `long`, `short`, `signed`, `unsigned`, and every
 underscore-prefixed compatibility spelling are ordinary identifiers, not type
-specifiers or keywords. Compiler-controlled expression/type facilities use `$::`
-names instead of consuming keywords. Attribute names are contextual and consume
-no keywords either.
+specifiers or keywords. In particular, `__typeof__` and `typeof_unqual` are
+ordinary identifiers. Compiler built-ins use `$::` names. Attribute names
+are contextual and consume no keywords either.
 
 The punctuators `::` and `->` have Cross meanings described in this document.
 `->` accesses a member through a pointer, as in C; after a function declarator
@@ -333,6 +333,37 @@ array type, which indexing and decay may use, which `sizeof` may not, and
 which a definition of the same object in the compilation group completes.
 File-scope array bounds are translation-time values. A runtime block-scope
 bound creates a variable-length array under the managed-frame rules.
+
+The type specifier `typeof(expression)` denotes the type of the operand
+before lvalue conversion, array decay or conversion of a function designator
+to a pointer. `typeof(type_name)` denotes the named type. Either form may
+stand wherever a typedef name may supply a type, including in another type
+name. Further qualifiers, attributes and declarators apply as to a typedef
+name. The usual adjustments of array and function parameters still apply.
+
+The operand is unevaluated as in `sizeof`. Names must resolve and the
+expression must be well typed. The operand makes no call, reads or writes no
+object, requires no prior assignment and performs no parameter transfer.
+Naming an object or function this way does not require a definition. The
+declarator being introduced is outside the operand's scope. In particular,
+`typeof(x) x` cannot refer to the new `x`. A visible outer declaration
+remains visible.
+
+An array retains its bound. A function retains its callable interface,
+including the ABI. An object retains its type's `const`, `volatile`, atomic and
+`restrict` qualification, pointer address space, byte order, aliasing attribute
+and alignment requested by a typedef. Attributes of the declaration alone,
+including object or member alignment, storage and linkage, do not follow.
+A value has its expression's type, including the conversions within that
+expression. Thus `typeof(1)` is `i32` and `typeof(a + b)` includes the usual
+arithmetic conversions.
+
+A void expression, a function designator and an incomplete type are valid
+operands. A bit-field designator is invalid. Unary `+` or a cast gives a
+value instead, as in `typeof(+s.f)`. A variable-length array may supply its
+saved extent for a new automatic array or a size query. A use that would
+have to evaluate a runtime bound again, or requires an unavailable extent,
+is invalid.
 
 `const`, `volatile`, and `restrict` qualify the type immediately built at their
 declarator position. A record member inherits the record lvalue's `const`
@@ -605,13 +636,13 @@ unassigned on every path reads an indeterminate value.
 ### Values, conversions, and casts
 
 An **lvalue** designates an object or function. Except as the operand of `&`,
-`sizeof`, `$::alignof`, or assignment's destination, an object lvalue is read
+`sizeof`, `typeof`, `$::alignof`, or assignment's destination, an object lvalue is read
 and becomes a value of the unqualified version of its type: `const`,
 `volatile`, `restrict`, and atomic qualification belong to objects, so no
 value, arithmetic result, or variadic actual carries them. An array lvalue
-becomes a pointer to its first element except under `sizeof`, `&`, and
-string-array initialization. A function name becomes a function pointer
-except under `&`.
+becomes a pointer to its first element except under `sizeof`, `typeof`,
+`$::alignof`, `&`, and string-array initialization. A function name becomes a
+function pointer except under `&` and `typeof`.
 
 Assignment converts the source to the destination type. A cast `(T) value`
 requests the same conversion explicitly. Conversions are permitted between
@@ -2391,6 +2422,12 @@ arguments with the remaining type arguments deduced. A missing value
 argument, an undeduced type
 argument, or a conflicting deduction is an error.
 
+An operand of `typeof` is a non-deduced context. An operand that depends on
+generic parameters is resolved separately in each instance, including in
+record members and function headers. Earlier parameters are visible as for
+`sizeof`. In `T pick<T>(T x, typeof(x) y)`, only the first parameter deduces
+`T`, then the second takes the type of `x`.
+
 Deduction first resolves the named generic entity, applies the ordinary
 array/function parameter adjustments, and obtains each fixed actual's type: for
 an `out` or `inout` argument the designator's type, without reading an `out`
@@ -2655,6 +2692,9 @@ translation-time value: it may be copied, assigned, and passed between
 translation-time functions, and it cannot be stored at run time, converted, or
 emitted except through `type_tokens`. Like `$::meta::tokens`, the name denotes
 the type in a type position and the operation when followed by `(`.
+The tokens may name a type with `typeof`. In particular,
+`$::meta::type($::quote { typeof($::unquote(input)) })` reflects the type
+of a macro's input expression at the invocation without evaluating it.
 
 | Operation | Result |
 | --- | --- |
@@ -3004,7 +3044,7 @@ precedence. Item prefixes form one dispatch family; statement and expression
 prefixes share another. Two distinct bindings cannot claim one prefix in a
 family, including across inherited scopes; an alias resolves the conflict, and
 repeating the same binding is harmless. Where the grammar permits either a type
-name or an expression (cast and parenthesized probes, `sizeof` and `$::alignof`
+name or an expression (cast and parenthesized probes, `sizeof`, `typeof` and `$::alignof`
 operands, generic arguments, and declaration/expression-statement
 classification), an active expression prefix takes precedence over type-name
 classification, including typedef and generic-parameter names; a qualified
@@ -5794,7 +5834,8 @@ type_qualifier
     = "const" | "volatile" | "restrict" ;
 type_specifier
     = scalar_type | struct_or_union_specifier | enum_specifier
-    | typedef_name | target_scalar_builtin_name | structured_type_splice ;
+    | typedef_name | target_scalar_builtin_name | structured_type_splice
+    | "typeof" "(" ( expression | type_name ) ")" ;
 typedef_name
     = qualified_name ;
 scalar_type

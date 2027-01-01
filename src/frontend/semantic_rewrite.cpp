@@ -575,6 +575,13 @@ EvaluationTask<void> rewrite_eval_expr_async(std::unique_ptr<Expr>& expression,
             replace_eval_value(expression, *value);
         else if (stopped() || expression->kind == Expr::Kind::Offsetof)
             evaluator.diagnose(expression->location);
+        else if (expression->kind == Expr::Kind::Sizeof && expression->left &&
+                 expression->left->kind != Expr::Kind::Name) {
+            // A pointer to a VLA retains the original array's extent. HIR
+            // already knows how to read that count from a named array.
+            const auto type = infer_generic_actual(*expression->left, caller, program, query_scope, false);
+            if (type && type->rare->extent_owner) expression->left = clone_expr(*type->rare->extent_owner);
+        }
         co_return;
     }
 

@@ -11,6 +11,7 @@
 #include "frontend/semantic_generics.hpp"
 #include "frontend/semantic_labels.hpp"
 #include "frontend/semantic_lift.hpp"
+#include "frontend/semantic_literals.hpp"
 #include "frontend/semantic_lookup.hpp"
 #include "frontend/semantic_warnings.hpp"
 
@@ -130,6 +131,25 @@ ExpansionSemantics::ExpansionSemantics(Program& program, Diagnostics& diagnostic
     : impl_(std::make_unique<Impl>(program, diagnostics, std::move(mangling), std::move(canonical_abi))) {}
 
 ExpansionSemantics::~ExpansionSemantics() = default;
+
+TypePtr ExpansionSemantics::local_type(const VariableDecl& local) const {
+    if (!local.type->omits_bound() || !local.initializer) return local.type;
+    auto type = copy_type(local.type);
+    complete_listed_array(type, local.initializer.get(), nullptr, impl_->program, impl_->state);
+    return type;
+}
+
+ContinuationTask<bool> ExpansionSemantics::prepare_type_async(TypePtr type, SourceLocation location,
+    std::vector<std::pair<NameKey, TypePtr>> locals) {
+    const auto errors = impl_->diagnostics.errors();
+    ScopedGenericBindings restore{impl_->state};
+    complete_listed_arrays(impl_->program, impl_->state, 0);
+    impl_->state.local_types = std::move(locals);
+    for (const auto& [key, value] : impl_->state.local_types) impl_->state.locals.push_back(key);
+    co_await rewrite_generic_type_bounds_async(type, nullptr, impl_->program, impl_->diagnostics,
+        impl_->state, impl_->mangling, location);
+    co_return errors == impl_->diagnostics.errors();
+}
 
 std::unique_ptr<FunctionDecl> ExpansionSemantics::prepare(const FunctionDecl& function) {
     return prepare_async(function).run();

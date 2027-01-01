@@ -110,6 +110,8 @@ public:
     std::optional<EvalValue> required_scalar(const Expr& source);
     std::optional<bool> required_truth(const EvalValue& value, SourceLocation location);
     bool validate_required_tree(const Expr& source);
+    EvaluationTask<TypePtr> unevaluated_type_async(const Expr& operand,
+        std::span<const std::pair<NameKey, TypePtr>> local_types);
 
     EvaluationTask<std::optional<EvalValue>> required_integer_with_types_async(const Expr& source,
         std::span<const std::pair<NameKey, TypePtr>> local_types, const TypePtr& destination = {});

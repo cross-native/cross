@@ -814,12 +814,93 @@ namespace {
 EvaluationTask<bool> instantiate_record_use_async(TypePtr type, const FunctionDecl* caller, Program& program,
     Diagnostics& diagnostics, GenericExpansionState& state, std::string_view mangling, SourceLocation location);
 
+// Adjust a parameter whose array or function type became known only after
+// substitution. Keep its lexical cell shared with earlier type-only lookups.
+void adjust_queried_parameter(ParameterDecl& parameter, Diagnostics& diagnostics) {
+    auto& type = parameter.type;
+    if (type->kind == Type::Kind::Array) {
+        parameter.declared_array_type = std::make_shared<Type>(std::move(*type));
+        *type = std::move(*pointer_type(qualified_element_type(parameter.declared_array_type)));
+    } else if (type->kind == Type::Kind::Function) {
+        auto signature = std::make_shared<Type>(std::move(*type));
+        *type = std::move(*pointer_type(std::move(signature)));
+    } else if (parameter.mode != ParameterMode::In && type->is_const) {
+        diagnostics.error(parameter.location, "'out' and 'inout' parameter cells cannot be const");
+    }
+}
+
+EvaluationTask<void> prepare_parameters_async(std::span<ParameterDecl> parameters, const FunctionDecl* caller,
+    Program& program, Diagnostics& diagnostics, GenericExpansionState& state, std::string_view mangling) {
+    for (auto& parameter : parameters) {
+        const bool query = parameter.type->kind == Type::Kind::Typeof;
+        co_await rewrite_generic_type_bounds_async(parameter.type, caller, program, diagnostics, state,
+            mangling, parameter.location);
+        if (query) adjust_queried_parameter(parameter, diagnostics);
+        co_await rewrite_generic_type_bounds_async(parameter.declared_array_type, caller, program,
+            diagnostics, state, mangling, parameter.location);
+    }
+}
+
+} // namespace
+
 EvaluationTask<void> rewrite_generic_type_bounds_async(TypePtr type, const FunctionDecl* caller, Program& program,
     Diagnostics& diagnostics, GenericExpansionState& state, std::string_view mangling,
-    SourceLocation location = {}) {
+    SourceLocation location) {
     GenericResourceFrame resource_frame(state, program);
     if (!type || state.resource_failed(program)) co_return;
     if (!location.valid() && caller) location = caller->location;
+    if (type->kind == Type::Kind::Typeof) {
+        location = type->rare->typeof_location;
+        if (!state.resolving_queries.insert(type.get()).second) {
+            diagnostics.error(location, "typeof operand depends on its own declaration");
+            co_return;
+        }
+        const auto errors = diagnostics.errors();
+        auto selected = type->element;
+        if (type->rare->typeof_operand) {
+            auto operand = clone_expr(*type->rare->typeof_operand);
+            co_await rewrite_generic_expr_async(operand, caller, program, diagnostics, state, mangling);
+            if (diagnostics.errors() == errors) {
+                Evaluator evaluator(program, diagnostics, caller, caller ? caller->source_namespace : std::string{});
+                selected = co_await evaluator.unevaluated_type_async(*operand, state.bindings().local_types);
+            }
+        } else {
+            co_await rewrite_generic_type_bounds_async(selected, caller, program, diagnostics, state, mangling, location);
+        }
+        state.resolving_queries.erase(type.get());
+        if (!selected || diagnostics.errors() != errors) co_return;
+        auto result = copy_type(selected);
+        result->is_const |= type->is_const;
+        result->is_volatile |= type->is_volatile;
+        result->is_restrict |= type->is_restrict;
+        result->may_alias |= type->may_alias;
+        if (result->is_restrict && result->kind != Type::Kind::Pointer)
+            diagnostics.error(location, "restrict qualifier requires a pointer type");
+        if (type->is_atomic && result->is_atomic)
+            diagnostics.error(location, "duplicate 'atomic' type qualifier");
+        result->is_atomic |= type->is_atomic;
+        if (type->byte_order) {
+            if (!result->nominal_key().empty() || (!is_integer(result) && !is_floating(result)))
+                diagnostics.error(location, "byte_order requires an integer or floating typedef");
+            else if (result->byte_order)
+                diagnostics.error(location, "duplicate byte_order type qualifier");
+            else if (byte_order_scalar(*result)) result->byte_order = type->byte_order;
+        }
+        result->alignment = std::max(result->alignment, type->alignment);
+        for (const auto& request : type->rare->alignment_requests)
+            result->rare.edit().alignment_requests.push_back(request);
+        *type = std::move(*result);
+    }
+    if (type->element && type->element->kind == Type::Kind::Typeof) {
+        co_await rewrite_generic_type_bounds_async(type->element, caller, program, diagnostics, state, mangling, location);
+        if (type->kind == Type::Kind::Vector) {
+            type->is_const |= type->element->is_const;
+            type->is_volatile |= type->element->is_volatile;
+            type->element->is_const = type->element->is_volatile = false;
+            type->element->alignment = 0;
+            clear_alignment_requests(*type->element);
+        }
+    }
     if (type->kind == Type::Kind::Record && type->nominal_arguments &&
         !(co_await instantiate_record_use_async(type, caller, program, diagnostics, state, mangling, location)))
         co_return;
@@ -868,10 +949,7 @@ EvaluationTask<void> rewrite_generic_type_bounds_async(TypePtr type, const Funct
             type->function->abi = *abi;
         }
         co_await rewrite_generic_type_bounds_async(type->function->result, caller, program, diagnostics, state, mangling, location);
-        for (const auto& parameter : type->function->parameters) {
-            co_await rewrite_generic_type_bounds_async(parameter.type, caller, program, diagnostics, state, mangling, parameter.location);
-            co_await rewrite_generic_type_bounds_async(parameter.declared_array_type, caller, program, diagnostics, state, mangling, parameter.location);
-        }
+        co_await prepare_parameters_async(type->function->parameters, caller, program, diagnostics, state, mangling);
     }
     if (type->rare->vector_bound && (type->lanes == 0 || type->element->kind == Type::Kind::Generic)) {
         auto expression = clone_expr(*type->rare->vector_bound);
@@ -911,6 +989,8 @@ EvaluationTask<void> rewrite_generic_type_bounds_async(TypePtr type, const Funct
         caller ? caller->source_namespace : std::string_view{}, caller, state.bindings().local_types,
         caller && evaluation_only(*caller) ? EvaluationIntegerContext::StagedDefinition
                                            : EvaluationIntegerContext::Definition);
+    if (!result.value && !state.resolving_queries.empty())
+        diagnostics.note(bound_expression->location, "typeof cannot evaluate a runtime bound again; use the array name");
     if (result.status == EvaluationIntegerResult::Status::ContextUnavailable) {
         type->array_extent_dependency = Type::ArrayExtentDependency::ExpansionContext;
     } else if (result.value) {
@@ -921,8 +1001,6 @@ EvaluationTask<void> rewrite_generic_type_bounds_async(TypePtr type, const Funct
             "fixed array bound must be a positive integer representable in 32 bits");
     }
 }
-
-} // namespace
 
 void collect_function_types(const FunctionDecl& function, FunctionBindings& state,
                             FunctionLocalDeclarations* declarations) {
@@ -979,6 +1057,8 @@ EvaluationTask<void> prepare_generic_local_types_async(FunctionDecl& function, P
     std::function<EvaluationTask<void>(TypePtr)> type;
     type = [&](TypePtr value) -> EvaluationTask<void> {
         if (!value || state.resource_failed(program) || !visited_types.insert(value.get()).second) co_return;
+        const auto operand = value->rare->typeof_operand;
+        co_await expression(operand.get());
         const auto array_bound = value->array_bound;
         const auto vector_bound = value->rare->vector_bound;
         const auto alignment_requests = value->rare->alignment_requests;
@@ -1044,6 +1124,25 @@ EvaluationTask<void> prepare_generic_local_types_async(FunctionDecl& function, P
         co_await rewrite_generic_type_bounds_async(declaration.type, &function, program, diagnostics, state, mangling,
             declaration.location);
         if (state.resource_failed(program)) co_return;
+        if (value && value->rare->extent_owner && !declaration.dynamic_array_bound) {
+            if (declaration.storage_static) {
+                diagnostics.error(value->rare->extent_owner->location,
+                    "a runtime array bound cannot be reused for static storage");
+                co_return;
+            }
+            // Reuse the saved byte count, never the original bound expression.
+            auto& bound = declaration.dynamic_array_bound;
+            bound = std::make_unique<Expr>();
+            bound->location = declaration.location;
+            bound->kind = Expr::Kind::Binary;
+            bound->text = "/";
+            bound->left = std::make_unique<Expr>();
+            bound->right = std::make_unique<Expr>();
+            bound->left->kind = bound->right->kind = Expr::Kind::Sizeof;
+            bound->left->location = bound->right->location = declaration.location;
+            bound->left->left = clone_expr(*value->rare->extent_owner);
+            bound->right->type = value->element;
+        }
         if ((evaluation_only(function) || declaration.storage_static) && value && value->kind == Type::Kind::Array &&
             !value->lanes && !value->array_bound && !declaration.dynamic_array_bound && declaration.initializer) {
             co_await indices(*declaration.initializer, true);
@@ -1539,6 +1638,8 @@ EvaluationTask<void> rewrite_generic_function_async(FunctionDecl& function, Prog
     // same-spelled declarations visible to an earlier use.
     const auto declarations = record_owner_declarations(state, function);
     static_cast<FunctionBindings&>(state) = declarations->bindings;
+    // A local query must see the adjusted type of every parameter.
+    co_await prepare_parameters_async(function.parameters, &function, program, diagnostics, state, mangling);
     // Typedef requirements can query earlier locals. Their alias-expanded
     // types are distinct graphs, so prepare those exact declaration types
     // before a required layout query can reach a context-free target service.
@@ -1558,10 +1659,6 @@ EvaluationTask<void> rewrite_generic_function_async(FunctionDecl& function, Prog
     co_await rewrite_generic_type_bounds_async(function.return_type, &function, program, diagnostics, state, mangling);
     for (const auto& requirement : function.required_types)
         co_await rewrite_required_type_async(requirement, &function, program, diagnostics, state, mangling);
-    for (const auto& parameter : function.parameters) {
-        co_await rewrite_generic_type_bounds_async(parameter.type, &function, program, diagnostics, state, mangling, parameter.location);
-        co_await rewrite_generic_type_bounds_async(parameter.declared_array_type, &function, program, diagnostics, state, mangling, parameter.location);
-    }
     for (const auto& attribute : function.attributes)
         for (const auto& binding : attribute.variadic_bindings)
             co_await rewrite_generic_type_bounds_async(binding.type, &function, program, diagnostics, state, mangling, binding.location);
@@ -1803,6 +1900,46 @@ std::unique_ptr<FunctionDecl> instantiate(
     return result;
 }
 
+// A query can precede normal preparation of an object or callable. Finish
+// the original type before the evaluator takes a copy, so recursive uses
+// encounter the declaration already being resolved.
+EvaluationTask<void> prepare_query_name_async(const Expr& name, const FunctionDecl* caller,
+    Program& program, Diagnostics& diagnostics, GenericExpansionState& state, std::string_view mangling) {
+    const auto key = name_key(name);
+    TypePtr local;
+    for (const auto& [candidate, binding] : state.bindings().local_types)
+        if (candidate == key) { local = binding; break; }
+    if (local) {
+        co_await rewrite_generic_type_bounds_async(local, caller, program, diagnostics, state, mangling, name.location);
+        if (!local->omits_bound() || !caller) co_return;
+        const auto owner = record_owner_declarations(state, *caller);
+        const auto found = owner->named.find(key);
+        if (found == owner->named.end()) co_return;
+        auto& declaration = *found->second;
+        if (declaration.dynamic_array_bound) {
+            co_await normalize_automatic_array_bound_async(declaration, caller, program, diagnostics,
+                state.bindings().local_types);
+            if (declaration.dynamic_array_bound) local->rare.edit().extent_owner = clone_expr(name);
+            else local->lanes = declaration.type->lanes;
+        } else if (declaration.initializer)
+            complete_listed_array(local, declaration.initializer.get(), caller, program, state);
+    } else if (const auto* object = resolve_object(program, caller, name)) {
+        ScopedGenericBindings restore{state};
+        FunctionDecl context;
+        context.source_namespace = namespace_prefix(object->name);
+        context.source_unit = object->source_unit;
+        co_await rewrite_generic_type_bounds_async(object->type, &context, program, diagnostics,
+            state, mangling, object->location);
+    } else if (auto* function = resolve_function(program, caller, name,
+                   [](const FunctionDecl& f) { return f.generic_parameters.empty(); })) {
+        ScopedGenericBindings restore{state};
+        collect_function_types(*function, state);
+        co_await prepare_parameters_async(function->parameters, function, program, diagnostics, state, mangling);
+        co_await rewrite_generic_type_bounds_async(function->return_type, function, program,
+            diagnostics, state, mangling, function->location);
+    }
+}
+
 } // namespace
 
 EvaluationTask<void> rewrite_generic_expr_async(std::unique_ptr<Expr>& expression,
@@ -1812,14 +1949,22 @@ EvaluationTask<void> rewrite_generic_expr_async(std::unique_ptr<Expr>& expressio
                           std::string_view mangling) {
     GenericResourceFrame resource_frame(state, program);
     if (!expression || state.resource_failed(program)) co_return;
+    if (!state.resolving_queries.empty() && expression->kind == Expr::Kind::Name)
+        co_await prepare_query_name_async(*expression, caller, program, diagnostics, state, mangling);
     co_await rewrite_generic_type_bounds_async(expression->type, caller, program, diagnostics, state, mangling, expression->location);
+    if (expression->kind == Expr::Kind::Sizeof && expression->type && expression->type->rare->extent_owner) {
+        expression->left = clone_expr(*expression->type->rare->extent_owner);
+        expression->type.reset();
+    }
     for (auto& argument : generic_arguments(*expression))
         co_await rewrite_generic_type_bounds_async(argument.type, caller, program, diagnostics, state, mangling, expression->location);
     if (expression->left) {
         co_await rewrite_generic_expr_async(expression->left, caller, program, diagnostics,
                              state, mangling);
     }
-    if (expression->right) {
+    const bool member = expression->kind == Expr::Kind::Binary &&
+        (expression->text == "member" || expression->text == "pointer_member");
+    if (expression->right && (!member || state.resolving_queries.empty())) {
         co_await rewrite_generic_expr_async(expression->right, caller, program, diagnostics,
                              state, mangling);
     }
@@ -1845,9 +1990,7 @@ EvaluationTask<void> rewrite_generic_expr_async(std::unique_ptr<Expr>& expressio
             co_await rewrite_generic_expr_async(entry.value, caller, program, diagnostics, state, mangling);
     }
     if (state.resource_failed(program)) co_return;
-    if (expression->kind == Expr::Kind::Binary && expression->left &&
-        (expression->text == "member" || expression->text == "pointer_member") &&
-        caller != state.invocation_owner) {
+    if (member && expression->left && (caller != state.invocation_owner || !state.resolving_queries.empty())) {
         auto base = infer_generic_actual(*expression->left, caller, program, state, false);
         if (base && expression->text == "pointer_member" && base->kind == Type::Kind::Pointer) base = base->pointee;
         if (base && base->kind == Type::Kind::Record &&
@@ -1888,6 +2031,11 @@ EvaluationTask<void> rewrite_generic_expr_async(std::unique_ptr<Expr>& expressio
         }
         co_return;
     }
+    // A query needs the substituted interface only. A definition with
+    // instance-owned tags still needs the ordinary header instantiation.
+    const bool signature_only = !state.resolving_queries.empty() && declared_generic &&
+        (!generic || generic->header_types.empty());
+    if (signature_only && !generic) generic = declared_generic;
     if (!generic) {
         diagnostics.error(
             expression->location,
@@ -1930,8 +2078,8 @@ EvaluationTask<void> rewrite_generic_expr_async(std::unique_ptr<Expr>& expressio
     if (!(co_await normalize_generic_arguments_async(generic->generic_parameters, generic->name, arguments,
                                      caller, program, diagnostics, expression->location,
                                      state, mangling, allow_deferred ? &context_dependent : nullptr))) co_return;
-    if (context_dependent) {
-        if (!allow_deferred) {
+    if (context_dependent || signature_only) {
+        if (context_dependent && !allow_deferred) {
             diagnostics.error(expression->location, "generic application requires resolved fixed type bounds");
             co_return;
         }
@@ -2102,6 +2250,51 @@ EvaluationTask<bool> prepare_generic_object_async(ObjectDecl& object, Program& p
     co_return diagnostics.errors() == errors;
 }
 
+// No pointer or parameter list distinguishes "typeof(f) g;" from an
+// object declaration until the operand is typed. Keep the ordinary name
+// index intact while resolving dependencies between such declarations.
+bool classify_queried_declarations(Program& program, Diagnostics& diagnostics,
+    GenericExpansionState& state, std::string_view mangling) {
+    bool deferred = false;
+    for (std::size_t i = 0; i < program.objects.size(); ++i) {
+        auto& object = *program.objects[i];
+        if (object.type->kind == Type::Kind::Typeof) {
+            deferred = true;
+            FunctionDecl context;
+            context.source_namespace = namespace_prefix(object.name);
+            context.source_unit = object.source_unit;
+            rewrite_generic_type_bounds_async(object.type, &context, program, diagnostics,
+                state, mangling, object.location).run();
+            if (diagnostics.errors()) return false;
+        }
+        if (object.type->kind != Type::Kind::Function) continue;
+        deferred = true;
+        if (object.initializer) {
+            diagnostics.error(object.initializer->location, "a function declaration cannot have an initializer");
+            return false;
+        }
+        auto function = std::make_unique<FunctionDecl>();
+        function->location = object.location;
+        function->name_location = object.name_location;
+        function->name = object.name;
+        function->source_namespace = namespace_prefix(object.name);
+        function->source_unit = object.source_unit;
+        function->binding = object.binding;
+        function->fresh = object.fresh;
+        function->linkage = object.linkage;
+        function->attributes = std::move(object.attributes);
+        function->return_type = object.type->function->result;
+        apply_function_signature(*function, *object.type->function);
+        program.functions.push_back(std::move(function));
+    }
+    if (deferred) {
+        if (std::erase_if(program.objects, [](const auto& object) { return object->type->kind == Type::Kind::Function; }))
+            program.object_index = {};
+        check_ordinary_names(program, diagnostics);
+    }
+    return !diagnostics.errors();
+}
+
 } // namespace
 
 bool expand_generics(Program& program, Diagnostics& diagnostics,
@@ -2138,6 +2331,7 @@ bool expand_generics(Program& program, Diagnostics& diagnostics,
             })) return false;
     materialize_enumerators(program, diagnostics);
     complete_listed_arrays(program, state, 0);
+    if (!classify_queried_declarations(program, diagnostics, state, mangling)) return false;
     for (const auto& requirement : program.required_types) {
         FunctionDecl context;
         context.source_namespace = requirement.source_namespace;

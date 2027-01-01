@@ -233,8 +233,7 @@ TypePtr Evaluator::expression_type_step(const Expr& expression, bool decay, cons
         }
         if (type->kind == Type::Kind::Pointer &&
             (expression.text == "++" || expression.text == "--" ||
-             expression.text == "post++" || expression.text == "post--") &&
-            meta_pointer_source(*expression.left)) return type;
+             expression.text == "post++" || expression.text == "post--")) return type;
         if (is_floating(type)) return type;
         if (!is_integer(type)) return {};
         if (expression.text == "++" || expression.text == "--" || expression.text.starts_with("post")) return type;
@@ -357,6 +356,31 @@ TypePtr Evaluator::expression_type_step(const Expr& expression, bool decay, cons
     case Expr::Kind::AggregateInitializer: return {};
     }
     return {};
+}
+
+EvaluationTask<TypePtr> Evaluator::unevaluated_type_async(const Expr& operand,
+    std::span<const std::pair<NameKey, TypePtr>> local_types) {
+    push_source_types(local_types);
+    TypePtr result;
+    if (co_await validate_unevaluated_constraints_async(operand, true, {}, false, SourceExpressionUse::Designator)) {
+        const auto* member = source_record_member(operand, program_,
+            [&](const Expr& base) { return expression_type(base, false); });
+        if (member && member->bit_width)
+            fail(operand.location, "typeof cannot be applied to a bit-field; use typeof(+s.f) or a cast");
+        else {
+            result = expression_type(operand, false);
+            if (!result) fail(operand.location, "cannot determine type of typeof operand");
+            else if (result->kind != Type::Kind::Array && result->kind != Type::Kind::Function &&
+                     !translation_lvalue(operand)) {
+                result = without_alignment(result);
+                result->is_const = result->is_volatile = result->is_restrict = result->is_atomic = false;
+                result->byte_order.reset();
+            }
+        }
+    }
+    pop_scope();
+    if (!result) diagnose(operand.location);
+    co_return result;
 }
 
 TypePtr Evaluator::expression_type(const Expr& expression, bool decay) {

@@ -19209,6 +19209,27 @@ if(BUILD_TESTING)
             LABELS "${edge_labels};arch.mips;isa.mips64;profile.n64;endian.big"
             SKIP_REGULAR_EXPRESSION "skipping MIPS")
     endfunction()
+    cross_target_tests(cross_typeof_errors "${CMAKE_SOURCE_DIR}/test/language/typeof_errors.cmake"
+        ARCHS x86_64 LABELS frontend check.compile diagnostics feature.typeof feature.generic
+        ARGS -DCC=$<TARGET_FILE:cross_cc>)
+    add_native_matrix_runtime(typeof typeof language
+        "frontend;feature.typeof;feature.generic;feature.meta" O2 -fno-eval-calls)
+    foreach(arch arm powerpc)
+        if(arch STREQUAL arm)
+            set(programs "${arm_tests}/programs.py")
+            set(cpu armv7)
+        else()
+            set(programs "${powerpc_tests}/codegen/programs.py")
+            set(cpu)
+        endif()
+        add_test(NAME cross_runtime_typeof_O2_${arch}
+            COMMAND "${Python3_EXECUTABLE}" -B "${programs}"
+                    $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
+                    ${cpu} x O2,-fno-eval-calls "${CMAKE_CURRENT_BINARY_DIR}/typeof-O2-${arch}" language/typeof.x)
+        set_tests_properties(cross_runtime_typeof_O2_${arch} PROPERTIES
+            LABELS "frontend;backend.native;arch.${arch};check.runtime;feature.typeof;feature.generic;feature.meta;opt.O2"
+            SKIP_RETURN_CODE 77 SKIP_REGULAR_EXPRESSION "skipping:")
+    endforeach()
     foreach(level O0 O2)
         add_native_matrix_runtime(fixed_vectors fixed-vectors middle
             "middle;feature.vector" ${level} -fcheck-machine-writes -fno-eval-calls)
