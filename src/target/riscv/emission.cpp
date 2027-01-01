@@ -281,7 +281,7 @@ private:
         const auto dest = [&] { return reg_name(i.defs.front().id); };
         switch (op) {
         case Opcode::None: case Opcode::DebugAnchor: case Opcode::DebugExit: return;
-        case Opcode::Label: out_ << arg(0) << ":\n"; return;
+        case Opcode::Label: out_ << branch_target(i.operands[0]) << ":\n"; return;
         case Opcode::StackAllocate: allocation(i); return;
         case Opcode::SoftMultiply: case Opcode::SoftDivide: software(i); return;
         case Opcode::Fence: {
@@ -350,7 +350,7 @@ private:
         }
         case Opcode::J:
             if (std::holds_alternative<machine::SymbolOperand>(i.operands.front())) text = "tail";
-            line(text + " " + arg(0));
+            line(text + " " + branch_target(i.operands[0]));
             return;
         case Opcode::Jr: case Opcode::Call: case Opcode::Jalr: line(text + " " + arg(0)); return;
         case Opcode::Ret:

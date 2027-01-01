@@ -67,9 +67,15 @@ private:
 
     Block& at(BlockId id) { return function_.blocks[indices_[id.value]]; }
 
+    std::int64_t bytes(const Instruction& word) const {
+        return !facts_.emits_word(word) ? 0 : target_.bytes ? target_.bytes(word) : 4;
+    }
+
     std::int64_t prologue_bytes() const {
-        return function_.frame.program && !function_.frame.prologue_block
-            ? 4 * std::ranges::count_if(function_.frame.program->prologue, facts_.emits_word) : 0;
+        std::int64_t result = 0;
+        if (function_.frame.program && !function_.frame.prologue_block)
+            for (const auto& word : function_.frame.program->prologue) result += bytes(word);
+        return result;
     }
 
     std::vector<std::size_t> measure() {
@@ -96,7 +102,7 @@ private:
                         sites_.push_back({block_index, index, pc});
                     }
                 }
-                if (facts_.emits_word(word)) offset += 4;
+                offset += bytes(word);
             }
         }
         return layout.overflows();
@@ -172,7 +178,7 @@ private:
                     position = offset;
                     break;
                 }
-                if (facts_.emits_word(word)) offset += 4;
+                offset += bytes(word);
             }
             if (position) break;
         }
@@ -237,7 +243,7 @@ private:
                                 std::make_move_iterator(words.end()));
                     return;
                 }
-                if (facts_.emits_word(code[index])) offset += 4;
+                offset += bytes(code[index]);
             }
         }
     }

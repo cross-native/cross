@@ -477,6 +477,7 @@ add_library(cross_native_backend
     src/target/riscv/backend.cpp
     src/target/riscv/machine.cpp
     src/target/riscv/frame.cpp
+    src/target/riscv/relaxation.cpp
     src/target/riscv/selection.cpp
     src/target/riscv/emission.cpp
     src/target/backend.cpp
@@ -20564,6 +20565,10 @@ if(BUILD_TESTING)
                 ARGS "$<TARGET_FILE:cross_cc>" "$<TARGET_FILE:cross_as>" "$<TARGET_FILE:cross_ld>" "${bits}")
             cross_target_tests(cross_codegen_rv${bits} "${CMAKE_SOURCE_DIR}/test/target/riscv/codegen.py"
                 ARCHS riscv LABELS backend.native feature.integer feature.frame feature.debug SKIP_RETURN_CODE 77
+                ARGS "$<TARGET_FILE:cross_cc>" "$<TARGET_FILE:cross_as>" "$<TARGET_FILE:cross_ld>" "${bits}")
+            cross_target_tests(cross_far_branches_rv${bits} "${CMAKE_SOURCE_DIR}/test/target/riscv/far.py"
+                ARCHS riscv LABELS check.runtime backend.native feature.control feature.relaxation isa.rv${bits}i
+                SKIP_RETURN_CODE 77
                 ARGS "$<TARGET_FILE:cross_cc>" "$<TARGET_FILE:cross_as>" "$<TARGET_FILE:cross_ld>" "${bits}")
         endforeach()
         foreach(case contents debug far icf image)
