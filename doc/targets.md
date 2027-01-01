@@ -1396,6 +1396,9 @@ or two doublewords in target byte order.
 | `eabi32` | 8 | Even argument register | `v0`, `v1`, `a0`, `a1` |
 | `x32` | 8 | Next argument register | `v0`, `v1`, `a0`, `a1` |
 
+Cross follows GCC for `__int128` on n32. Clang can start the value
+in an odd argument slot. Check the layout before mixing those objects.
+
 Operations expand on native register parts, 32 bits on MIPS I,
 II, MIPS32 and Allegrex and 64 on MIPS III and later 64-bit ISAs.
 Variable division and remainder use a restoring loop unless
@@ -1419,20 +1422,20 @@ use even registers, as in GCC.
 
 `n32` and `n64` pass structures and unions in remaining argument registers, then
 on the stack. A doubleword containing an `f64` in a named structure
-argument uses the corresponding floating register. Other chunks, unions
-and unnamed arguments use integer registers. Structures of one or two
-floating members return in `f0` and `f2` with hardware floating point.
+argument uses the corresponding floating register with double-precision
+hardware. Other chunks, unions and unnamed arguments use integer
+registers. Structures of one or two `f32` or `f64` members return in
+`f0` and `f2` when the hardware supports their precision.
 With `-msoft-float`, n32 follows GCC and puts these fields in the low
 bits of `v0` and `a0`. Clang uses a different convention for such results.
-Other records up to 16 bytes
-return in `v0` and `v1`. Larger results use a hidden pointer.
+See [MIPS floating point](#mips-floating-point) for `f128`. Other records
+up to 16 bytes return in `v0` and `v1`. Larger results use a hidden pointer.
 
 The C ABIs usually pass a vector like a record of its size. Like GCC,
 `n32` passes and returns a one-lane `f32` vector in the low word of a
 general register. On big-endian targets Clang uses the high word for
-this vector and for results with integer lanes shorter than eight bytes.
-`eabi32`
-passes a vector of eight bytes with integer lanes by value. `o32` returns
+this vector and for integer vector results shorter than eight bytes.
+`eabi32` passes an eight-byte integer vector by value. `o32` returns
 vectors of up to 16 bytes with integer lanes in `v0`, `v1`, `a0` and `a1`.
 
 ### MIPS floating point
@@ -1537,7 +1540,11 @@ soft-float `n32` and `n64` conventions also carry `f128` in two 64-bit words.
 Software arithmetic leaves the floating-point status flags unchanged.
 With double-precision hardware, n32 passes a named `f128` in an even
 pair of consecutive floating registers and returns it in `f0` and `f2`.
-An unnamed `f128` uses an even pair of integer slots.
+An unnamed `f128` uses an even pair of integer slots. A structure
+containing just one `f128` also travels in integer slots as an argument.
+As a result it uses `f0` and `f1` with double-precision hardware or
+`v0` and `v1` with software floating point. Avoid `f128` at call boundaries
+under `-msingle-float`.
 
 `$::trap()`, like a failed `-fbounds-trap` check, executes `break 7`.
 

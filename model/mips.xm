@@ -1149,6 +1149,50 @@ abi "n32" {
         forbids_features = ["hard-float"];
     }
 
+    # A long double field is integer data in a structure argument.
+    # As a result the wrapper uses adjacent registers in either bank.
+    bank "quad-field" {
+        class = "floating";
+        register_bits = 64;
+        results = ["f0", "f1"];
+    }
+    rule "quad-field-result" {
+        before = "floating-soft-quad-result";
+        match = ["floating"];
+        min_bits = 128;
+        max_bits = 128;
+        action = "split";
+        bank = "quad-field";
+        unit_bits = 64;
+        members = "only";
+        applies_to = ["results"];
+        requires_features = ["mips3", "hard-float"];
+        forbids_features = ["single-float"];
+    }
+    rule "quad-field-integer" {
+        before = "floating-soft-quad-result";
+        match = ["floating"];
+        min_bits = 128;
+        max_bits = 128;
+        action = "split";
+        bank = "integer";
+        unit_bits = 64;
+        members = "only";
+        requires_features = ["mips3"];
+    }
+    rule "quad-wrapper" {
+        before = "floating-structure-result";
+        match = ["structure"];
+        min_bits = 128;
+        max_bits = 128;
+        max_elements = 1;
+        action = "flatten";
+        member_banks = ["quad-field"];
+        members = "none";
+        applies_to = ["results"];
+        requires_features = ["mips3", "hard-float"];
+    }
+
     # Named long doubles use an aligned pair of floating registers.
     # Only the result bank skips the odd register.
     rule "floating-quad" {

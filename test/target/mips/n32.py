@@ -97,6 +97,13 @@ for tool, source in ((assembler, "names.s"), (cc, "callee.x")):
         run(tool, *opts, *(["-DSINGLE", "-c"] if tool == cc else []), source, "-o", "ee.o")
         header("ee.o", "little", 0x20920020)
 
+Path("saves.x").write_text("""
+global void other();
+global f64 live(f64 a, f64 b, f64 c, f64 d, f64 e, f64 f) {
+    other();
+    return a + b + c + d + e + f;
+}
+""")
 Path("gp.s").write_text("""
 .abicalls
 .set noreorder
@@ -134,6 +141,14 @@ for suffix, order in (("", "big"), ("el", "little")):
         assert "incompatible" in run(ld, "-r", "-m", emulation, "other.o", "-o", "mixed.o", reject=True)
     for opt in ("-mfp32", "-mfpxx"):
         assert "fp64" in run(cc, *target, opt, "-c", "callee.x", "-o", "bad.o", reject=True)
+    # Six doubles live across a call use all the even callee saves.
+    run(cc, *target, "-g", "-O2", "-fPIC", "-S", "saves.x", "-o", "saves.s")
+    frame = Path("saves.s").read_text()
+    saved = {int(n) for n in re.findall(r"\bsdc1\s+\$f(\d+),", frame)}
+    assert saved == set(range(20, 31, 2)), frame
+    offsets = {int(n): int(off) for n, off in re.findall(r"\.cfi_offset (\d+), (-?\d+)", frame)}
+    for reg in [28, 31, *(32 + f for f in saved)]:
+        assert offsets[reg] % 8 == 0, frame
     qemu = shutil.which("qemu-mipsn32" + suffix)
     if not qemu:
         missing.append(order)

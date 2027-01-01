@@ -1101,13 +1101,20 @@ bool validate_mips_wide_values() {
     const auto quad_result = classify_return(*n32, f128, features);
     const std::array<std::string, 2> soft{"mips3", "soft-float"};
     const auto soft_pair = classify_return(*n32, singles, soft);
+    const auto wrapper = aggregate(128, {f128});
+    const auto wrapped = classify_call_arguments(*n32, std::array{wrapper}, features);
+    const auto hard_wrapper = classify_return(*n32, wrapper, features);
+    const auto soft_wrapper = classify_return(*n32, wrapper, soft);
     if (!words || !extension_is(words.layout.arguments[0], 0, AbiExtensionKind::Sign) ||
         !all_registers(words.layout.arguments[1], {"f14", "f15"}) ||
         !all_registers(words.layout.arguments[2], {"t0", "t1"}) ||
         !all_registers(words.layout.arguments[3], {"t2", "t3"}) ||
         !stack_is(words.layout.arguments[4], 0, 4) ||
         !quad_result || !all_registers(quad_result, {"f0", "f2"}) ||
-        !soft_pair || !all_registers(soft_pair, {"v0", "a0"})) {
+        !soft_pair || !all_registers(soft_pair, {"v0", "a0"}) ||
+        !wrapped || !all_registers(wrapped.layout.arguments[0], {"a0", "a1"}) ||
+        !hard_wrapper || !all_registers(hard_wrapper, {"f0", "f1"}) ||
+        !soft_wrapper || !all_registers(soft_wrapper, {"v0", "v1"})) {
         std::cerr << "n32 word or floating transport mismatch\n";
         return false;
     }
