@@ -337,3 +337,27 @@ for kernel in ('RESAMPLE', 'PREDICT', 'MIX'):
             struct.pack_into('>III', data, 16, rng.randrange(64 << 16),
                              rng.randrange(2 << 16), blocks)
             check('blocks_' + kernel, data, case)
+
+
+# The four bus sums round only after adding both products. Compare
+# the fractional state even when the whole part stops at the target.
+build(here / 'rsp_envelope.x', data_limit=128)
+if mode == 'execute':
+    rng = random.Random(0x6406)
+    pool = Path('dmem').read_bytes()
+    for case in range(128):
+        data = bytearray(rng.randbytes(4096))
+        data[:len(pool)] = pool
+        reset = case % 2
+        count = 320 if case < 4 else (case-4)//2 if case < 72 else rng.randrange(321)
+        start = 32*rng.randrange((320-max(32, count))//32+1)
+        struct.pack_into('>7H', data, 128, reset, count, start,
+                         *(start+b for b in (1088, 1408, 1728, 2048)))
+        struct.pack_into('>HH', data, 144, rng.randrange(32768), rng.randrange(32768))
+        params = 240 if reset else 224
+        for side in range(2):
+            rate = rng.choice([0, 65535, 65536, 65537, 0x7fffffff,
+                               rng.randrange(1 << 31), rng.randrange(131072)])
+            struct.pack_into('>HI', data, params+6*side, rng.randrange(32768), rate)
+        struct.pack_into('>HH', data, params+12, rng.randrange(32768), rng.randrange(32768))
+        check('envelope', data, case)

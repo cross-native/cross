@@ -84,6 +84,51 @@ static void filter(void) {
     }
 }
 
+static int64_t clamp32(int64_t x) {
+    return x < INT32_MIN ? INT32_MIN : x > INT32_MAX ? INT32_MAX : x;
+}
+
+static void add_bus(unsigned address, int x, int gain) {
+    int64_t dot = (int64_t)sample(address, 0)*32767 + (int64_t)x*gain;
+    put(address, rounded(dot));
+}
+
+static void envelope(void) {
+    unsigned reset = half(128), blocks = (half(130)+15)/16;
+    if (blocks < 1+reset) blocks = 1+reset;
+    if (reset) memcpy(d+224, d+240, 16);
+    for (unsigned side = 0; side < 2; side++) {
+        unsigned params = 224 + 6*side, state = 160 + 32*side;
+        int target = sample(params, 0);
+        int64_t rate = word(params+2), start = sample(144, side);
+        int64_t goal = clamp32(start*rate);
+        for (unsigned lane = 0; lane < 8; lane++) {
+            int64_t volume = (int64_t)sample(state, lane)*65536 + half(state+16+2*lane);
+            for (unsigned b = 0; b < blocks; b++) {
+                if (reset && !b) {
+                    int part = lane == 7 ? 65535 : 8192*(lane+1);
+                    volume = start*65536 + floor_div((goal-start*65536)*part, 65536);
+                } else {
+                    volume = clamp32(floor_div(volume*rate, 65536));
+                }
+                int whole = floor_div(volume, 65536);
+                if (rate >= 65536 ? whole > target : whole < target) {
+                    volume += (int64_t)(target-whole)*65536;
+                    whole = target;
+                }
+                unsigned offset = 1024 + 16*b + 2*lane;
+                int x = sample(offset+half(132), 0);
+                for (int bus = 0; bus < 2; bus++) {
+                    int gain = rounded(whole*sample(236, bus));
+                    add_bus(offset+half(134+2*side+4*bus), x, gain);
+                }
+            }
+            put(state+2*lane, floor_div(volume, 65536));
+            put(state+16+2*lane, volume);
+        }
+    }
+}
+
 static void predict(unsigned block) {
     unsigned history = block ? 2048 + 16*(block-1) : 256;
     unsigned residual = 272 + 16*block;
@@ -269,6 +314,7 @@ int main(int argc, char **argv) {
     if (argc != 2 || fread(d, 1, sizeof d, stdin) != sizeof d) return 1;
     if (!strcmp(argv[1], "resample") || !strcmp(argv[1], "RESAMPLE")) resample(1);
     else if (!strcmp(argv[1], "filter")) filter();
+    else if (!strcmp(argv[1], "envelope")) envelope();
     else if (!strcmp(argv[1], "PREDICT")) predict(0);
     else if (!strcmp(argv[1], "MIX")) mix(256, 2048);
     else if (!strcmp(argv[1], "blocks_RESAMPLE")) resample(word(24));
