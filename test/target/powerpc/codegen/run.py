@@ -121,6 +121,10 @@ if abi == "x":
         assert "\tlwz " in step and "\taddi " in step
         assert (step.index("\tlwz ") < step.index("\taddi ")) == (flag == "-fschedule-insns2")
 
+        if flag == "-fschedule-insns2":
+            early = text.split("\nearly_test:\n")[1].split(".size")[0]
+            assert 0 <= early.find("\trlwinm. ") < early.find("\tmullw "), early
+
     def roots(*flags):
         text = subprocess.check_output([cc, *target, "-mabi=x", "-O2", "-fcheck-machine-writes", *flags,
                                         "-S", root / "roots.x", "-o", "-"], text=True)

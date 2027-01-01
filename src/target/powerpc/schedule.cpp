@@ -152,7 +152,7 @@ struct Pipeline {
         if (op.data) done = std::max(done, ready[static_cast<unsigned>(std::countr_zero(op.data))]);
         for (auto m = op.writes; m; m &= m - 1)
             ready[static_cast<unsigned>(std::countr_zero(m))] = done;
-        if (op.writes & control) branch = done + costs[BranchLookahead];
+        if (op.writes & control) branch = std::max(branch, done + costs[BranchLookahead]);
 
         // Entries leave in program order. Only the first completion
         // slot accepts every kind of instruction.
@@ -202,6 +202,11 @@ bool reorder(std::span<Op> ops, At word_at, const Subtarget& cpu, const Word* en
     Mask control = 0;
     if (!f && end && (end->opcode == Opcode::Bc || end->opcode == Opcode::Bctr || end->opcode == Opcode::Bctrl))
         control = value(end->opcode == Opcode::Bc ? end->uses.front().id : ctr);
+    // Before allocation a comparison ends the movable region. Start
+    // its inputs early, before register reuse can tie them to other work.
+    if (f && end && (end->opcode == Opcode::Mtctr || std::ranges::find(end->defs, cr()) != end->defs.end()))
+        for (const auto r : end->uses)
+            if (r.kind == machine::RegisterKind::Virtual) control |= value(r.id);
     Pipeline original;
     for (unsigned n = 0; n < count; ++n) {
         auto& op = ops[n];
@@ -240,7 +245,9 @@ bool reorder(std::span<Op> ops, At word_at, const Subtarget& cpu, const Word* en
         order[at++] = n;
     };
     if (!sched::list(region, count, live ? &pressure : nullptr,
-                     [](const Op& a, const Op&, Mask) { return a.latency; },
+                     [&](const Op& a, const Op& b, Mask) {
+                         return a.latency + ((b.writes & control) ? costs[BranchLookahead] : 0);
+                     },
                      [](const Op& a, const Op& b) {
                          return a.unit == Memory && b.unit == Memory && (a.store || b.store);
                      }, priority, issue)) return false;
@@ -285,10 +292,10 @@ bool schedule_values(native::FunctionLowering& lowering) {
              out.contains(code[n - 1].defs.front().id))) return {};
         return {true, true};
     };
-    const auto schedule = [&](Bundle code, std::span<Op> ops, const native::LiveSet& out, const Word*,
+    const auto schedule = [&](Bundle code, std::span<Op> ops, const native::LiveSet& out, const Word* end,
                               bool, Pressure::Counts scratch, sched::Sequence& order) {
         return reorder(ops.first(code.size()), [&](unsigned n) -> const Word& { return code[n]; },
-                       cpu, nullptr, order, &f, &out, scratch);
+                       cpu, end, order, &f, &out, scratch);
     };
     return sched::values<Op>(f, lowering.file, lowering.own, {2, Graph::capacity, 0, 0}, phi, select,
                              [](const auto&) { return false; }, schedule);
