@@ -1700,6 +1700,14 @@ void AssemblyEmitter::select_block_instructions() {
     for (auto& function : module_.functions) {
         active_ = function.target_override;
         index_storage(function);
+        if (hir_.function(function.source).naked) {
+            prepare_predicates(function);
+            select_integer_arithmetic(function);
+            select_storage(function);
+            select_residual_scalars(function);
+            for (auto& slot : function.stack_slots) slot.elided = true;
+            continue;
+        }
         plan_fused_integer_address_adds(function);
         plan_speculative_vector_advances(function);
         prepare_predicates(function);
@@ -1945,12 +1953,14 @@ void AssemblyEmitter::prepare_control() {
     for (auto& function : module_.functions) {
         active_ = function.target_override;
         index_storage(function);
-        const auto align = aligned_loop_headers(function);
-        const bool wide = uses_wide_vectors(function);
-        if (share_allocated_tails(function, wide)) index_storage(function);
+        const bool naked = hir_.function(function.source).naked;
+        const auto align = naked ? decltype(aligned_loop_headers(function)){} : aligned_loop_headers(function);
+        const bool wide = !naked && uses_wide_vectors(function);
+        if (!naked && share_allocated_tails(function, wide)) index_storage(function);
         const auto* manual = manual_plans_.find(function.source);
-        if (!verify_x87_stack(function, manual ? manual->x87.input_depth : 0, diagnostics_)) return;
-        const auto targets = compact_layout(function, align);
+        if (!naked && !verify_x87_stack(function, manual ? manual->x87.input_depth : 0, diagnostics_)) return;
+        const auto targets = naked ? decltype(compact_layout(function, align)){} :
+            compact_layout(function, align);
         const auto framed = machine::framed_blocks(function);
         const auto depths = options_.cprop_registers && options_.optimize_for == OptimizationGoal::Speed
             ? native::loop_depths(function) : std::vector<unsigned>{};
@@ -2002,6 +2012,7 @@ void AssemblyEmitter::prepare_control() {
             owner.instructions = std::move(code);
         }
         place_edge_stubs(function, stubs);
+        if (naked) continue;
         if (wide && !manual && function.labels.empty() && options_.peephole2 &&
             options_.optimize_for == OptimizationGoal::Speed)
             elide_upper_clears(function);
@@ -2351,7 +2362,26 @@ void AssemblyEmitter::select_storage(machine::Function& function) {
             const auto kind = symbol ? select_symbol_address(*symbol, op.opcode == Opcode::PrepareCall)
                                      : SymbolAddress::Rip;
             const auto count = code.size();
-            if (!SimdSelection(temps_, function, processor(), options_, homes, op, code, &next_local_label)
+            const bool constrained = hir_.function(function.source).naked;
+            if (constrained && symbol && symbol->object) {
+                const auto& object = hir_.object(*symbol->object);
+                if (object.fixed_address) {
+                    const auto address = *object.fixed_address + static_cast<std::uint64_t>(symbol->addend);
+                    if (!std::in_range<std::int32_t>(static_cast<std::int64_t>(address)))
+                        diagnostics_.error(op.location, "raw code reaches fixed-address object '" + object.source_name +
+                                           "' only through a 32-bit absolute address");
+                } else if (object.is_thread_local)
+                    diagnostics_.error(op.location, "raw code cannot address thread-local object '" +
+                                       object.source_name + "'");
+                else if (options_.code_model == CodeModel::Large || options_.code_model == CodeModel::Medium)
+                    diagnostics_.error(op.location, "raw code addresses object '" + object.source_name +
+                                       "' relative to the instruction pointer, which needs the small or kernel code model");
+                else if (kind != SymbolAddress::Rip)
+                    diagnostics_.error(op.location, "raw code cannot address preemptible object '" +
+                                       object.source_name + "' without a GOT entry");
+            }
+            if (!SimdSelection(temps_, function, processor(), options_, homes, op, code, &next_local_label,
+                               nullptr, constrained)
                     .storage_access(kind, symbol, elf_large_pic_model(), next_anchor, diagnostics_)) {
                 code.push_back(std::move(op));
             } else if (symbol && !safe_assembly_text(symbol->name)) {

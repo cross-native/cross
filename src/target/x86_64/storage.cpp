@@ -510,6 +510,7 @@ void MachineLowerer::create_stack_slots(const mir::ManagedFunction& source) {
         }
         current_.stack_slots.push_back(std::move(target));
     }
+    if (hir_.function(source.source).naked) return;
     hard_register_saves_.clear();
     std::unordered_set<std::string> hard_storage;
     for (const auto& slot : source.slots) {

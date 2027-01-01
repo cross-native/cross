@@ -120,7 +120,7 @@ void SimdSelection::scalar_access(Diagnostics& diagnostics) {
     Operand address = value_.operands.front();
     if (pointer) {
         const auto base = std::get<machine::RegisterOperand>(address).value;
-        const auto work = fp ? color(base).value_or(rax) : rax;
+        const auto work = fp || constrained_ ? color(base).value_or(rax) : rax;
         load_integer(base, work);
         address = machine::FrameAddressOperand{work, static_cast<std::int32_t>(pointer_displacement(value_, read ? 1U : 2U))};
     }
@@ -145,7 +145,7 @@ void SimdSelection::scalar_access(Diagnostics& diagnostics) {
         return;
     }
     const auto width = pointer ? bits : std::get<machine::StackSlotOperand>(address).mode.bits;
-    if (!pointer && width <= 64) {
+    if ((!pointer || constrained_) && width <= 64) {
         const auto work = color(reg).value_or(rax);
         if (read) {
             form(width < 32 ? extension(width, 32, false) : integer_move(width), {address},

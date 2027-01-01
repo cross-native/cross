@@ -2009,6 +2009,8 @@ void MachineLowerer::lower_blocks(const mir::ManagedFunction& source) {
             }
             if (entity.naked && (managed_value.kind == mir::ValueKind::LifetimeStart ||
                                  managed_value.kind == mir::ValueKind::LifetimeEnd)) continue;
+            if (entity.naked && (managed_value.kind == mir::ValueKind::LifetimeStart ||
+                                 managed_value.kind == mir::ValueKind::LifetimeEnd)) continue;
             if (managed_value.parameter_unused || managed_value.kind == mir::ValueKind::VoidValue ||
                 managed_value.kind == mir::ValueKind::RecordPieces ||
                 managed_value.kind == mir::ValueKind::RecordResultPiece ||

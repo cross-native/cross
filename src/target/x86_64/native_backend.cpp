@@ -355,7 +355,7 @@ std::optional<machine::Function> MachineLowerer::lower_function(const mir::Manag
     native::DebugBindingSelection debug(hir_, subtarget_.target(), options_, source, current_);
     debug_selection_ = debug.active() ? &debug : nullptr;
     lower_blocks(source);
-    select_manual_boundaries();
+    if (!entity.naked) select_manual_boundaries();
     debug_selection_ = nullptr;
     debug.finish(hir_, subtarget_.target(),
                  [&](mir::ValueId value) -> std::optional<machine::Register> {
@@ -371,6 +371,16 @@ std::optional<machine::Function> MachineLowerer::lower_function(const mir::Manag
     for (const auto& label : source.labels) {
         current_.labels.push_back(
             {label.label, {label.block.value}});
+    }
+
+    if (entity.naked) {
+        propagate_machine_copies();
+        select_binary_immediates();
+        fuse_compare_branches();
+        eliminate_dead_machine_values();
+        allocate_naked();
+        current_.frame.local_size = static_cast<std::uint32_t>(source.naked_stack_bytes);
+        return std::move(current_);
     }
 
     native::MachineFunctionPassManager passes;

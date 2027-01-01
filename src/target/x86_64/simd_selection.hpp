@@ -35,10 +35,10 @@ public:
                   const std::vector<std::optional<machine::StackSlotId>>& homes,
                   const machine::Instruction& value, std::vector<machine::Instruction>& code,
                   unsigned* next_local_label = nullptr,
-                  const RegisterView* comparison_mask = nullptr)
+                  const RegisterView* comparison_mask = nullptr, bool constrained = false)
         : temps_(temps), function_(function), subtarget_(subtarget), options_(options), homes_(homes),
           value_(value), code_(code), next_local_label_(next_local_label),
-          comparison_mask_(comparison_mask) {}
+          comparison_mask_(comparison_mask), constrained_(constrained) {}
 
     bool run(Diagnostics& diagnostics);
 
@@ -378,6 +378,7 @@ private:
     std::vector<machine::Instruction>& code_;
     unsigned* next_local_label_;
     const RegisterView* comparison_mask_;
+    bool constrained_;
 };
 
 } // namespace cross::x86_64

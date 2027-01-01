@@ -34,7 +34,7 @@
 namespace cross::x86_64 {
 
 void MachineLowerer::propagate_machine_copies() {
-    if (!options_.cprop_registers) return;
+    if (!options_.cprop_registers && !hir_.function(current_.source).naked) return;
     const auto is_copy = [](const machine::Instruction& instruction) {
         if (instruction.opcode == Opcode::Expect ||
             instruction.opcode == Opcode::Reinterpret ||
@@ -748,7 +748,7 @@ void MachineLowerer::fold_promoted_extensions() {
 }
 
 void MachineLowerer::eliminate_dead_machine_values() {
-    if (!options_.machine_dce) return;
+    if (!options_.machine_dce && !hir_.function(current_.source).naked) return;
     const unsigned native_vector_bits =
         subtarget_.has_feature(Feature::Avx512f) ? 512U :
         subtarget_.has_feature(Feature::Avx2) ? 256U : 128U;

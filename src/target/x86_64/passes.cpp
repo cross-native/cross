@@ -72,7 +72,7 @@ bool MachineLowerer::encodable_binary_immediate(
 }
 
 void MachineLowerer::select_binary_immediates() {
-    if (!options_.machine_combine) return;
+    if (!options_.machine_combine && !hir_.function(current_.source).naked) return;
     std::vector<std::optional<machine::ImmediateOperand>> constants(
         current_.virtual_registers.size());
     std::vector<unsigned> uses(current_.virtual_registers.size());

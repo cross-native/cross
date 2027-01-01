@@ -221,7 +221,7 @@ bool MachineLowerer::speculatable_guard_instruction(const machine::Instruction& 
 }
 
 void MachineLowerer::fuse_compare_branches() {
-    if (!options_.compare_branch_fusion) return;
+    if (!options_.compare_branch_fusion && !hir_.function(current_.source).naked) return;
     std::vector<unsigned> uses(current_.virtual_registers.size());
     for (const auto& block : current_.blocks) {
         for (const auto& instruction : block.instructions) {

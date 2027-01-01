@@ -154,7 +154,7 @@ void SimdSelection::scalar_constant() {
         if (literal.value == 0) {
             zero(single ? (vex ? Op::SimdVxorps : Op::SimdXorps)
                         : (vex ? Op::SimdVxorpd : Op::SimdXorpd), dest, vex);
-        } else if ((cached || size) && options_.code_model != CodeModel::Medium &&
+        } else if ((constrained_ || cached || size) && options_.code_model != CodeModel::Medium &&
                    options_.code_model != CodeModel::Large) {
             form(single ? Op::SimdLiteralLoadSs : Op::SimdLiteralLoadSd,
                  {scalar_literal(literal)}, r(dest));
@@ -168,7 +168,7 @@ void SimdSelection::scalar_constant() {
     }
     const auto dest = color(target).value_or(view(rax, bits));
     const auto signed_value = static_cast<std::int64_t>(literal.value);
-    if (literal.value == 0) {
+    if (literal.value == 0 && !constrained_) {
         zero(Op::SimdXorl, view(dest, 32), false);
         code_.back().defs.push_back(flags());
     } else if (bits == 64 && literal.value <= std::numeric_limits<std::uint32_t>::max()) {
@@ -205,6 +205,27 @@ void SimdSelection::bit_operation(Diagnostics& diagnostics) {
             : value_.opcode == Op::Ctz ? CostedBitOperation::CountTrailingZeros
                                        : CostedBitOperation::PopulationCount;
         const auto path = bit_operation_instructions(subtarget_, operation, bits);
+        if (path.empty() && constrained_ && value_.opcode == Op::Popcount) {
+            // BT masks a register index to the width of the input.
+            // Count in the upper bits of the index, using only two GPRs.
+            const unsigned width = std::max<unsigned>(bits, 32);
+            const auto count = view(dest, 32);
+            const auto loop = new_label();
+            const auto next = new_label();
+            zero(Op::SimdXorl, count, false);
+            place_label(loop);
+            form(width == 64 ? Op::SimdBtq : Op::SimdBtl, {r(view(count, width)), r(view(input, width))}).defs = {flags()};
+            branch(Op::FlagsUge, next);
+            wide_form(Op::SimdAddl, {imm(width)}, r(count), true);
+            place_label(next);
+            wide_form(Op::SimdAddl, {imm(1)}, r(count), true);
+            form(Op::SimdTestl, {imm(bits - 1), r(count)}).defs = {flags()};
+            branch(Op::FlagsNe, loop);
+            wide_form(Op::SimdSubl, {imm(bits)}, r(count), true);
+            wide_form(Op::SimdShrl, {imm(std::countr_zero(width))}, r(count), true);
+            store_integer(target, count);
+            return;
+        }
         if (path.empty()) {
             diagnostics.error(value_.location, "unselected x86 bit operation '" +
                               std::string(opcode_name(value_.opcode)) + "'");
@@ -308,7 +329,8 @@ void SimdSelection::scalar_float_intrinsic() {
     const auto bits = x.mode.bits;
     const bool single = bits == 32;
     const auto x0 = xmm(0, bits);
-    const auto x1 = xmm(1, bits);
+    const auto x1 = !constrained_ ? xmm(1, bits) : op == Op::Fcopysign
+        ? view(value_.clobbers.front(), bits) : *color(target);
     const auto x2 = xmm(2, bits);
     const auto operand = [&](Reg source, Reg scratch) {
         const auto reg = color(source).value_or(scratch);
@@ -346,7 +368,7 @@ void SimdSelection::scalar_float_intrinsic() {
     }
     if (op == Op::Fabs || op == Op::Fcopysign) {
         const bool sign = op == Op::Fcopysign;
-        if (literal_masks()) {
+        if (constrained_ || literal_masks()) {
             const auto dest = color(target).value_or(x2);
             const auto value = operand(x, x0);
             if (sign) masked(and_op, vand, operand(value_.uses[1], x1), sign_mask(bits), x1);
@@ -373,7 +395,7 @@ void SimdSelection::scalar_float_intrinsic() {
     }
     const auto y = value_.uses[1];
     const auto left = operand(x, x0);
-    if ((options_.floating_environment.traps &
+    if (constrained_ || (options_.floating_environment.traps &
          floating::exception_set(floating::Exception::Invalid)) != 0) {
         // A quiet NaN would trap on MINSS/MAXSS. Compare quietly and
         // choose y on unordered inputs unless only y is a NaN.

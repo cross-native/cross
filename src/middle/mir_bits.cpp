@@ -56,6 +56,12 @@ public:
                 const auto bits = operation
                     ? integer_bits(function_.values[id.value].operands.front())
                     : 0U;
+                if (operation == Operation::PopulationCount && bits <= 64 &&
+                    module_.function(function_.source).naked && subtarget_.target().instruction_model &&
+                    subtarget_.target().instruction_model->fixed_operands) {
+                    rewritten.push_back(id);
+                    continue;
+                }
                 if (!operation || bits == 0 ||
                     best(*operation, bits).second == Plan::Native) {
                     rewritten.push_back(id);

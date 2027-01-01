@@ -323,6 +323,8 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         auto& function = module.functions[index];
         const auto& cpu = function.processor(subtarget);
         if (!hir_context.function(function.source).naked) return;
+        if (cpu.target().instruction_model && cpu.target().instruction_model->fixed_operands)
+            thread_boolean_phi_branches(function, module, hir_context, cpu, options);
         if (!options.tree_copy_prop) {
             promote_scalar_slots(function, hir_context);
             propagate_trivial_copies(function, hir_context);

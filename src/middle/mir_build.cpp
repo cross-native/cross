@@ -1706,6 +1706,10 @@ void ManagedLowerer::lower_statement(const Statement& statement) {
                     if (!active.physical_location) continue;
                     const auto* active_view = find_register(
                         target_, *active.physical_location);
+                    // A named parameter of a naked function observes its
+                    // incoming register. A local can prepare a new value
+                    // there for the next transfer.
+                    if (naked_ && active.source_parameter) continue;
                     if (active_view &&
                         view->storage == active_view->storage) {
                         diagnostics_.error(

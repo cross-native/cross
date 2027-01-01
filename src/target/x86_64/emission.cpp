@@ -1196,7 +1196,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
     const auto profile_label = assembly_local_prefix(format_) + "cross.x86." + hir::label_stem(entity) + ".profile";
     block_profile.begin(output_, profile_label);
     // Mach-O temporary block labels keep every CFI row in the function's atom.
-    cfi_ = describe_frame_with_cfi();
+    cfi_ = !entity.naked && describe_frame_with_cfi();
     const auto& program = *function.frame.program;
     cfi_state_ = cfi_body_ = frame_cfi().entry();
     for (const auto& inst : program.prologue)
@@ -1230,7 +1230,7 @@ void AssemblyEmitter::emit_function(machine::Function& function) {
         output_ << ".cfi_signal_frame\n.cfi_offset 16, " << offset
                 << "\n.cfi_offset 7, " << offset + 24 << "\n.cfi_offset 49, " << offset + 16 << "\n";
     }
-    const bool seh = format_ == ObjectFormat::Coff && unwind_enabled() && !options_.unwind_records;
+    const bool seh = !entity.naked && format_ == ObjectFormat::Coff && unwind_enabled() && !options_.unwind_records;
     if (seh) output_ << ".seh_proc " << symbol << "\n";
     emit_frame_unwind(program.entry_unwind);
 

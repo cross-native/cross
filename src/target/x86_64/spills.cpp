@@ -383,7 +383,7 @@ void MachineLowerer::materialize_simd_operands() {
             audit.step(code);
             const auto start = code.size();
             SimdSelection selection(temps_, current_, subtarget_, options_, homes, operation, code,
-                                    &next_local_label, comparison_mask_);
+                                    &next_local_label, comparison_mask_, hir_.function(current_.source).naked);
             if (selection.run(diagnostics_) || materialize_x87_arithmetic(operation, homes, code)) {
                 // SIMD expansion replaces the virtual destination by
                 // physical views. A later argument copy can disappear

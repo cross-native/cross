@@ -888,6 +888,17 @@ void AssemblyEmitter::prepare_frames() {
     for (auto& function : module_.functions) {
         active_ = function.target_override;
         const auto& entity = hir_.function(function.source);
+        if (entity.naked) {
+            machine::FrameProgram program;
+            const auto sp = machine::Register::physical_register({find_register_view("rsp")->storage_id}, machine::i64);
+            program.stack_pointer = sp;
+            program.addresses = machine::FrameAddresses{{sp, 0}, {sp, 0}, 0, function.frame.local_size + 8, false, {}};
+            function.frame.local_size = 0;
+            function.frame.program = std::move(program);
+            function.frame.finalized = true;
+            prepare_frame_body(function);
+            continue;
+        }
         prepare_frame(function);
         // A pushed save gets its offset only when the pushes are ordered.
         function.frame.finalized = true;

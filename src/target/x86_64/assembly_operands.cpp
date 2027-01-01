@@ -127,6 +127,10 @@ std::string AssemblyEmitter::symbol_displacement(const machine::SymbolOperand& s
 }
 
 std::string AssemblyEmitter::symbol_memory(const machine::SymbolOperand& symbol) const {
+    if (symbol.object) {
+        const auto& object = hir_.object(*symbol.object);
+        if (object.fixed_address) return std::to_string(static_cast<std::int64_t>(*object.fixed_address) + symbol.addend);
+    }
     if (initial_exec_memory(symbol))
         return "%fs:" + (symbol.addend ? std::to_string(symbol.addend) : std::string{}) +
             "(" + register_name(canonical_storage_view({temps_(fixed_gpr("r11", machine::i64)).id})->storage_name, 64) + ")";

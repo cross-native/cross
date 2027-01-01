@@ -687,6 +687,7 @@ private:
 
     void place_fixed_constants();
 
+    void allocate_naked();
     void allocate_registers();
 
     void share_temporary_homes();

@@ -869,7 +869,8 @@ ValueId ManagedLowerer::store_slot(const LocalBinding& binding, ValueId source,
 ValueId ManagedLowerer::load_global(const hir::Object& object, SourceLocation location) {
     // A fixed address, or a type whose alignment a typedef lowers, is
     // accessed through the object's address, which carries it.
-    if (object.fixed_address || pointee_alignment(object.type, 0) != 0 ||
+    if ((object.fixed_address && !(naked_ && target_.instruction_model && target_.instruction_model->fixed_operands)) ||
+        pointee_alignment(object.type, 0) != 0 ||
         reversed_extended_float(object.type))
         return *load_pointer(global_address(object, location), location);
     if (atomic_object_type(hir_, object.type)) {
@@ -891,7 +892,8 @@ ValueId ManagedLowerer::load_global(const hir::Object& object, SourceLocation lo
 
 ValueId ManagedLowerer::store_global(const hir::Object& object, ValueId source,
                      SourceLocation location) {
-    if (object.fixed_address || pointee_alignment(object.type, 0) != 0 ||
+    if ((object.fixed_address && !(naked_ && target_.instruction_model && target_.instruction_model->fixed_operands)) ||
+        pointee_alignment(object.type, 0) != 0 ||
         reversed_extended_float(object.type))
         return *store_pointer(global_address(object, location), source, location);
     if (atomic_object_type(hir_, object.type)) {
