@@ -557,7 +557,14 @@ const u64 expected[255][6] = {
 [[noinline]] static u64 complement64(in u64 x) { return 0u64 - (x + 1u64); }
 [[noinline]] static u32 complement32(in u32 x) { return 0u32 - (x + 1u32); }
 
+[[noinline]] static i32 product_sum(in i32 a, in i32 b) { return a * 128 + b; }
+[[noinline]] static i64 product_difference(in i64 a, in i64 b) { return a - b * 8192i64; }
+
 global u32 test_main() {
+    i32 x = (i32)inputs[2];
+    i32 y = (i32)inputs[1];
+    if (product_sum(x, y) != -127) return 300u32;
+    if (product_difference(y, x) != 8193i64) return 301u32;
     for (u32 i = 0u32; i < 6u32; i = i + 1u32) {
         u64 a = inputs[i];
         u64 b = inputs[(i + 1u32) % 6u32];

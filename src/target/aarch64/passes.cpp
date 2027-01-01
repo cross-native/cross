@@ -757,20 +757,21 @@ bool fold_register_operands(machine::Function& function) {
                 continue;
             }
 
-            // A field that reaches the top of the encoded word is a
-            // logical right shift. Use the ALU's shifted operand.
-            if (producer.opcode == Opcode::Ubfx && !compare && alu.operands.size() == 2) {
-                const auto lsb = std::get<machine::ImmediateOperand>(producer.operands[1]).value;
-                const auto width = std::get<machine::ImmediateOperand>(producer.operands[2]).value;
+            // Copy propagation exposes left shifts from constant products.
+            // A field reaching the top of the word is a logical right shift.
+            const bool left = producer.opcode == Opcode::LslImmediate;
+            if ((left || producer.opcode == Opcode::Ubfx) && !compare && alu.operands.size() == 2) {
+                const auto amount = std::get<machine::ImmediateOperand>(producer.operands[1]).value;
                 const auto bits = result.mode.bits > 32 ? 64U : 32U;
                 const bool swap = add && alu.uses[0] == result;
-                if (lsb + width == bits && (swap || alu.uses[1] == result)) {
+                if ((left || amount + std::get<machine::ImmediateOperand>(producer.operands[2]).value == bits) &&
+                    (swap || alu.uses[1] == result)) {
                     const auto first = alu.uses[swap ? 1 : 0];
                     const auto input = producer.uses.front();
                     alu.uses = {first, input};
                     alu.operands = {machine::RegisterOperand{first}, machine::RegisterOperand{input},
-                                    machine::ImmediateOperand{1, 0, machine::i64, false},
-                                    machine::ImmediateOperand{lsb, 0, machine::i64, false}};
+                                    machine::ImmediateOperand{left ? 0U : 1U, 0, machine::i64, false},
+                                    machine::ImmediateOperand{amount, 0, machine::i64, false}};
                     code.erase(code.begin() + static_cast<std::ptrdiff_t>(at - 1));
                     changed = true;
                     continue;

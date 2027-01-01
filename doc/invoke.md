@@ -816,7 +816,7 @@ with `-ffixed-REG` leaves fewer available.
 | `-fdelayed-branch` | O1 O2 O3 Os Oz | Fill MIPS branch, call and return delay slots with useful work. Independent of latency scheduling. |
 | `-ffold-frame-offsets` | on | Fold constant offsets into stack addresses after frame layout with `-fcombine-addresses`. Other address folding is independent. |
 | `-ffold-memory-operands` | O2 O3 Os Oz | Use an x86-64 memory operand in place of a separate load. |
-| `-fmachine-combine` | Og O1 O2 O3 Os Oz | Combine operations into cheaper target instructions, including loads that extend a narrow value for its readers. |
+| `-fmachine-combine` | Og O1 O2 O3 Os Oz | Combine operations into cheaper target instructions, including loads that extend a narrow value for its readers. AArch64 can fold a single-use shift from a constant product into an addition or subtraction after copy propagation. |
 | `-fmachine-cse` | O2 O3 Os Oz | Reuse repeated machine computations. |
 | `-fmachine-dce` | Og O1 O2 O3 Os Oz | Delete unused machine computations. |
 | `-fmachine-load-cse` | O2 O3 Os Oz | Reuse repeated nonvolatile loads after instruction selection. |
