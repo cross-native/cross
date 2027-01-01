@@ -92,6 +92,29 @@ for i in range(8):
     checks += f'    if (small[{i}] != (u8)a16[{i}]) return {i+1};\n'
 expect.update(['ppacb', 'pextlb', 'prot3w', 'ldl', 'ldr', 'sdl', 'sdr'])
 
+# Quadword loads and unpacking must survive the separate expansion
+# of doubleword division and the ABI of vectors with 128-bit lanes.
+source += """
+typedef u64 pair [[vector_size(16)]];
+typedef u128 wide [[vector_size(32)]];
+[[noinline]] global void divpair(in pair *a, in pair *b, in pair *dst) {
+    *dst = *a / *b;
+}
+[[noinline]] global wide large(in wide x, in wide y) {
+    return x + y;
+}
+static pair a = {0x8000000000000000u64, 34};
+static pair b = {2, 17};
+static wide c = {0xffffffffffffffffu64, 60};
+"""
+checks += """
+    pair dst;
+    divpair(&a, &b, &dst);
+    if (dst[0] != 0x4000000000000000u64 || dst[1] != 2) return 1;
+    wide result = large(c, c);
+    if (result[0] != ((u128)0xffffffffffffffffu64 << 1) || result[1] != 120) return 2;
+"""
+
 source += """
 typedef V32 any32 [[aligned(1)]];
 [[noinline]] global void misaligned(in any32 *p, in any32 *r) { *r = *p + *p; }

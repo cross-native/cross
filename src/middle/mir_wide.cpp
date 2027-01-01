@@ -516,6 +516,11 @@ private:
     // whole wide integers. Keep its other native numeric casts at that
     // boundary and legalize their integer inputs and outputs as needed.
     bool native_numeric_boundary(const ManagedValue& value) const {
+        // A target may expand missing arithmetic at a smaller width
+        // while still transferring native words through built-ins.
+        if (value.kind == ValueKind::MachineInstruction)
+            return 2 * half_bits_ <= subtarget_.integer_register_bits() &&
+                   subtarget_.selected_integer_bits() < subtarget_.integer_register_bits();
         // A native vector can have a lane wider than a core register.
         // Join a pair at insertion and split it again at extraction.
         if (value.kind == ValueKind::Splat || value.kind == ValueKind::InsertElement ||

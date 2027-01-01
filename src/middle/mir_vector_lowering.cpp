@@ -71,7 +71,9 @@ public:
         // visiting any blocks. A native value is its own only part.
         for (unsigned i = 0; i < parts_.size(); ++i) {
             const auto type = f_.values[i].type;
-            if (!fixed(m_, type) || (packed && f_.values[i].kind == K::MachineInstruction)) continue;
+            if (!fixed(m_, type)) continue;
+            if (packed && (f_.values[i].kind == K::MachineInstruction ||
+                           type_bits(m_, *m_.type(type).element) > 64)) continue;
             if (channels ? type_bits(m_, type) <= channels->bits : !scalar && !split(m_, target_, type)) {
                 parts_[i].push_back({0, m_.type(type).lanes, type, {i}});
                 continue;
@@ -1003,7 +1005,9 @@ void split_vector_channels(ManagedFunction& function, hir::Module& module,
 void lower_packed_vectors(ManagedFunction& function, hir::Module& module, const Subtarget& target,
                           const CompilerOptions& options) {
     if (!std::ranges::any_of(function.values, [&](const ManagedValue& v) {
-            return fixed(module, v.type) && (v.kind == K::Binary || v.kind == K::Unary ||
+            return fixed(module, v.type) && type_bits(module, v.type) == 128 &&
+                type_bits(module, *module.type(v.type).element) <= 32 &&
+                (v.kind == K::Binary || v.kind == K::Unary ||
                 v.kind == K::Splat || v.kind == K::Intrinsic || v.kind == K::InsertElement ||
                 v.kind == K::Select || load_kind(v.kind));
         })) return;
