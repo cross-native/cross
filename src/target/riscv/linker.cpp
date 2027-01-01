@@ -3,6 +3,7 @@
 #include "target/riscv/linker.hpp"
 
 #include "linker/linker.hpp"
+#include "linker/relaxation.hpp"
 #include "linker/thunks.hpp"
 #include "target/riscv/attributes.hpp"
 #include "target/riscv/elf.hpp"
@@ -42,6 +43,7 @@ std::uint64_t value_of(const RelocationContext& c, const Rel& rel) {
 }
 
 class RiscVLinker final : public Target {
+    Relaxation relaxation;
     struct Stub : ThunkSection {
         struct Entry { InputSection* source; Rel target; unsigned offset; };
         std::map<std::tuple<InputFile*, unsigned, std::int64_t>, Entry> veneers;
@@ -152,6 +154,7 @@ public:
             return stub.veneers.size() * (wide ? 24 : 8);
         });
     }
+    bool relax_sections(std::span<OutputSection* const>, const ContextFactory&, bool) override;
     void relocate(const RelocationContext&,Bytes) const override;
     std::vector<std::unique_ptr<InputSection>> create_sections(std::span<InputSection* const> sections) override {
         std::vector<std::unique_ptr<InputSection>> result;
@@ -301,6 +304,104 @@ void RiscVLinker::merge_sections(std::span<InputSection* const> sections, Diagno
     }
     first->data = result.encode();
     first->size = first->data.size();
+}
+
+bool RiscVLinker::relax_sections(std::span<OutputSection* const> outputs,
+                                const ContextFactory& context, bool relax) {
+    const auto candidate = [=](const InputSection& section) {
+        return (section.flags & elf::shf_execinstr) && std::ranges::any_of(section.relocations,
+            [=](const auto& r) { return r.type == Align || (relax && r.type == Relax); });
+    };
+    return relaxation.run(outputs, context, candidate, [&](Relaxation::Section& state, const RelocationContext& c) {
+        auto& relocations = state.input.relocations;
+        Bytes bytes = state.input.data;
+        const auto gp = c.position_independent() ? std::nullopt : c.symbol_address("__global_pointer$");
+        auto marked = [&](std::size_t i) {
+            return i+1 < relocations.size() && relocations[i+1].type == Relax &&
+                   relocations[i+1].offset == relocations[i].offset;
+        };
+        for (std::size_t i = 0; i < relocations.size(); ++i) {
+            auto& r = relocations[i];
+            const auto off = r.offset;
+            if (r.type == Align) {
+                const auto count = std::uint64_t(r.addend);
+                if (!count || off > bytes.size() || count > bytes.size() - off) {
+                    c.error(off,"invalid R_RISCV_ALIGN padding");
+                    continue;
+                }
+                const auto mask = std::bit_ceil(count+1) - 1;
+                const auto keep = (state.next.removed() - c.place(off)) & mask;
+                if (keep > count || (keep & 1)) {
+                    c.error(off,"insufficient R_RISCV_ALIGN padding");
+                    continue;
+                }
+                for (unsigned k = 0; k + 4 <= keep; k += 4) put(bytes,off+k,0x13);
+                if (keep & 2) put(bytes,off+keep-2,1,2);
+                state.remove(off+keep,count-keep,c);
+                r.type = None;
+                continue;
+            }
+            if (!relax || !marked(i) || off > bytes.size() || bytes.size()-off < 8) continue;
+            if (r.type != Call && r.type != CallPlt && r.type != Hi && r.type != TpHi && r.type != PcHi) continue;
+            const auto s = c.symbol(r.symbol.value);
+            if (s.undefined || s.removed || s.unplaced || s.merge ||
+                state.interior_entry(off, r.type == TpHi ? 12 : 8)) continue;
+            const auto value = s.value + r.addend;
+            const auto high = read(bytes,off);
+            if (r.type == Call || r.type == CallPlt) {
+                const auto delta = std::int64_t(value - c.place(state.previous.at(off)));
+                const auto low = read(bytes,off+4);
+                const auto rd = (low >> 7) & 31;
+                if ((high & 127) != 0x17 || (low & 0x707f) != 0x67 ||
+                    ((high >> 7) & 31) != ((low >> 15) & 31) || (delta & 1)) continue;
+                if ((state.input.file->flags & 1) && (rd == 0 || (rd == 1 && !wide)) && fits(delta,12)) {
+                    put(bytes,off,rd ? 0x2001 : 0xa001,2);
+                    state.remove(off+2,6,c);
+                    r.type = CJump;
+                } else if (fits(delta,21)) {
+                    put(bytes,off,0x6f | (rd << 7));
+                    state.remove(off+4,4,c);
+                    r.type = Jal;
+                }
+                continue;
+            }
+
+            // Only discard a high instruction when its paired consumer
+            // overwrites the temporary. An unpaired use must keep the base.
+            const bool tp = r.type == TpHi;
+            const bool pc = r.type == PcHi;
+            const auto base = tp ? c.tls_base() : gp;
+            const bool zero = !tp && !pc && !c.position_independent() && fits(std::int64_t(value),12);
+            if (!zero && (!base || !fits(std::int64_t(value - *base),12))) continue;
+            const auto rd = (high >> 7) & 31;
+            if (!rd || rd == 3 || rd == 4 || (high & 127) != (pc ? 0x17 : 0x37)) continue;
+            const auto j = i + (tp ? 4 : 2);
+            if (!marked(j) || relocations[j].offset != off + (tp ? 8 : 4) ||
+                bytes.size()-off < (tp ? 12U : 8U)) continue;
+            auto& low = relocations[j];
+            if (pc) {
+                if (low.type != PcLoI || low.addend ||
+                    c.symbol(low.symbol.value).value != c.place(state.previous.at(off))) continue;
+            } else if (low.type != (tp ? TpLoI : LoI) || low.symbol.value != r.symbol.value ||
+                       low.addend != r.addend) continue;
+            auto word = read(bytes,low.offset);
+            if (((word >> 15) & 31) != rd || ((word >> 7) & 31) != rd ||
+                ((word & 127) != 3 && (word & 0x707f) != 0x13)) continue;
+            if (tp) {
+                auto& add = relocations[i+2];
+                if (add.offset != off+4 || add.type != TpAdd || !marked(i+2) ||
+                    add.symbol.value != r.symbol.value || add.addend != r.addend ||
+                    read(bytes,off+4) != (0x400033 | (rd<<15) | (rd<<7))) continue;
+                add.type = None;
+            }
+            put(bytes,low.offset,(word & ~(31U<<15)) | ((zero ? 0 : tp ? 4 : 3) << 15));
+            low.type = zero ? LoI : tp ? TpI : GpI;
+            low.symbol = r.symbol;
+            low.addend = r.addend;
+            r.type = None;
+            state.remove(off,low.offset-off,c);
+        }
+    });
 }
 
 void RiscVLinker::relocate(const RelocationContext& c, Bytes bytes) const {

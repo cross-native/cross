@@ -118,6 +118,7 @@ def text(path):
 
 
 checked = 0
+compressible = 0
 if oracle == "llvm":
     help_text = subprocess.run([llvm, "-triple=riscv64", "-mattr=help"], text=True,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout
@@ -162,5 +163,34 @@ for (bits, compact, zcmp), group in groups.items():
                   if data[i:i+stride] != ref[i:i+stride]]
         assert not errors and len(ref) == len(data), (len(errors), errors[:12])
     checked += len(group)
-print(checked, "instructions checked,", oracle)
+    if compact:
+        continue
+    # Repeat full-width source forms with automatic compression enabled.
+    compressed_arch = arch.replace("imafdh", "imafdch")
+    cross[3] = "-march="+compressed_arch
+    subprocess.run(cross+["-o","compressed.o","forms.s"], check=True)
+    short = text("compressed.o")
+    if oracle != "cross":
+        if oracle == "gnu":
+            peer[1] = cross[3]
+        else:
+            peer[2] += ",+c"
+        subprocess.run(peer+["-o","compressed-peer.o","forms.s"], check=True)
+        ref = text("compressed-peer.o")
+        def split_words(buf):
+            off = 0
+            for line in group:
+                n = 4 if buf[off] & 3 == 3 else 2
+                yield buf[off:off+n].hex()
+                off += n
+        errors = [(s,a,b) for s,a,b in zip(group,split_words(short),split_words(ref)) if a != b]
+        # LLVM 21 leaves NTL hints wide even with C. Check the exact
+        # explicit C.NTL encoding and the wide NTL independently above.
+        ntl = {"ntl.p1": "0a90", "ntl.pall": "0e90", "ntl.s1": "1290", "ntl.all": "1690"}
+        if oracle == "llvm":
+            errors = [(s,a,b) for s,a,b in errors if a != ntl.get(s.strip()) or
+                      b != data[group.index(s)*4:group.index(s)*4+4].hex()]
+        assert not errors, (len(errors),errors[:10])
+    compressible += len(group)
+print(checked, "instructions checked,", compressible, "repeated with C,", oracle)
 assert checked == len(table) * 4

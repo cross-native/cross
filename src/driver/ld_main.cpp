@@ -94,6 +94,7 @@ void print_help() {
   --defsym SYMBOL=EXPR    define SYMBOL as the script expression EXPR
   -Ttext=ADDR, -Tdata=ADDR, -Tbss=ADDR, --section-start=NAME=ADDR
                           place an output section at ADDR
+  --icf[=safe|all|none]   fold identical leaf function sections
   --[no-]relax            enable or disable optional section relaxation
   --gc-sections           remove unreferenced sections
   --print-gc-sections     list the sections --gc-sections removes
@@ -352,6 +353,12 @@ public:
                 options.strip_debug = true;
             } else if (argument == "-S" || argument == "--strip-debug") {
                 options.strip_debug = true;
+            } else if (argument == "--icf" || argument == "--icf=safe") {
+                options.icf = linker::Options::Icf::Safe;
+            } else if (argument == "--icf=all") {
+                options.icf = linker::Options::Icf::All;
+            } else if (argument == "--icf=none") {
+                options.icf = linker::Options::Icf::None;
             } else if (argument == "--relax" || argument == "--no-relax") {
                 options.relax = argument == "--relax";
             } else if (argument == "--gc-sections") {

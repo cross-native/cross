@@ -4,6 +4,7 @@
 
 #include "common/code_address.hpp"
 #include "linker/format.hpp"
+#include "linker/icf.hpp"
 
 #include <algorithm>
 #include <fstream>
@@ -1752,6 +1753,8 @@ bool Link::run(std::span<const std::string> scope_definitions) {
         }
     }
     if (options_.gc_sections) collect_garbage();
+    if (options_.icf != Options::Icf::None)
+        fold_functions(placements_, included_sections(), symbols_, *target_, options_.icf == Options::Icf::Safe);
     if (script_.images && !check_unplaced()) return false;
     for (auto& placement : placements_) {
         for (auto& item : placement->items) {
@@ -1809,6 +1812,7 @@ bool Link::run(std::span<const std::string> scope_definitions) {
             }
         }
         if (target_->add_thunks(emitted, factory, insert)) again = true;
+        if (target_->relax_sections(emitted, factory, options_.relax)) again = true;
         if (diagnostics_.errors() != 0) return false;
         if (dynamic_) {
             const auto count = position_independent() ? target_->relative_relocations(included_sections(), factory) : 0;
@@ -1819,7 +1823,7 @@ bool Link::run(std::span<const std::string> scope_definitions) {
         }
         if (!again) break;
         if (attempt == 32) {
-            diagnostics_.command_error("the layout does not settle: thunks or dynamic relocations keep changing");
+            diagnostics_.command_error("the layout does not settle: section sizes or dynamic relocations keep changing");
             return false;
         }
     }

@@ -410,6 +410,7 @@ public:
     // do not reach their targets, as sections placed after included code
     // sections, or resizes the ones it added; whether anything changed,
     // which makes the link lay out again.
+    virtual bool relax_sections(std::span<OutputSection* const>, const ContextFactory&, bool) { return false; }
     virtual bool add_thunks(std::span<OutputSection* const> /*outputs*/, const ContextFactory& /*context*/,
                             const Insert& /*insert*/) {
         return false;
@@ -562,6 +563,8 @@ struct Options {
     std::string image_format;
     std::optional<std::string> image_layout;
     bool relax{true};
+    enum class Icf { None, Safe, All };
+    Icf icf{Icf::None};
     bool gc_sections{};
     bool print_gc_sections{};
     // `-z dead-reloc-in-nonalloc=GLOB=VALUE`, in order; the last match wins.

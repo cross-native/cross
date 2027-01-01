@@ -1502,6 +1502,8 @@ absolute symbols unless named as entry or required by `-u` or `EXTERN`.
 | `--oformat=FORMAT` | Choose an ELF format, `binary`, `gba`, `nds7`, `nds`, `3dsx`, `z64`, `psexe`, `pbp`, `prx`, `nro`, `dol` or `rpx`. |
 | `-Ttext=ADDR`, `-Tdata=ADDR`, `-Tbss=ADDR`, `--Ttext`, `--Tdata`, `--Tbss` | Place the named section at a hexadecimal address. |
 | `--section-start=NAME=ADDR` | Set the hexadecimal address of output section NAME. |
+| `--relax`, `--no-relax` | Shorten marked RISC-V calls and eligible address sequences (default) or retain their full forms. Both modes consume `R_RISCV_ALIGN` padding. Partial links leave relaxation to the final link. |
+| `--icf`, `--icf=safe`, `--icf=all`, `--icf=none` | Fold identical relocation-free leaf function sections within one script input description. Safe mode (bare `--icf`) excludes externally visible and address-taken functions. All mode allows those functions to share an address. The default is none. |
 | `--gc-sections`, `--no-gc-sections` | Discard unreachable sections or keep them (default). With `-r`, give a defined root with `-e` or `-u` or use `--gc-keep-exported`. |
 | `--gc-keep-exported` | Keep the sections that define global symbols of default or protected visibility. |
 | `--print-gc-sections` | List sections removed by garbage collection. |

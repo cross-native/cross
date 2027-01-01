@@ -20409,11 +20409,16 @@ if(BUILD_TESTING)
     set_tests_properties(cross_riscv_abi_layouts PROPERTIES
         LABELS "check.unit;arch.riscv;feature.abi;feature.model")
     if(Python3_Interpreter_FOUND)
+        foreach(case contents debug far icf image)
+            cross_target_tests(cross_relax_${case} "${CMAKE_SOURCE_DIR}/test/target/riscv/relax.py"
+                ARCHS riscv LABELS feature.linker feature.assembly SKIP_RETURN_CODE 77
+                ARGS "$<TARGET_FILE:cross_as>" "$<TARGET_FILE:cross_ld>" "${case}")
+        endforeach()
         cross_target_tests(cross_dynamic "${CMAKE_SOURCE_DIR}/test/target/riscv/dynamic.py"
             ARCHS riscv LABELS feature.linker feature.tls SKIP_RETURN_CODE 77
             ARGS "$<TARGET_FILE:cross_as>" "$<TARGET_FILE:cross_ld>")
         foreach(producer cross gcc clang)
-            foreach(mode no-relax)
+            foreach(mode no-relax relax)
                 cross_target_tests(cross_links_${mode}_${producer} "${CMAKE_SOURCE_DIR}/test/target/riscv/link.py"
                     ARCHS riscv LABELS feature.assembly feature.linker SKIP_RETURN_CODE 77
                     ARGS "$<TARGET_FILE:cross_as>" "$<TARGET_FILE:cross_ld>" "${producer}" "${mode}")

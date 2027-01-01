@@ -322,6 +322,7 @@ std::vector<Link::ExecutableSymbol> Link::executable_symbols(
                 // A symbol of a section that .eh_frame editing excluded
                 // stays at the section's place (GNU ld).
                 const auto* section = file->sections[entry.shndx].get();
+                if (section && section->replacement) section = section->replacement;
                 if (!section || !section->output || section->output->index == 0) continue;
                 // GNU ld drops assembler-local labels in mergeable data.
                 if ((section->flags & elf::shf_merge) != 0 &&
