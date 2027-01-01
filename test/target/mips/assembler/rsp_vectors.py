@@ -74,3 +74,13 @@ global V join(in V x, in V y, in i16 *q) {
     return r;
 }
 ''')
+
+# Selecting the CPU directly also selects the vector calling convention.
+Path('unit.x').write_text(types + '''
+global V product(in V a, in V b) {
+    V r;
+    $::_vmudh(r, a, b, 0);
+    return r;
+}
+''')
+run(cc, '-target', 'mips-unknown-elf', '-march=rsp', '-O2', '-c', 'unit.x', '-o', 'unit.o')

@@ -409,7 +409,8 @@ bool MachineLowerer::materialize_phi_edges(machine::Function& function, bool dis
                 } else {
                     auto dst = std::get<Slot>(to);
                     auto part = src;
-                    const bool split = dst.mode.bits > subtarget_.selected_integer_bits();
+                    const bool split = dst.mode.bits == 128 ||
+                        (dst.mode.bits == 64 && !subtarget_.has_feature(Feature::Mips3));
                     const auto width = split ? machine::i32 : dst.mode;
                     const unsigned words = split ? dst.mode.bits / 32 : 1;
                     dst.mode = width;

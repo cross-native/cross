@@ -286,6 +286,8 @@ public:
                 }
             }
         }
+        if (subtarget.abi() == "x32-rsp" && !subtarget.has_feature(Feature::Rsp))
+            diagnostics.command_error("the x32-rsp ABI requires the RSP vector register bank");
         if (options.code_model == CodeModel::Large) {
             // The large model materializes complete 64-bit symbol addresses
             // and calls through a register; it has no meaning for a 32-bit

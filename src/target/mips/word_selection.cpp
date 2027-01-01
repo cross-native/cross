@@ -366,6 +366,10 @@ private:
 
     void copy(R dst, R src) {
         if (dst.id == src.id) return;
+        if (feature(Feature::Rsp) && fp(dst) != fp(src)) {
+            diagnostics_.error(value_->location, "RSP vector arguments and results require the x32-rsp ABI");
+            return;
+        }
         if (feature(Feature::Rsp) && fp(dst) && fp(src)) {
             if (!keep_accumulator) word(O::DataVor, {dst, src, src});
             else {

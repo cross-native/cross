@@ -685,6 +685,8 @@ const SubtargetTable subtargets{
 #undef PAIR
 #undef PIPE
     },
+    {},
+    {{"x32", "rsp", 32, "x32-rsp"}},
 };
 
 std::vector<OptionDefinition> target_options() {
@@ -699,7 +701,7 @@ std::vector<OptionDefinition> target_options() {
          OptionImplementation::Implemented,
          "MIPS symbol addressability model: small keeps sign-extended "
          "32-bit symbol addresses, large materializes complete 64-bit "
-         "addresses and calls through a register, tiny assumes Release 6 data is within PC-relative reach"},
+         "addresses and calls through a register, tiny uses the low half on the RSP or PC-relative reach on Release 6"},
         {"m.tune", {}, OptionValueKind::Text, std::string("generic"), {},
          0, 0, OptionCategory::Target, true,
          OptionImplementation::Implemented,

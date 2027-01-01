@@ -1322,7 +1322,8 @@ Displacements are bytes. The signed seven-bit field counts units of
 1, 2, 4 or 8 bytes for byte, short, long or double transfers, 8 for
 packed transfers (`pv`, `uv`), and 16 for the rest.
 
-The `n64-rsp` profile uses the `x32-rsp` Cross ABI. Define an eight-lane
+The `n64-rsp` profile uses the `x32-rsp` Cross ABI. Selecting
+`-march=rsp` with `x32` also selects this ABI. Define an eight-lane
 vector with `typedef i16 V [[ext_vector_type(8)]];` or use `u16` for
 unsigned lanes. Vector arguments use `$v00` through `$v15` in order,
 independent of scalar arguments. A vector result uses `$v00`. All 32
