@@ -34,3 +34,26 @@ words = body(matrix, '-fno-schedule-insns')
 assert words == body(matrix, '-fno-schedule-insns', '-g')
 assert words != body(matrix, '-fno-schedule-insns', option)
 assert [w.split()[0] for w in words if w.startswith('vm')] == ['vmulf', *['vmacf'] * 3] * 4
+
+# Without the second pass only the value scheduler can keep several
+# completed rows in flight. Dead intermediate results still update ACC.
+tiles = Path('tiles.x')
+tiles.write_text('''
+typedef i16 V [[ext_vector_type(8)]];
+global void tiles(in V *p, in V *q) {
+    V x = p[0], y = p[1], z = p[2], w = p[3], r;
+''' + ''.join(f'''
+    $::_vmulf(r,x,y,{i});
+    $::_vmacf(r,z,w,{i});
+    q[{i}] = r;
+''' for i in range(4)) + '}')
+for enabled in (False, True):
+    options = ['-fno-schedule-insns2']
+    if not enabled:
+        options.append('-fno-schedule-insns')
+    code = body(tiles, *options)
+    assert code == body(tiles, *options, '-g')
+    ops = [w.split()[0] for w in code]
+    assert [op for op in ops if op.startswith('vm')] == ['vmulf', 'vmacf'] * 4
+    ready = ops[:ops.index('sqv')].count('vmacf')
+    assert (ready > 1) == enabled, code

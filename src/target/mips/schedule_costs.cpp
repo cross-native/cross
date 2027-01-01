@@ -508,6 +508,16 @@ bool MachineLowerer::schedule_regions(machine::Function& function) {
                 clobbered(fpr_name(color));
         }
     }
+    if (latency_schedules_ && subtarget_.has_feature(Feature::Rsp)) {
+        // Allocation compares actual spills, copies and saved registers
+        // with the fallback. Let all available colors hide latency.
+        context.volatile_colors[static_cast<unsigned>(machine::VirtualRegisterClass::Integer)] =
+            static_cast<unsigned>(allocatable_gprs(function).size());
+        floating_scratch_channels_ = floating_scratch_channels(function);
+        context.volatile_colors[static_cast<unsigned>(machine::VirtualRegisterClass::Floating)] =
+            static_cast<unsigned>(allocatable_fprs().size());
+        floating_scratch_channels_ = 0;
+    }
     const auto bank_of = [&](std::uint32_t id) -> std::optional<std::size_t> {
         if (id >= function.virtual_register_classes.size() ||
             function.virtual_register_classes[id] ==

@@ -13,6 +13,21 @@ namespace cross::mips {
 
 namespace detail {
 
+// Control moves address one flag register and VSAR selects one
+// accumulator slice. Keep the same effects on both sides of allocation.
+inline std::optional<unsigned> rsp_resource(const InstructionEntry& form,
+                                            const machine::Instruction& word, std::string_view name) {
+    const auto it = std::ranges::find(rsp_resources, name);
+    if (it == rsp_resources.end()) return {};
+    const auto index = static_cast<unsigned>(it - rsp_resources.begin());
+    const auto op = form.assembly_mnemonic;
+    if (op == "cfc2" || op == "ctc2" || op == "vsar") {
+        const auto number = std::get<machine::ImmediateOperand>(word.operands.back()).value;
+        if (op == "vsar" ? number != 8 + index : number + 3 != index) return {};
+    }
+    return index;
+}
+
 machine::Operand register_operand(machine::Register value);
 
 machine::Operand immediate_operand(std::uint64_t low, std::uint64_t high,

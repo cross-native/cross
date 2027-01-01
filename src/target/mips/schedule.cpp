@@ -14,6 +14,7 @@
 #include "target/mips/features.hpp"
 #include "target/mips/function_plan.hpp"
 #include "target/mips/instructions.hpp"
+#include "target/mips/issue.hpp"
 #include "target/mips/machine.hpp"
 #include "target/mips/machine_description.hpp"
 #include "target/mips/machine_lowerer.hpp"
@@ -276,6 +277,15 @@ bool MachineLowerer::scheduling_barrier(const machine::Instruction& instruction)
     // registry instruction forms, keeps its order with loads and other
     // such operations through dependencies instead.
     if (ordered_stores_ && ordered_store(instruction)) return false;
+    if (latency_schedules_ && !naked_ && subtarget_.has_feature(Feature::Rsp) &&
+        pair_schedule(subtarget_) && instruction.opcode == Opcode::Machine &&
+        !instruction.patch && !instruction.is_volatile_access && instruction.clobbers.empty()) {
+        const auto& form = subtarget_.target().instructions.at(
+            std::get<machine::ImmediateOperand>(instruction.operands.front()).value);
+        const auto fixed = [](auto reg) { return reg.kind == machine::RegisterKind::Physical && reg.id; };
+        return form.feature != "rsp" || form.volatile_effect || form.control != InstructionControlEffect::None ||
+            std::ranges::any_of(instruction.uses, fixed) || std::ranges::any_of(instruction.defs, fixed);
+    }
     if ((instruction.kind != machine::InstructionKind::Target &&
          instruction.kind != machine::InstructionKind::Copy) ||
         instruction.may_store ||
@@ -356,6 +366,13 @@ unsigned MachineLowerer::estimated_latency(const machine::Instruction& instructi
         return result;
     };
     const auto opcode = decode_opcode(instruction.opcode);
+    if (subtarget_.has_feature(Feature::Rsp)) {
+        if (bits == 128 && instruction.may_load && opcode != Opcode::Machine)
+            return subtarget_.latency(*find_instruction_cost(subtarget_.target(), "lqv"));
+        if (opcode == Opcode::RspExtract || opcode == Opcode::RspInsert || opcode == Opcode::RspSplat)
+            return subtarget_.latency(*find_instruction_cost(subtarget_.target(),
+                opcode == Opcode::RspExtract ? "mfc2" : "mtc2"));
+    }
     if (const auto latency = load_latency(subtarget_, instruction)) {
         return latency;
     }
@@ -636,6 +653,57 @@ bool MachineLowerer::faultless_load(const machine::Instruction& value) const {
         offset + access <= *size;
 }
 
+namespace {
+
+// The same pipe clock as the final pass, with SSA producers in place
+// of physical registers. A tied partial write orders with the preserved
+// input, but only its explicit sources have to be ready.
+struct ValueIssue {
+    IssueClass kind{IssueClass::Alu};
+    unsigned latency{}, interval{}, reads{}, writes{};
+    bool load{}, store{}, copy{};
+    std::vector<std::size_t> inputs;
+};
+
+class ValueClock {
+public:
+    ValueClock(const Subtarget& cpu, std::span<const ValueIssue> ops)
+        : pipes_(cpu), ops_(ops), ready_(ops.size()), last_(ops.size()) {}
+
+    IssueTime start(std::size_t i) const {
+        const auto& op = ops_[i];
+        if (op.copy) return {pipes_.cycle()};
+        unsigned ready = 0;
+        for (auto input : op.inputs) ready = std::max(ready, ready_[input]);
+        const bool conflict = last_ < ops_.size() &&
+            ((ops_[last_].writes & (op.reads | op.writes)) || std::ranges::find(op.inputs, last_) != op.inputs.end());
+        return pipes_.start(op.kind, ready, conflict, op.store);
+    }
+
+    void issue(std::size_t i) {
+        const auto& op = ops_[i];
+        if (op.copy) {
+            for (auto input : op.inputs) ready_[i] = std::max(ready_[i], ready_[input]);
+            return;
+        }
+        const auto time = start(i);
+        if (time.paired) ready_[last_] += time.at + 1 - pipes_.cycle();
+        pipes_.issue(op.kind, time, op.interval, op.load, op.store);
+        ready_[i] = time.at + op.latency;
+        last_ = i;
+    }
+
+    unsigned cycle() const { return pipes_.cycle(); }
+
+private:
+    PairIssue pipes_;
+    std::span<const ValueIssue> ops_;
+    std::vector<unsigned> ready_;
+    std::size_t last_;
+};
+
+} // namespace
+
 bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instructions,
                      std::size_t begin, std::size_t end,
                      machine::BlockId owner,
@@ -658,6 +726,11 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
             }
         }
     }
+    const bool pairs = latency_schedules_ && !naked_ && subtarget_.has_feature(Feature::Rsp) &&
+        pair_schedule(subtarget_);
+    std::vector<ValueIssue> issue_ops;
+    std::array<std::optional<std::size_t>, rsp_resources.size()> last_access{};
+    if (pairs) issue_ops.resize(count);
     // The region's virtual registers by dense number, so that what the
     // schedules track per value costs the region's size rather than the
     // function's, with each instruction's reads and writes of them (as
@@ -717,6 +790,45 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
         accesses.add(index, [&](std::size_t earlier) {
             dependencies.insert(earlier);
         });
+        if (pairs) {
+            const auto& word = instructions[begin + index];
+            auto& op = issue_ops[index];
+            op.latency = estimated_latency(word);
+            op.interval = estimated_issue(word);
+            op.copy = word.kind == machine::InstructionKind::Copy;
+            op.load = word.may_load;
+            op.store = word.may_store;
+            if (op.load || op.store) op.kind = IssueClass::Memory;
+            if (word.opcode == Opcode::Machine) {
+                const auto& form = subtarget_.target().instructions.at(
+                    std::get<machine::ImmediateOperand>(word.operands.front()).value);
+                if (!op.load && !op.store)
+                    op.kind = form.assembly_mnemonic.starts_with('v') ? IssueClass::Cop2 : IssueClass::Move2;
+                const auto mask = [&](const auto& names) {
+                    unsigned bits = 0;
+                    for (const auto name : names)
+                        if (auto unit = rsp_resource(form, word, name)) bits |= 1U << *unit;
+                    return bits;
+                };
+                op.reads = mask(form.implicit_reads);
+                op.writes = mask(form.implicit_writes);
+                for (unsigned i = 0; i < last_access.size(); ++i) {
+                    if (!((op.reads | op.writes) & (1U << i))) continue;
+                    if (last_access[i]) dependencies.insert(*last_access[i]);
+                    last_access[i] = index;
+                }
+            } else if (word.opcode == Opcode::RspInsert || word.opcode == Opcode::RspExtract ||
+                       word.opcode == Opcode::RspSplat) op.kind = IssueClass::Move2;
+            if (op.kind == IssueClass::Move2 && PairIssue(subtarget_).cost(IssueClass::MoveAccess))
+                op.load = op.store = true;
+            for (std::size_t i = 0; i < word.uses.size(); ++i) {
+                const auto use = word.uses[i];
+                if (use.kind != machine::RegisterKind::Virtual ||
+                    std::ranges::any_of(word.ties, [&](auto tie) { return tie.use == i; })) continue;
+                if (const auto it = definition.find(use.id); it != definition.end())
+                    op.inputs.push_back(it->second);
+            }
+        }
         indegree[index] = dependencies.size();
         for (const auto dependency : dependencies) {
             successors[dependency].push_back(index);
@@ -1046,6 +1158,8 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
         // A latency-scored schedule tracks when each loaded value is
         // ready and prefers ready work that does not wait for one.
         std::vector<unsigned> ready_at(count);
+        std::optional<ValueClock> clock;
+        if (pairs) clock.emplace(subtarget_, issue_ops);
         unsigned cycle{};
         const auto wait = [&](std::size_t index) {
             unsigned start = cycle;
@@ -1064,6 +1178,7 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
         while (order.size() != count) {
             std::optional<std::size_t> best;
             int best_score = std::numeric_limits<int>::min();
+            unsigned earliest{};
             const bool ready_without_wait = avoid_waits &&
                 std::ranges::any_of(ready, [&](auto index) { return wait(index) == 0; });
             const bool ready_independent_of_transfer = delayed_result &&
@@ -1133,13 +1248,18 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
                     opcode_at(index) == Opcode::Fmul) {
                     score -= 10000;
                 }
-                if (ready_without_wait) {
+                unsigned at = 0;
+                if (clock) {
+                    at = clock->start(index).at;
+                    score = priority(index) + (latency ? 0 : pressure_delta);
+                } else if (ready_without_wait) {
                     score -= 1000 * static_cast<int>(wait(index));
                 }
                 const auto projected = projected_pressure(index);
                 if (ready_within_pressure_budget &&
                     (projected[integer_bank] > integer_limit ||
                      projected[floating_bank] > floating_limit)) {
+                    if (clock) continue;
                     score -= 10000;
                 }
                 const auto opcode = decode_opcode(candidate.opcode);
@@ -1151,15 +1271,17 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
                     opcode == Opcode::LabelAddress) {
                     score -= 2;
                 }
-                if (!best || score > best_score ||
-                    (score == best_score && index < *best)) {
+                if (!best || at < earliest ||
+                    (at == earliest && (score > best_score || (score == best_score && index < *best)))) {
                     best = index;
+                    earliest = at;
                     best_score = score;
                 }
             }
             // A missing ready node means a malformed dependence graph; keep
             // the original order and let the verifier diagnose the function.
             if (!best) return std::nullopt;
+            if (clock) clock->issue(*best);
             const auto start = cycle + wait(*best);
             ready_at[*best] =
                 start + latency_of(*best);
@@ -1279,6 +1401,11 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
     // consecutive floating multiplies with a NOP.
     const auto estimated_cycles = [&](const std::vector<std::size_t>& plan,
                                       bool blocking = true) {
+        if (pairs) {
+            ValueClock clock(subtarget_, issue_ops);
+            for (auto i : plan) clock.issue(i);
+            return clock.cycle();
+        }
         std::vector<unsigned> ready(count);
         unsigned next_issue{};
         unsigned completion{};
@@ -1450,15 +1577,16 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
                             machine::VirtualRegisterClass::Floating)
                 ? 2U : 3U;
             const auto colors = context.volatile_colors[bank];
-            const auto room = colors > headroom ? colors - headroom : 0U;
-            fitting[bank] = std::max(original_pressure.peak[bank],
-                                     room > through ? room - through : 0U);
+            const auto room = pairs ? colors : colors > headroom ? colors - headroom : 0U;
+            const auto available = room > through ? room - through : 0U;
+            fitting[bank] = pairs && bank < 2 ? available : std::max(original_pressure.peak[bank], available);
         }
         // The last candidate keeps to those peaks where it can.
         using Candidate = std::pair<bool, const std::array<unsigned, 4>*>;
         for (const auto& [light, peaks] : std::array<Candidate, 3>{
                  {{true, nullptr}, {false, nullptr}, {false, &fitting}}}) {
-            const auto alternative = greedy(light, true, peaks);
+            if (pairs && peaks) continue;
+            const auto alternative = greedy(light, true, pairs ? &fitting : peaks);
             if (!alternative || *alternative == original) continue;
             const auto peak = measure_pressure(*alternative).peak;
             bool fits = true;
@@ -1482,7 +1610,7 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
                 }
                 if (adds_wait) continue;
             }
-            const bool repaid = added <= 1 && cycles < original_cycles &&
+            const bool repaid = !pairs && added <= 1 && cycles < original_cycles &&
                 region_weight_ * (original_cycles - cycles) >
                     preserved_register_cycles &&
                 (loads_before_store(*alternative) || shortens_operand_wait);

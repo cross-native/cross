@@ -193,17 +193,7 @@ std::optional<StackAccess> MachineLowerer::allocated_effects(const machine::Func
                 if (name == "hi") units.push_back(hi_unit);
                 if (name == "lo") units.push_back(lo_unit);
                 if (form.feature != "rsp") continue;
-                for (unsigned i = 0; i < rsp_resources.size(); ++i) {
-                    if (name != rsp_resources[i]) continue;
-                    // Control moves address one flag register. VSAR selects
-                    // a single accumulator slice with elements 8, 9 and 10.
-                    const auto mnemonic = form.assembly_mnemonic;
-                    if (mnemonic == "cfc2" || mnemonic == "ctc2" || mnemonic == "vsar") {
-                        const auto number = std::get<machine::ImmediateOperand>(instruction.operands.back()).value;
-                        if (mnemonic == "vsar" ? number != 8 + i : number + 3 != i) continue;
-                    }
-                    units.push_back(lo_unit + 1 + i);
-                }
+                if (auto i = rsp_resource(form, instruction, name)) units.push_back(lo_unit + 1 + *i);
             }
         };
         resources(form.implicit_reads, reads);
