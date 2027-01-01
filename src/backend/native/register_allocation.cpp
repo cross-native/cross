@@ -3747,7 +3747,7 @@ private:
     }
 
     void rewrite_spills(const std::vector<bool>& newly_spilled);
-    enum class ReloadScope { Block, Paths, Parts };
+    enum class ReloadScope { Block, Paths, Parts, Assigned };
     void keep_region_reloads(ReloadScope, const AllocationProblem&);
     void advance_reloads();
     void hoist_reloads(const AllocationProblem& original);
@@ -3912,7 +3912,8 @@ bool RangeSplits::color_reload(const AllocationProblem& problem, unsigned id, co
 // transfers, so even a rarely taken path pays no extra border traffic.
 void Allocator::keep_region_reloads(ReloadScope scope, const AllocationProblem& original) {
     const bool across_blocks = scope != ReloadScope::Block;
-    const bool parts = scope == ReloadScope::Parts;
+    const bool same_register = scope == ReloadScope::Assigned;
+    const bool parts = scope == ReloadScope::Parts || same_register;
     struct ReloadGroup {
         std::vector<std::size_t> blocks;
         Register first;
@@ -3959,7 +3960,7 @@ void Allocator::keep_region_reloads(ReloadScope scope, const AllocationProblem& 
                     const auto first = groups[item.second].first;
                     if (!assigned[first.id]) return true;
                     const auto color = file_.view(assigned[first.id]->value, first.mode.bits);
-                    if (call && !preserved.preserves(color, first.mode.bits)) return true;
+                    if (call && (same_register || !preserved.preserves(color, first.mode.bits))) return true;
                     for (const auto* regs : {&instruction.defs, &instruction.clobbers}) for (auto r : *regs) {
                         if (virtual_reg(r) && !assigned[r.id]) continue;
                         const auto unit = virtual_reg(r) ? assigned[r.id]->value : r.id;
@@ -3985,7 +3986,9 @@ void Allocator::keep_region_reloads(ReloadScope scope, const AllocationProblem& 
                 !virtual_reg(instruction.defs.front())) continue;
             const auto reg = instruction.defs.front();
             const auto found = current.find(owner->value);
-            if (found == current.end() || reg.mode != groups[found->second].first.mode) {
+            const auto& assigned = function_.virtual_register_assignments;
+            if (found == current.end() || reg.mode != groups[found->second].first.mode ||
+                (same_register && (!assigned[reg.id] || assigned[reg.id] != assigned[groups[found->second].first.id]))) {
                 current[owner->value] = groups.size();
                 groups.push_back({{}, reg, {}, index});
             } else {
@@ -4006,7 +4009,7 @@ void Allocator::keep_region_reloads(ReloadScope scope, const AllocationProblem& 
         for (const auto id : group.redundant) members[id] = &group;
     }
     std::size_t position = 0;
-    machine::for_each_instruction(function_, [&](const Instruction& instruction) {
+    if (!same_register) machine::for_each_instruction(function_, [&](const Instruction& instruction) {
         ++position;
         for (const auto* registers : {&instruction.defs, &instruction.uses}) {
             for (const auto reg : *registers) {
@@ -4026,6 +4029,41 @@ void Allocator::keep_region_reloads(ReloadScope scope, const AllocationProblem& 
             if (group && use.id != group->first.id && group->blocks.back() != b)
                 group->blocks.push_back(b);
         }
+    }
+    // Rewrite all groups of a round in one pass over their blocks.
+    std::vector<const ReloadGroup*> merged(original.values.size());
+    const auto merge = [&](machine::Function& function, const std::vector<ReloadGroup*>& round) {
+        std::vector<std::size_t> blocks;
+        for (const auto* group : round) {
+            for (const auto id : group->redundant) merged[id] = group;
+            blocks.insert(blocks.end(), group->blocks.begin(), group->blocks.end());
+        }
+        std::ranges::sort(blocks);
+        blocks.erase(std::unique(blocks.begin(), blocks.end()), blocks.end());
+        const auto redundant = [&](Register reg) { return virtual_reg(reg) && merged[reg.id]; };
+        for (const auto index : blocks) {
+            auto& instructions = function.blocks[index].instructions;
+            std::erase_if(instructions, [&](const Instruction& instruction) {
+                return instruction.may_load && instruction.defs.size() == 1 && redundant(instruction.defs.front());
+            });
+            for (auto& instruction : instructions) {
+                if (std::ranges::none_of(instruction.uses, redundant)) continue;
+                const auto uses = instruction.uses;
+                for (const auto use : uses)
+                    if (redundant(use)) replace(instruction, use, merged[use.id]->first, false);
+            }
+        }
+        for (const auto* group : round)
+            for (const auto id : group->redundant) merged[id] = nullptr;
+    };
+    // The path walk checked for clobbers between each pair of
+    // equal assignments. Their uses keep the same physical register,
+    // so no interference graph or recoloring trial is needed.
+    if (same_register) {
+        std::vector<ReloadGroup*> all;
+        for (auto& group : groups) all.push_back(&group);
+        merge(function_, all);
+        return;
     }
     // Groups that never meet share a trial. Take the lowest free round, so
     // that there are only as many trials as groups overlap at one place.
@@ -4105,32 +4143,6 @@ void Allocator::keep_region_reloads(ReloadScope scope, const AllocationProblem& 
         return std::ranges::any_of(original.values[group->first.id].candidates, [&](auto candidate) {
             return paid(candidate) && !group->busy.contains(candidate.first);
         });
-    };
-    // Rewrite all groups of a round in one pass over their blocks.
-    std::vector<const ReloadGroup*> merged(original.values.size());
-    const auto merge = [&](machine::Function& function, const std::vector<ReloadGroup*>& round) {
-        std::vector<std::size_t> blocks;
-        for (const auto* group : round) {
-            for (const auto id : group->redundant) merged[id] = group;
-            blocks.insert(blocks.end(), group->blocks.begin(), group->blocks.end());
-        }
-        std::ranges::sort(blocks);
-        blocks.erase(std::unique(blocks.begin(), blocks.end()), blocks.end());
-        const auto redundant = [&](Register reg) { return virtual_reg(reg) && merged[reg.id]; };
-        for (const auto index : blocks) {
-            auto& instructions = function.blocks[index].instructions;
-            std::erase_if(instructions, [&](const Instruction& instruction) {
-                return instruction.may_load && instruction.defs.size() == 1 && redundant(instruction.defs.front());
-            });
-            for (auto& instruction : instructions) {
-                if (std::ranges::none_of(instruction.uses, redundant)) continue;
-                const auto uses = instruction.uses;
-                for (const auto use : uses)
-                    if (redundant(use)) replace(instruction, use, merged[use.id]->first, false);
-            }
-        }
-        for (const auto* group : round)
-            for (const auto id : group->redundant) merged[id] = nullptr;
     };
     // A trial rebuilds the interference of the whole function. Bound them
     // where hundreds of ranges overlap in one huge block.
@@ -5381,11 +5393,12 @@ AllocationResult Allocator::run() {
                 keep_region_reloads(ReloadScope::Block, problem);
                 keep_region_reloads(ReloadScope::Paths, problem);
             }
-            // A bounded trial can reuse the path weights already computed
-            // for a loop with calls and competing spill regions.
-            if ((policy_.split_reload_regions || (policy_.reload_trials && !frequencies.empty())) &&
-                !homes_.empty() && !function_.calls_returns_twice)
-                keep_region_reloads(ReloadScope::Parts, problem);
+            if (!homes_.empty() && !function_.calls_returns_twice) {
+                if (policy_.split_reload_regions)
+                    keep_region_reloads(ReloadScope::Parts, problem);
+                else if (policy_.reload_trials && !frequencies.empty())
+                    keep_region_reloads(ReloadScope::Assigned, problem);
+            }
             if (policy_.price_loop_spills && !homes_.empty() && !function_.calls_returns_twice &&
                 function_.labels.empty() && indexed_blocks(function_))
                 hoist_reloads(problem);
