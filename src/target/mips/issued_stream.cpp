@@ -390,14 +390,6 @@ void FunctionPlanner::emit_machine_form(const machine::Function& function,
         }
         word = encode_entry(entry, values, entry_bases);
     }
-    // A scalar instruction does not advance the VFPU condition pipeline.
-    // Fence control reads even when a branch separates them from VCMP.
-    if (form.assembly_mnemonic == "mfvc" || form.assembly_mnemonic == "vmfvc") {
-        const auto& target = subtarget_.target();
-        if (const auto* pad = find_instruction(target, "$::_vnop"))
-            instruction({}, pad->assembly_mnemonic, {}, false,
-                        encode_entry(registry_entry(target, *pad), {}, {}), pad);
-    }
     instruction(value, form.assembly_mnemonic, operands, false, word, &form, immediates);
     // Immediate coprocessor register numbers have no allocation unit.
     // The transfer delay applies to the allocated result.
@@ -856,6 +848,17 @@ void FunctionPlanner::instruction(const machine::Instruction& selected, std::str
             }
         }
         resolve_form_accesses(word.effects, *form, immediates);
+        // Only a VFPU instruction advances its condition pipeline. A
+        // control read can be separated from VCMP by a scalar branch.
+        if (subtarget_.has_feature(Feature::Vfpu) &&
+            std::ranges::any_of(word.effects.resources, [](const HazardAccess& access) {
+                return !access.writes && access.resource == "vcc";
+            })) {
+            const auto& target = subtarget_.target();
+            if (const auto* pad = find_instruction(target, "$::_vnop"); pad && pad != form)
+                instruction({}, pad->assembly_mnemonic, {}, false,
+                            encode_entry(registry_entry(target, *pad), {}, {}), pad);
+        }
         const auto implicit = [](const auto& resources, auto& units) {
             for (auto name : resources) {
                 if (name == "hi") units.set(hi_storage.value);

@@ -2257,21 +2257,53 @@ omitted. For COP1 use `fcsr` and an `fcc` operand, for the VFPU use
 register operands for overflow. A likely branch annuls its delay slot
 when the branch is untaken.
 
-To describe a coprocessor, define a CPU derived from the host CPU.
-For example, `operand_names = ["cp2.vertex=4", "cp2c.scale=4"]` names
-data register 4 and control register 4. MIPS looks up an immediate
-operand by type and lower-case spelling. A CP2 name may have a leading
-`$`. Give each operation an instruction entry with a fixed opcode and
-fields for the variable operands. Use `reads` and `writes` to name the
-same state resource on the operations and transfers, `volatile` for
-observable effects, and `latency` for the result cost. A transfer with
-`hazard_writes = ["input@4"]` and a command with
-`hazard_uses = ["input@1"]` require two intervening instructions in
-compiler output. An interlocked result needs only its latency.
+To describe a coprocessor, derive a CPU from the host CPU. MIPS looks
+up an immediate by type and lower-case spelling. A CP2 name may have
+a leading `$`. Give each operation an instruction entry with a fixed
+opcode and fields for the variable operands. Use `reads` and `writes`
+to name the same state resource on the operations and transfers,
+`volatile` for observable effects, and `latency` for the result cost.
+
+This example adds a command to a model of an R3000 system.
+
+```text
+cpu "geometry" {
+    architecture = "mips";
+    inherits = "r3000";
+    operand_names = ["cp2.vertex=4", "cp2c.scale=4"];
+    hazard_stages = ["cp2-write=4"];
+}
+instruction "project" {
+    architecture = "mips";
+    operands = ["axis:uimm2"];
+    encoding = "0100101 00000000 00000000 0000000 axis:2";
+    reads = ["cp2"];
+    writes = ["cp2"];
+    volatile = true;
+    hazard_uses = ["cp2-input@1"];
+    hazards = ["coprocessor", "coprocessor-command", "no-delay-slot"];
+    latency = 6;
+}
+```
+
+With `--model=geometry.xm -target mipsel-unknown-elf -march=geometry`,
+`mtc2 $4,vertex` writes data register 4 and `ctc2 $5,scale` writes
+control register 4. The transfers write `cp2-input` at the CPU's
+`cp2-write` stage. Stage 4 for the write and stage 1 for the command
+require two intervening instructions. The compiler supplies them for
+`$::_mtc2(x,4); $::_project(3);`. An interlocked result needs only its
+latency. The instruction entry applies to all MIPS CPUs in the loaded
+model unless its `features` or `excludes` restrict it.
 
 In `.set reorder` code `coprocessor-command` requires two instructions
 after an uninterlocked coprocessor move or load. Other hazard classes
 follow GNU as.
+
+For the VFPU, a hazard use of `vcc` marks a control read that needs a
+VFPU instruction between it and the preceding comparison. For example,
+`hazard_uses = ["vcc@1 if c=3"]` applies to control register 3 alone.
+The compiler issues `vnop` before such a read.
+
 `load`: a load's register is ready one instruction late without
 `load-interlocks`. `coprocessor-load`: so is a loaded coprocessor register.
 `from-coprocessor` and `to-coprocessor`: so is the destination of a transfer

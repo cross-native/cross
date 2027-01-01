@@ -21,7 +21,7 @@ instruction "mfvc" {
     reads = ["vfpu"];
     writes = ["rt"];
     volatile = true;
-    hazard_uses = ["vcc@1"];
+    hazard_uses = ["vcc@1 if v=3"];
 }
 
 instruction "mtv" {
@@ -52,7 +52,7 @@ instruction "vmfvc" {
     reads = ["vfpu"];
     writes = ["vfpu"];
     volatile = true;
-    hazard_uses = ["vcc@1"];
+    hazard_uses = ["vcc@1 if c=3"];
 }
 
 instruction "vmtvc" {

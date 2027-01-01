@@ -87,6 +87,17 @@ global u32 flags() {
 }
 """, *flags, '-O2')
 assert code[code.index(0x6c048082) + 1] == 0xffff0000
+for reg in (0, 3, 7):
+    code = compile_unit(f"""
+global u32 read_control() {{
+    $::_vcmp_q(2,0,4);
+    $::_vmfvc(8,{reg});
+    u32 result;
+    $::_mfvc(result,{reg});
+    return result;
+}}
+""", *flags, '-O2')
+    assert code.count(0xffff0000) == (2 if reg == 3 else 0), (reg, code)
 assert assemble('mfvc $5,CC', *flags) == (expected[1],)
 assert assemble('vcmp.s EZ,S000', *flags) == (0x6c000008,)
 assert assemble('vrot.q C000,S000,[s,s,c,s]', *flags) == (0xf3aa8080,)

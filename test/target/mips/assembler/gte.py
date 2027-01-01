@@ -84,3 +84,13 @@ for level in ('-O0', '-O2', '-Os'):
         reordered = assemble(f'.set reorder\n{write} $4,$1\nrtps\n{read} $4,$1\naddiu $4,$4,1', ps1)
         assert reordered[1:4] == (0, 0, 0x4a180001)
         assert reordered[5] == 0
+
+# The user model in the manual shares the CP2 transfers and has its own command.
+models = Path(sys.argv[3]).with_name('models.md').read_text()
+example = models.split('This example adds a command')[1].split('```text\n')[1].split('```')[0]
+Path('geometry.xm').write_text(example)
+custom = ('--model=geometry.xm', '-target', 'mipsel-unknown-elf', '-march=geometry')
+assert assemble('mtc2 $4,VERTEX\nctc2 $5,Scale\nproject 3', *custom) == (
+    0x48842000, 0x48c52000, 0x4a000003)
+code = compile_unit('global void f(in u32 x) { $::_mtc2(x,4); $::_project(3); }', *custom, '-O2')
+assert code[:4] == (0x48842000, 0, 0, 0x4a000003)
