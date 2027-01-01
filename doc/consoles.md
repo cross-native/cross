@@ -402,7 +402,7 @@ The instruction built-ins use ordinary 16-byte vectors. A packed
 operation interprets the bits according to the named instruction.
 For example, `paddub` adds sixteen unsigned bytes with saturation.
 
-```x
+```text
 typedef u8 pixels [[vector_size(16)]];
 
 global void brighten(in pixels *left, in pixels *right, in pixels *dst) {
