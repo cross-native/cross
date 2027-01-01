@@ -36,7 +36,8 @@ inline Opcode fp_access(bool load, unsigned bytes) {
 }
 const native::TargetFacts& facts(unsigned bits, bool embedded = false);
 native::RegisterFile registers(const Subtarget&, const CompilerOptions&, const AbiEntry&);
-native::JumpTableCosts table_costs(unsigned bits);
+bool relative_tables(unsigned bits, const CompilerOptions&);
+native::JumpTableCosts table_costs(unsigned bits, const CompilerOptions&);
 std::string table_label(const hir::Module&, const machine::Function&, std::size_t);
 std::optional<native::SelectedFunction> select(const mir::ManagedFunction&, const hir::Module&,
                                                const Subtarget&, const CompilerOptions&, Diagnostics&);

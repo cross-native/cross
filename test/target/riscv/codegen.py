@@ -30,6 +30,10 @@ for model, system in (("medlow", "elf"), ("medany", "linux-gnu")):
             run(ld, "-e", "_start", "start.o", "test.o", "-o", "test")
             if qemu:
                 run(qemu, "./test")
+            if level == "Os" and entry == "test_entry" and bits == "64":
+                run(cc, *opts, "-S", source, "-o", "test.s")
+                assert any(".long " in line and "-.Lcross.rv." in line
+                           for line in Path("test.s").read_text().splitlines())
             if level == "O2":
                 if objdump:
                     dump = [objdump, "-dr", "--no-show-raw-insn", "test.o"]

@@ -2724,7 +2724,9 @@ With Zba, an unsigned word index can extend and scale in the address
 addition. The compiler can also use signed byte and halfword loads
 and omit masks and shifts when the high bits already have the
 required value. At speed settings, loop-invariant constants can move
-to the loop preheader when register pressure permits.
+to the loop preheader when register pressure permits. On RV64,
+`-Os` and `-Oz` use signed 32-bit offsets from the jump table to
+its destinations, as in position-independent code.
 
 Zicond enables branchless integer selections. With compressed
 instructions, `-Os` and `-Oz` prefer the short register encodings in

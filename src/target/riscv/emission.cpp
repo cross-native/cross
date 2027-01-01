@@ -450,12 +450,13 @@ private:
     }
     std::string local_label(std::uint64_t id) const override { return own_label("local." + std::to_string(id)); }
     void emit_jump_table(const machine::Function& f, std::size_t index) override {
-        const bool wide = facts_.word_bits == 64 && !options_.position_independent;
+        const bool relative = relative_tables(facts_.word_bits, options_);
+        const bool wide = facts_.word_bits == 64 && !relative;
         const auto table = table_label(hir_, f, index);
         out_ << ".p2align " << (wide ? 3 : 2) << "\n" << table << ":\n";
         for (auto id : f.jump_tables[index].entries) {
             out_ << (wide ? "\t.quad " : "\t.long ") << block_label(id);
-            if (options_.position_independent) out_ << '-' << table;
+            if (relative) out_ << '-' << table;
             out_ << '\n';
         }
     }

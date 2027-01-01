@@ -115,8 +115,17 @@ const native::TargetFacts& facts(unsigned bits, bool embedded) {
     return !bits ? shared : embedded ? rv32e : bits == 64 ? rv64 : rv32;
 }
 
-native::JumpTableCosts table_costs(unsigned bits) {
-    return {{2,8}, {9,28}, {2,8}, {1,4}, {1,4}, {5,16}, {2,8}, bits / 8, 4};
+bool relative_tables(unsigned bits, const CompilerOptions& options) {
+    const auto goal = options.optimize_for;
+    return options.position_independent || (bits == 64 &&
+        (goal == OptimizationGoal::Size || goal == OptimizationGoal::MinimumSize));
+}
+
+native::JumpTableCosts table_costs(unsigned bits, const CompilerOptions& options) {
+    // A relative table adds its signed word to the table address.
+    const bool relative = relative_tables(bits, options);
+    return {{2,8}, {relative ? 10U : 9U, relative ? 32U : 28U}, {2,8}, {1,4}, {1,4},
+            {5,16}, {2,8}, relative ? 4U : bits / 8, 4};
 }
 
 std::string table_label(const hir::Module& module, const machine::Function& f, std::size_t index) {

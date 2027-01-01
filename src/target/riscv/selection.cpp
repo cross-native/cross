@@ -301,7 +301,7 @@ private:
         symbol.jump_table = static_cast<unsigned>(index);
         const auto table_base = temp();
         symbol_address(table_base, std::move(symbol), {});
-        const bool relative = options_.position_independent;
+        const bool relative = relative_tables(word_bits_, options_);
         const auto bytes = relative ? 4 : word_bits_ / 8;
         const auto offset = unary(Op::Slli, key, bytes == 8 ? 3 : 2);
         const auto address = calc(Op::Add, table_base, offset);
@@ -317,7 +317,7 @@ private:
         auto& f = result_.function;
         native::JumpTablePolicy policy;
         policy.goal = options_.optimize_for;
-        policy.costs = table_costs(word_bits_);
+        policy.costs = table_costs(word_bits_, options_);
         policy.equality_branch = equality;
         policy.is_phi = [](const auto& i) { return i.opcode == Op::Phi; };
         policy.is_addressable = [&](auto id) {

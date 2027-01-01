@@ -140,8 +140,8 @@ public:
     native::MachineNames machine_names() const override {
         return {mnemonic, [](machine::PhysicalRegisterId id, machine::IntegerMode) { return reg_name(id.value); }};
     }
-    native::JumpTableCosts dispatch_costs(const Subtarget&, const CompilerOptions&, unsigned bits) const override {
-        return table_costs(bits);
+    native::JumpTableCosts dispatch_costs(const Subtarget&, const CompilerOptions& options, unsigned bits) const override {
+        return table_costs(bits, options);
     }
     bool validate_hir(const hir::Module& module, const Subtarget& cpu, const CompilerOptions& options,
                       Diagnostics& diagnostics) const override {
