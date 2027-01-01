@@ -32,6 +32,7 @@ protected:
 class VectorUnit {
 public:
     virtual ~VectorUnit() = default;
+    virtual bool native_registers() const { return false; }
     virtual bool lower(ManagedValue value) = 0;
     virtual void flush() = 0;
 };
@@ -45,8 +46,10 @@ bool vector_unit_instruction(const InstructionEntry& form);
 std::unique_ptr<VectorUnit> mmi_unit(VectorEmitter& emitter, ManagedFunction& function,
                                      hir::Module& module, const Subtarget& target,
                                      const CompilerOptions& options);
+std::unique_ptr<VectorUnit> rsp_unit(VectorEmitter& emitter, ManagedFunction& function,
+                                     hir::Module& module, const Subtarget& target, bool packed);
 std::unique_ptr<VectorUnit> vector_unit_for(VectorEmitter& emitter, ManagedFunction& function,
                                             hir::Module& module, const Subtarget& target,
-                                            const CompilerOptions& options);
+                                            const CompilerOptions& options, bool packed);
 
 } // namespace cross::mir

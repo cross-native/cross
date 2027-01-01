@@ -307,8 +307,9 @@ private:
 
 std::unique_ptr<VectorUnit> vector_unit_for(VectorEmitter& emitter, ManagedFunction& f,
                                             hir::Module& m, const Subtarget& target,
-                                            const CompilerOptions& options) {
+                                            const CompilerOptions& options, bool packed) {
     if (target.target().architecture != "mips") return {};
+    if (target.has_feature(mips::Feature::Rsp)) return rsp_unit(emitter, f, m, target, packed);
     if (target.has_feature(mips::Feature::Mmi)) return mmi_unit(emitter, f, m, target, options);
     if (!target.has_feature(mips::Feature::Vfpu) ||
         !target.vector_float_allowed()) return {};

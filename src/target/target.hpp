@@ -750,6 +750,7 @@ struct VectorWidthEntry {
     unsigned lane_bits{64};
     bool integer_lanes{true};
     unsigned floating_lane_bits{64};
+    unsigned minimum_lane_bits{};
     bool supports(const Subtarget& subtarget, bool floating, unsigned element_bits) const;
 };
 

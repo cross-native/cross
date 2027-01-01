@@ -65,14 +65,15 @@ public:
 
     void run(const VectorChannels* channels, bool scalar, const CompilerOptions* options, bool packed = false) {
         channels_ = channels;
-        auto unit = channels_ ? nullptr : vector_unit_for(*this, f_, m_, target_, *options);
+        auto unit = channels_ ? nullptr : vector_unit_for(*this, f_, m_, target_, *options, packed);
         if (packed && !unit) return;
+        if (unit && unit->native_registers()) scalar = false;
         // Reserve typed forward references, including loop backedges, before
         // visiting any blocks. A native value is its own only part.
         for (unsigned i = 0; i < parts_.size(); ++i) {
             const auto type = f_.values[i].type;
             if (!fixed(m_, type)) continue;
-            if (packed && (f_.values[i].kind == K::MachineInstruction ||
+            if (packed && scalar && (f_.values[i].kind == K::MachineInstruction ||
                            type_bits(m_, *m_.type(type).element) > 64)) continue;
             if (channels ? type_bits(m_, type) <= channels->bits : !scalar && !split(m_, target_, type)) {
                 parts_[i].push_back({0, m_.type(type).lanes, type, {i}});
@@ -112,7 +113,7 @@ public:
             current_ = &block.values;
             effect_ = block.effect;
             for (auto id : original) {
-                if (packed && f_.values[id.value].kind == K::MachineInstruction) {
+                if (packed && scalar && f_.values[id.value].kind == K::MachineInstruction) {
                     keep(id);
                     continue;
                 }
@@ -159,6 +160,11 @@ public:
         split_bindings();
         replacements_.apply(f_);
         compact_managed_values(f_);
+        // A native instruction can consume a whole expression whose
+        // intermediate lanes have already been split. Discard those
+        // expansions even when optional optimization is off.
+        if (unit && unit->native_registers() && !options->tree_dce)
+            remove_dead_values(f_, m_, options->floating_environment);
     }
 
 private:
@@ -277,8 +283,8 @@ private:
         return id;
     }
     ValueId instruction(ManagedValue v) override {
-        const auto& form = instruction_form(target_.target(), v.instruction_form);
-        const bool effect = v.effect_output || !pure_instruction_form(form);
+        const bool effect = v.effect_output || (v.kind == K::MachineInstruction &&
+            !pure_instruction_form(instruction_form(target_.target(), v.instruction_form)));
         const auto id = add(std::move(v));
         if (effect) chain(id);
         return id;
@@ -1018,14 +1024,17 @@ void lower_packed_vectors(ManagedFunction& function, hir::Module& module, const 
 
 void lower_fixed_vectors(ManagedFunction& function, hir::Module& module,
                          const Subtarget& subtarget, const CompilerOptions& options) {
-    // Where machine built-ins alone compute vectors, no packed width says
-    // that the locals belong in registers. A partial load updates the value
-    // before it, without a round trip through memory.
-    if (subtarget.vector_widths().empty()) {
+    // A partial load updates the previous register value without a
+    // memory round trip. A native unit can also consume widened locals
+    // before the split, even with optional optimization off.
+    const bool native = packed_vector_unit(subtarget) && std::ranges::any_of(function.values, [&](const auto& v) {
+        return fixed(module, v.type) && !split(module, subtarget, v.type);
+    });
+    if (subtarget.vector_widths().empty() || native) {
         std::vector<SlotId> cells;
         for (const auto& slot : function.slots)
             if (!slot.is_volatile && !slot.address_taken && !slot.physical_location &&
-                fixed(module, slot.type) && !split(module, subtarget, slot.type)) cells.push_back(slot.id);
+                fixed(module, slot.type) && (native || !split(module, subtarget, slot.type))) cells.push_back(slot.id);
         if (!cells.empty()) promote_scalar_slots(function, module, cells);
     }
     const bool scalar = use_scalar_lanes(function, module, subtarget, options);

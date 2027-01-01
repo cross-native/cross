@@ -188,7 +188,7 @@ std::optional<unsigned> Subtarget::select_cost(
 bool VectorWidthEntry::supports(const Subtarget& subtarget, bool floating, unsigned element_bits) const {
     if (floating && (element_bits > floating_lane_bits || !subtarget.vector_float_allowed())) return false;
     const auto feature = floating ? floating_feature : integer_feature;
-    return (floating || integer_lanes) && element_bits <= lane_bits &&
+    return (floating || integer_lanes) && element_bits >= minimum_lane_bits && element_bits <= lane_bits &&
            (feature.empty() || subtarget.has_feature(feature));
 }
 

@@ -84,3 +84,32 @@ global V product(in V a, in V b) {
 }
 ''')
 run(cc, '-target', 'mips-unknown-elf', '-march=rsp', '-O2', '-c', 'unit.x', '-o', 'unit.o')
+
+asm = compile_vectors('''
+global V choose(in V a, in V b, in V c) {
+    return a < b ? a+b : b*c;
+}
+global W shift(in W x) { return (x>>5) ^ (x<<3); }
+global V magnitude(in V x) { return x < 0 ? -x : x; }
+''')
+for op in ('vaddc', 'vmudn', 'vlt', 'vmrg', 'vmudl', 'vabs', 'vsar'):
+    assert '\t' + op + '\t' in asm, op
+
+Path('unit.x').write_text('''
+global void add(in u16 *restrict a, in u16 *restrict b, in u16 *restrict d) {
+    for (u32 i = 0; i < 64; ++i) d[i] = a[i] + b[i];
+}
+global void high(in u16 *restrict a, in u16 *restrict b, in u16 *restrict d) {
+    for (u32 i = 0; i < 64; ++i) d[i] = (u16)(((u32)a[i] * b[i]) >> 16);
+}
+''')
+run(cc, '-mprofile=n64-rsp', '-O3', '-fcheck-machine-writes', '-S', 'unit.x', '-o', 'unit.s')
+asm = Path('unit.s').read_text()
+assert '\tvaddc\t' in asm and '\tvmudl\t' in asm
+
+Path('unit.x').write_text(types + '''
+typedef i32 Wide [[ext_vector_type(8)]];
+global V high(in V x, in V y) { return (V)(((Wide)x * (Wide)y) >> 16); }
+''')
+run(cc, '-mprofile=n64-rsp', '-O0', '-S', 'unit.x', '-o', 'unit.s')
+assert '\tvmudh\t' in Path('unit.s').read_text()

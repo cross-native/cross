@@ -466,7 +466,7 @@ std::optional<PermutationRecipe> mmi_permutation(const Subtarget& cpu, const Lan
 
 std::vector<InstructionCostId> vector_operation(const Subtarget& cpu, const VectorOperationCostQuery& q) {
     using O = CostedVectorOperation;
-    if (!mmi_vectors(cpu) || q.floating || q.vector_bits != 128) return {};
+    if (q.floating || q.vector_bits != 128) return {};
     const auto bits = q.element_bits;
     if (bits != 8 && bits != 16 && bits != 32) return {};
     const std::string lane = bits == 8 ? "b" : bits == 16 ? "h" : "w";
@@ -479,6 +479,41 @@ std::vector<InstructionCostId> vector_operation(const Subtarget& cpu, const Vect
         }
         return result;
     };
+    if (cpu.has_feature(mips::Feature::Rsp) && bits == 16) {
+        // The CPU table prices each path in issue clocks. Independent
+        // loads of loop-invariant scales can share vector issue slots.
+        switch (q.operation) {
+        case O::Add: return path({"vaddc"});
+        case O::Subtract: return path({"vsubc"});
+        case O::BitAnd: return path({"vand"});
+        case O::BitOr: return path({"vor"});
+        case O::BitXor: return path({"vxor"});
+        case O::Multiply: case O::MultiplyByElement: return path({"vmudn"});
+        case O::SignedMultiplyHigh: return path({"vmudh", "vsar"});
+        case O::UnsignedMultiplyHigh: return path({"vmudl"});
+        case O::SignedFractionalMultiply: return path({"vmudh", "vsar", "vsar", "vmudl", "vaddc", "vor"});
+        case O::ShiftLeft: case O::ShiftRightArithmetic: case O::ShiftRightLogical: {
+            const auto op = q.operation == O::ShiftLeft ? "vmudn" :
+                            q.operation == O::ShiftRightArithmetic ? "vmudm" : "vmudl";
+            if (q.uniform_shift) return path({op});
+            std::vector<InstructionCostId> result = path({"ctc2"});
+            const auto stage = path({"vand", op, "veq", "vmrg"});
+            for (int i = 0; i < 4; ++i) result.insert(result.end(), stage.begin(), stage.end());
+            return result;
+        }
+        case O::Compare:
+            if (q.unsigned_order) return path({"vxor", "vxor", "ctc2", "vlt"});
+            return path({"ctc2", "vlt"});
+        case O::Select: return path({"vmrg"});
+        case O::Extremum:
+            if (q.unsigned_order) return path({"vxor", "vxor", "ctc2", "vlt", "vmrg"});
+            return path({"ctc2", "vlt"});
+        case O::UnsignedSaturatingAdd: return path({"vaddc", "vsub", "vor"});
+        case O::InsertInteger: return path({"mtc2"});
+        default: return {};
+        }
+    }
+    if (!mmi_vectors(cpu)) return {};
     switch (q.operation) {
     case O::Add: return path({"padd" + lane});
     case O::Subtract: return path({"psub" + lane});
@@ -1081,8 +1116,11 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
     result.cost_model.equality_branch = true;
     result.cost_model.long_product = [](const Subtarget& cpu) { return !mips::release6(cpu); };
     result.cost_model.register_pressure = register_pressure;
-    result.native_vector_widths = {{128, "mmi-vectors", "", 32, true, 0}};
-    result.native_vectors_available = mmi_vectors;
+    result.native_vector_widths = {{128, "mmi-vectors", "", 32, true, 0},
+                                   {128, "rsp", "", 16, true, 0, 16}};
+    result.native_vectors_available = [](const Subtarget& cpu) {
+        return mmi_vectors(cpu) || cpu.has_feature(mips::Feature::Rsp);
+    };
     result.cost_model.vector_operation = vector_operation;
     result.cost_model.lane_permutation = mmi_permutation;
     result.cost_model.memory_access = memory_access_instructions;

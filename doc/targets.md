@@ -1362,6 +1362,35 @@ independent of scalar arguments. A vector result uses `$v00`. All 32
 vector registers are volatile. The scalar result registers `$v0` and
 `$v1` keep their usual meaning in scalar operands.
 
+Use the ordinary integer operators `+`, `-`, `*`, `&`, `|`, `^`, `~`, unary
+`-`, shifts, comparisons and `?:` on these vectors. Sums, differences and
+products keep the low 16 bits. A comparison produces either zero or all
+ones per lane. For a minimum write `a < b ? a : b`. For an absolute value
+write `x < 0 ? -x : x`. The magnitude of -32768 wraps to -32768. A shift
+count can vary by lane and must be in 0 through 15. Constant shifts use
+a product with a power of two. A varying count can take four successive
+products and selections.
+
+To keep the upper product, widen both operands before multiplying.
+For signed saturation, clamp before narrowing. For example, with
+`V` defined above, the second function rounds a Q15 product to nearest
+with ties toward positive infinity and clamps the result.
+
+```c
+typedef i32 Wide [[ext_vector_type(8)]];
+global V high(in V x, in V y) {
+    return (V)(((Wide)x * (Wide)y) >> 16);
+}
+global V rounded(in V x, in V y) {
+    Wide r = ((Wide)x * (Wide)y + 16384) >> 15;
+    return (V)(r > 32767 ? 32767 : (r < -32768 ? -32768 : r));
+}
+```
+
+Operations preserve the accumulator and flags needed by following
+built-ins. Keeping an explicit sequence of multiply and accumulate
+instructions together avoids saving and reconstructing a live sum.
+
 Whole vectors use `lqv` and `sqv`. A pointer to a vector typedef with
 `[[aligned(1)]]` selects pairs with `lrv` and `srv` for arbitrary byte
 alignment. Spills use 16-byte aligned slots. Lane indices are constants

@@ -394,6 +394,7 @@ add_library(cross_middle
     src/middle/mir_wide.cpp
     src/middle/mir_vector_lowering.cpp
     src/target/mips/mmi.cpp
+    src/target/mips/rsp.cpp
     src/target/mips/vfpu.cpp
     src/target/mips/vu0.cpp
     src/middle/mir_lane_lists.cpp
@@ -844,6 +845,11 @@ if(BUILD_TESTING)
             ARCHS mips
             LABELS feature.codegen feature.instructions feature.vectors isa.rsp check.compile
             ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as>)
+        cross_target_tests(cross_rsp_expressions "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/rsp_expressions.py"
+            ARCHS mips
+            LABELS feature.codegen feature.vectors isa.rsp check.run
+            SKIP_RETURN_CODE 77
+            ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_SOURCE_DIR}/model/rsp.ld")
         cross_target_tests(cross_rsp_vectors "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/rsp_vectors.py"
             ARCHS mips
             LABELS feature.codegen feature.abi feature.vectors isa.rsp check.compile
