@@ -37,7 +37,7 @@ bool prepare_machine_assembly(machine::Module& module, const TargetBackend& back
 
 bool prints_functions_alone(const mir::ManagedModule& managed, const Subtarget& subtarget,
                             const CompilerOptions& options) {
-    return managed.functions.size() > 1 && !options.debug_info && !options.group_sections &&
+    return managed.functions.size() > 1 && !options.debug_info && !options.section_group &&
         options.print_machine_after.empty() && managed.probe_functions.empty() && !subtarget.lacks_instructions() &&
         std::ranges::none_of(managed.functions, [](const auto& body) {
             return std::ranges::any_of(body.values, [](const auto& value) {

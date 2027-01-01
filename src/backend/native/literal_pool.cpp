@@ -76,7 +76,7 @@ bool LiteralPoolSections::select(unsigned size, unsigned alignment, const DataBa
         const auto name = ".rodata.cst" + std::to_string(size);
         directive = assembly_section_directive(
             format_, {.name = name, .kind = AssemblySectionKind::ReadOnlyData, .constant_entry_size = size},
-            error, options_.group_sections.get());
+            error, options_.section_group);
     } else if (data_base_) {
         const auto name = data_base_->sections.front() +
                           (split_section_ ? "." + function_.symbol : std::string{});
@@ -84,11 +84,11 @@ bool LiteralPoolSections::select(unsigned size, unsigned alignment, const DataBa
             format_, {name, data_base_->writable ? AssemblySectionKind::WritableData
                                                   : AssemblySectionKind::ReadOnlyData,
                       false, false, group_},
-            error, options_.group_sections.get());
+            error, options_.section_group);
     } else {
         directive = function_data_section_directive(
             format_, function_.symbol, split_section_, group_, error,
-            options_.group_sections.get());
+            options_.section_group);
     }
     if (!directive) {
         diagnostics_.error(function_.location, error);

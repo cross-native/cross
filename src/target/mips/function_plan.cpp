@@ -144,7 +144,7 @@ std::unordered_set<std::uint32_t> FunctionPlanner::probe_branch_bases(
     const auto size = options_.optimize_for == OptimizationGoal::Size ||
                       options_.optimize_for == OptimizationGoal::MinimumSize;
     if (size && !wide_addresses_ && !far_calls() && options_.private_abi && options_.ipa_ra &&
-        !options_.function_sections && !options_.group_sections && !subtarget_.lacks_instructions() &&
+        !options_.function_sections && !options_.section_group && !subtarget_.lacks_instructions() &&
         !release6(subtarget_) && !subtarget_.has_feature(Feature::FixR5900) &&
         std::ranges::none_of(hir_.functions, [](const auto& e) { return e.ownership == hir::BodyOwnership::RawMir; }) &&
         hazard_group(managed_, subtarget_).empty())
@@ -308,7 +308,7 @@ mir::ManagedAssembly FunctionPlanner::run(
     // Debug tables and named group sections are populated in first-use
     // order by the emitter. A unit's functions in shared sections draw on
     // its literal pool in module order.
-    const bool independent = !debug_ && !options_.group_sections &&
+    const bool independent = !debug_ && !options_.section_group &&
         options_.print_machine_after.empty() && !subtarget_.lacks_instructions();
     const auto jobs = independent ? options_.jobs : 1;
     std::vector<std::size_t> order(module.functions.size());

@@ -434,7 +434,7 @@ FitCache::FitCache(const CompilerOptions& options, const Subtarget& target,
     : state_(std::make_unique<State>()) {
     const auto directory = resolved_text(options, "f.incremental-cache");
     if (!directory.empty() && options.whole_program && !options.debug_info &&
-        !options.group_sections && managed.probe_functions.empty() && (!profile || profile->probes.empty()) &&
+        !options.section_group && managed.probe_functions.empty() && (!profile || profile->probes.empty()) &&
         target.object_format() == ObjectFormat::Elf &&
         target.target().reusable_native_fit_results) {
         KeyWriter context;

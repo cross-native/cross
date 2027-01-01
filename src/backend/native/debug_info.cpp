@@ -1462,7 +1462,7 @@ std::string DebugInfo::finish(std::string assembly) {
     if (!active()) return assembly;
     const auto& entry = *options_.debug_info;
     Writer writer(format_, (module_.address_bits + 7U) / 8U,
-                  options_.group_sections ? std::to_string(options_.group_sections->unique) + "." : "");
+                  options_.section_group ? std::to_string(options_.section_group) + "." : "");
     Scopes scopes;
     Types types(writer, scopes, module_, subtarget_.target(), program_.enumerations);
     const bool line_table = rows_ || (lines() && files_.separate_program());

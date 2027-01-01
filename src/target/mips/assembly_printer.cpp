@@ -97,11 +97,11 @@ void FunctionPlanner::emit_jump_tables(const machine::Function& function, std::o
                  base->writable ? AssemblySectionKind::WritableData
                                 : AssemblySectionKind::ReadOnlyData,
                  false, false, group},
-                error, options_.group_sections.get());
+                error, options_.section_group);
         } else {
             directive = function_data_section_directive(
                 format_, function.symbol, split, group, error,
-                options_.group_sections.get());
+                options_.section_group);
         }
         if (!directive) {
             diagnostics_.error(function.location, error);

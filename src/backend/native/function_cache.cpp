@@ -564,7 +564,7 @@ bool cacheable_functions(const TargetBackend& backend, const mir::ManagedModule&
     if (!options.whole_program || !options.function_sections ||
         (!options.fit_function_cache && resolved_text(options, "f.incremental-cache").empty())) return false;
     // The driver notes the reasons that hold for every group.
-    if (!uncached_job(options, target, options.group_sections != nullptr).empty()) return false;
+    if (!uncached_job(options, target, options.section_group != 0).empty()) return false;
     std::string reason;
     if (!managed.probe_functions.empty()) reason = "sample probes are inserted";
     for (const auto& body : managed.functions) {

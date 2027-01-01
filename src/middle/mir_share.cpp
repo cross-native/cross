@@ -284,7 +284,7 @@ void short_remainder(ManagedFunction& body, hir::Module& hir) {
 
 hir::FunctionId make_routine(ManagedModule& module, hir::Module& hir, Site site,
                              std::unordered_set<std::string>& symbols, std::string_view section,
-                             const GroupSections* group, const Subtarget* processor, bool remainder_slot,
+                             std::uint32_t section_group, const Subtarget* processor, bool remainder_slot,
                              std::optional<hir::TypeId> pack = {}, bool word_divisor = false,
                              std::optional<hir::FunctionId> quotient = {}) {
     const auto& caller = module.functions[site.function];
@@ -307,7 +307,7 @@ hir::FunctionId make_routine(ManagedModule& module, hir::Module& hir, Site site,
         if (!(ch >= 'a' && ch <= 'z') && !(ch >= '0' && ch <= '9')) ch = '_';
     // The local-name pass has already run. Named groups sharing an
     // object are separate ABI and placement domains.
-    if (group) stem += ".g" + std::to_string(group->unique);
+    if (section_group) stem += ".g" + std::to_string(section_group);
     entity.link_symbol = stem;
     for (unsigned n = 1; !symbols.insert(entity.link_symbol).second; ++n)
         entity.link_symbol = stem + "_" + std::to_string(n);
@@ -603,7 +603,7 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
             if (const auto q = quotients.find(key); q != quotients.end()) quotient = q->second;
         }
         const auto callee = make_routine(module, hir, sites.front(), symbols, section,
-                                         options.group_sections.get(), processor == &target ? nullptr : processor,
+                                         options.section_group, processor == &target ? nullptr : processor,
                                          remainder_slot, {}, word_divisor, quotient);
         if (reciprocal && !word_divisor && (op.binary == Binary::SignedDivide || op.binary == Binary::UnsignedDivide))
             quotients.emplace(op, callee);
@@ -695,7 +695,7 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
             const auto input = product.blocks.front().values.back();
             const auto type = type_bits(hir, product.result_type) == 32 ? BuiltinType::U32 : BuiltinType::U64;
             group.pack = module.functions.size();
-            make_routine(module, hir, {*group.multiply, input}, symbols, section, options.group_sections.get(),
+            make_routine(module, hir, {*group.multiply, input}, symbols, section, options.section_group,
                          cpu == &target ? nullptr : cpu, false, *hir.builtin(type));
         }
         combine_arithmetic(module, hir, group, *cpu, options, diagnostics);

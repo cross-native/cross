@@ -71,14 +71,14 @@ struct AssemblySymbolRequest {
 // and its directive is recorded there.
 [[nodiscard]] std::optional<std::string> assembly_section_directive(
     ObjectFormat format, const AssemblySectionRequest& request,
-    std::string& error, GroupSections* sections = nullptr);
+    std::string& error, std::uint32_t section_group = 0);
 
 // The read-only section of a function's jump tables and literals: for a
 // function in a section of its own, `.rodata.LINK` (COFF `.rdata$LINK`) in
 // the COMDAT group `group`, if any; otherwise `.rodata` (`.rdata`).
 [[nodiscard]] std::optional<std::string> function_data_section_directive(
     ObjectFormat format, std::string_view link_name, bool own_section,
-    std::string_view group, std::string& error, GroupSections* sections = nullptr);
+    std::string_view group, std::string& error, std::uint32_t section_group = 0);
 
 // Returns complete binding/visibility directives without a trailing newline.
 // An empty result is valid for a local symbol on formats without a local

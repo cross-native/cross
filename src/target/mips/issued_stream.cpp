@@ -2046,7 +2046,7 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
                   entity.retain || hir_.retained_code_sections.contains(section),
                   entity.mergeable ? std::string_view(symbol)
                                    : std::string_view{}},
-        section_error, options_.group_sections.get());
+        section_error, options_.section_group);
     if (!directive) {
         diagnostics_.error(function.location, section_error);
         return;
@@ -2230,7 +2230,7 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
             format_, {native::own_section(entity, options_) ? ".text.unlikely." + function.symbol
                                           : std::string(".text.unlikely"),
                       AssemblySectionKind::Code, false, false, {}},
-            section_error, options_.group_sections.get());
+            section_error, options_.section_group);
         if (!cold_section) {
             diagnostics_.error(function.location, section_error);
             return;

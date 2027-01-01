@@ -127,15 +127,6 @@ struct InitTableOptions {
     std::string abi;
 };
 
-// The sections of one of several compilation groups that one object holds:
-// the assembler's `unique` ID that keeps them apart from same-named sections
-// of the other groups, and each section's directive once, in first-use order.
-struct GroupSections {
-    std::uint32_t unique{};
-    std::vector<std::string> directives;
-    std::unordered_set<std::string> seen;
-};
-
 struct CompilerOptions {
     EmitKind emit{EmitKind::Link};
     unsigned jobs{1};
@@ -169,9 +160,11 @@ struct CompilerOptions {
     }
     std::vector<std::pair<std::string, std::filesystem::path>> named_outputs;
     // The group being compiled when a command compiles several groups into
-    // one object: its name, empty for the default group, and its sections.
+    // one object: its name, empty for the default group, and a named group's
+    // `unique` ID in the assembler, which keeps its sections apart from those
+    // of the other groups.
     std::string group;
-    std::shared_ptr<GroupSections> group_sections;
+    std::uint32_t section_group{};
     std::optional<std::filesystem::path> output;
     std::vector<std::filesystem::path> include_paths;
     std::vector<std::filesystem::path> system_include_paths;

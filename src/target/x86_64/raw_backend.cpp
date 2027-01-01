@@ -4771,7 +4771,7 @@ private:
                       entity.retain || hir_.retained_code_sections.contains(section),
                       entity.mergeable ? std::string_view(symbol)
                                        : std::string_view{}},
-            section_error, options_.group_sections.get());
+            section_error, options_.section_group);
         if (!directive) {
             diagnostics_.error(function.location, section_error);
             return;

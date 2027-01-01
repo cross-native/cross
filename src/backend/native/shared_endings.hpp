@@ -11,7 +11,7 @@ namespace cross::native {
 class DebugInfo;
 
 inline bool merge_frames(const CompilerOptions& o) {
-    return !o.function_sections && !o.group_sections && !o.unwind_records &&
+    return !o.function_sections && !o.section_group && !o.unwind_records &&
         (o.optimize_for == OptimizationGoal::Size || o.optimize_for == OptimizationGoal::MinimumSize) &&
         resolved_bool(o, "f.merge-frames") && resolved_bool(o, "f.merge-function-tails");
 }

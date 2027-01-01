@@ -169,7 +169,7 @@ std::pair<std::string, std::string> named_section_properties(
 
 std::optional<std::string> assembly_section_directive(
     ObjectFormat format, const AssemblySectionRequest& request,
-    std::string& error, GroupSections* sections) {
+    std::string& error, std::uint32_t section_group) {
     error.clear();
     if (request.name.empty()) {
         error = "section name cannot be empty";
@@ -178,7 +178,7 @@ std::optional<std::string> assembly_section_directive(
     const bool grouped = !request.group.empty();
     switch (format) {
     case ObjectFormat::Elf: {
-        if (!grouped && !request.retain && !sections) {
+        if (!grouped && !request.retain && !section_group) {
             if (request.name == ".text") return ".text";
             if (request.name == ".data") return ".data";
             if (request.name == ".bss") return ".bss";
@@ -191,9 +191,7 @@ std::optional<std::string> assembly_section_directive(
                (entry_size ? ',' + std::to_string(entry_size) : "") +
                (grouped ? ',' + std::string(request.group) + ",comdat"
                         : std::string{});
-        if (!sections) return directive;
-        directive += ",unique," + std::to_string(sections->unique);
-        if (sections->seen.insert(directive).second) sections->directives.push_back(directive);
+        if (section_group) directive += ",unique," + std::to_string(section_group);
         return directive;
     }
     case ObjectFormat::Coff:
@@ -227,7 +225,7 @@ std::optional<std::string> assembly_section_directive(
 
 std::optional<std::string> function_data_section_directive(
     ObjectFormat format, std::string_view link_name, bool own_section,
-    std::string_view group, std::string& error, GroupSections* sections) {
+    std::string_view group, std::string& error, std::uint32_t section_group) {
     const std::string name =
         std::string(format == ObjectFormat::Coff ? ".rdata" : ".rodata") +
         (own_section ? (format == ObjectFormat::Coff ? "$" : ".") + std::string(link_name)
@@ -235,7 +233,7 @@ std::optional<std::string> function_data_section_directive(
     return assembly_section_directive(
         format, {name, AssemblySectionKind::ReadOnlyData, false, false,
                  own_section ? group : std::string_view{}, true},
-        error, sections);
+        error, section_group);
 }
 
 std::optional<std::string> assembly_symbol_directives(

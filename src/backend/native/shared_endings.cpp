@@ -20,7 +20,7 @@ void EndingRecorder::begin(const machine::Function& f, const hir::Function& e, c
     result_ = {};
     pending_.clear();
     if (!resolved_bool(options, "f.merge-function-tails") || own_section(e, options) ||
-        options.group_sections || options.code_model == CodeModel::Large || options.unwind_records ||
+        options.section_group || options.code_model == CodeModel::Large || options.unwind_records ||
         options.profile_sample_capture || e.section || e.weak || e.naked || e.fixed_address ||
         !e.definition || e.definition->attribute("interrupt") || f.target_override ||
         !f.labels.empty() || !f.jump_tables.empty() || f.frame.dynamic_stack ||

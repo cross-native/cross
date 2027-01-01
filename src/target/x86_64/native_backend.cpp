@@ -36743,7 +36743,7 @@ private:
                       entity.section.has_value(),
                       entity.retain || hir_.retained_code_sections.contains(section),
                       group, false, 0, 0, record_comdat && !entity.mergeable},
-            section_error, options_.group_sections.get());
+            section_error, options_.section_group);
         if (!directive) {
             diagnostics_.error(function.location, section_error);
             return;
@@ -36851,7 +36851,7 @@ private:
                     format_, {native::own_section(entity, options_) ? ".text.unlikely." + function.symbol
                                                   : std::string(".text.unlikely"),
                               AssemblySectionKind::Code, false, false, {}},
-                    section_error, options_.group_sections.get());
+                    section_error, options_.section_group);
                 if (!cold_section) {
                     diagnostics_.error(function.location, section_error);
                     return;

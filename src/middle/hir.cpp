@@ -320,7 +320,7 @@ public:
         module_.vector_alignment_limit =
             abi ? abi->vector_alignment_limit : 0U;
         module_.has_sample_profile = !options_.profile_sample_use.empty();
-        if (options_.group_sections) module_.first_patch_identity = options_.group_sections->unique << 20;
+        if (options_.section_group) module_.first_patch_identity = options_.section_group << 20;
         for (unsigned kind = static_cast<unsigned>(BuiltinType::Void);
              kind <= static_cast<unsigned>(BuiltinType::Label); ++kind) {
             (void)intern_type(builtin_type(static_cast<BuiltinType>(kind)));

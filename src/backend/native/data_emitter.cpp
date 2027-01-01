@@ -145,7 +145,7 @@ public:
         if (emitted_object) {
             std::string error;
             out_ << *assembly_section_directive(format_, {".text", AssemblySectionKind::Code},
-                                                error, options_.group_sections.get()) << '\n';
+                                                error, options_.section_group) << '\n';
         }
         return out_.str();
     }
@@ -401,7 +401,7 @@ private:
         const auto directive = assembly_section_directive(
             format_, {section, kind, entity.section.has_value(),
                       retain, {}, false, entry_size},
-            error, options_.group_sections.get());
+            error, options_.section_group);
         if (!directive) {
             diagnostics_.error(object.location, error);
             return false;

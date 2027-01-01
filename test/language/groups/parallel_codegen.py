@@ -105,6 +105,16 @@ for inputs, expected in [
     for jobs in (["-j2"], ["-j8"], ["-j"]):
         assert group(inputs, jobs) == serial, (inputs, jobs)
 
+# A named group lists its sections in the order of its assembly, also when the
+# compiler tries two forms of some functions before it writes any.
+loads = source.parents[2] / "middle/load_pre.x"
+for jobs in ("-j1", "-j2", "-j8"):
+    compile(["-S", "-ffunction-sections", jobs, f"code={loads}"], output)
+    lines = output.read_text().splitlines()
+    listed = [lines[at - 1] for at, line in enumerate(lines) if line.startswith(".Lcross.group.1.")]
+    opened = [line for line in lines if line.startswith(".section ") and line.endswith(",unique,1")]
+    assert listed and listed == list(dict.fromkeys(opened[len(listed):])), (jobs, listed)
+
 # Function and statement diagnostics from different inputs retain source order.
 decl = write("decl", "[[noreturn]] void halt(out u32 declared);\n")
 use = write("use", "void halt(out u32 inherited);\n"

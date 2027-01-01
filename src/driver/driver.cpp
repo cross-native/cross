@@ -1411,6 +1411,8 @@ struct CompilationGroup {
     std::optional<LoweredGroup> lowered;
     LayoutQuery size_of;
     LayoutQuery align_of;
+    // The number of sections in a named group's assembly.
+    std::size_t sections{};
 };
 
 // Disjoint arithmetic progressions let each source unit number its cells
@@ -1452,13 +1454,27 @@ bool number_patch_sites(const hir::Module& hir, mir::ManagedModule& managed, mir
     return true;
 }
 
+// The directives that open the sections of a named group, each once, in the
+// order of its assembly.
+std::vector<std::string> group_sections(std::string_view assembly, std::uint32_t group) {
+    const auto own = ",unique," + std::to_string(group);
+    std::vector<std::string> result;
+    std::unordered_set<std::string_view> seen;
+    while (!assembly.empty()) {
+        const auto line = assembly.substr(0, assembly.find('\n'));
+        assembly.remove_prefix(std::min(line.size() + 1, assembly.size()));
+        if (line.starts_with(".section ") && line.ends_with(own) && seen.insert(line).second)
+            result.emplace_back(line);
+    }
+    return result;
+}
+
 // The labels at the start of a named group's sections, which the table
 // refers to: each section opened once before the group's code.
-std::string group_preamble(const GroupSections& sections) {
+std::string group_preamble(std::span<const std::string> sections, std::uint32_t group) {
     std::string result;
-    for (std::size_t index = 0; index < sections.directives.size(); ++index)
-        result += sections.directives[index] + "\n.Lcross.group." +
-                  std::to_string(sections.unique) + '.' + std::to_string(index) + ":\n";
+    for (std::size_t index = 0; index < sections.size(); ++index)
+        result += sections[index] + "\n.Lcross.group." + std::to_string(group) + '.' + std::to_string(index) + ":\n";
     return result;
 }
 
@@ -1473,7 +1489,7 @@ std::string group_table(const std::vector<std::unique_ptr<CompilationGroup>>& gr
     for (const auto& group : groups) {
         if (group->name.empty()) continue;
         named.push_back(group.get());
-        entries += group->options.group_sections->directives.size();
+        entries += group->sections;
     }
     const auto align = [&](std::size_t offset) {
         return (offset + address_bytes - 1) / address_bytes * address_bytes;
@@ -1491,12 +1507,11 @@ std::string group_table(const std::vector<std::unique_ptr<CompilationGroup>>& gr
     }
     table << ".p2align " << std::countr_zero(address_bytes) << '\n';
     for (std::size_t index = 0; index < named.size(); ++index) {
-        const auto& sections = *named[index]->options.group_sections;
-        for (std::size_t section = 0; section < sections.directives.size(); ++section) {
+        for (std::size_t section = 0; section < named[index]->sections; ++section) {
             table << ".4byte " << index << '\n';
             if (address_bytes > 4) table << ".zero " << address_bytes - 4 << '\n';
             table << (address_bytes == 8 ? ".8byte" : ".4byte") << " .Lcross.group."
-                  << sections.unique << '.' << section << '\n';
+                  << named[index]->options.section_group << '.' << section << '\n';
         }
     }
     for (const auto* group : named) table << ".asciz \"" << group->name << "\"\n";
@@ -1889,8 +1904,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         if (options.print_call_interfaces)
             group->options.call_interfaces = std::make_shared<native::CallInterfaces>();
         if (group->name.empty()) continue;
-        group->options.group_sections = std::make_shared<GroupSections>();
-        group->options.group_sections->unique = ++named_groups;
+        group->options.section_group = ++named_groups;
     }
     if (named_groups != 0 && !script && modules.empty() && subtarget->object_format() != ObjectFormat::Elf) {
         diagnostics.command_error("compilation groups in one output require an ELF target");
@@ -2386,8 +2400,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             hir_module, *subtarget, group_options, diagnostics, abi_endpoints, release_bodies(group));
         if (diagnostics.errors() != 0) return false;
         if (!number_patch_sites(hir_module, managed_mir, raw_mir, unit_names.size(), named_groups,
-                                group_options.group_sections ? group_options.group_sections->unique : 0,
-                                diagnostics)) return false;
+                                group_options.section_group, diagnostics)) return false;
         if (group_options.profile_sample_capture || (sample_profile && !sample_profile->probes.empty()))
             mir::assign_sample_probes(managed_mir, hir_module, *subtarget, group_options);
         managed_mir.function_targets = &function_targets;
@@ -2465,6 +2478,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     struct GroupAssembly {
         std::string header;
         std::string body;
+        std::vector<std::string> sections;
         std::string stack_usage;
         std::vector<SourceNameRecord> source_names;
         std::vector<std::pair<std::string, SourceLocation>> row_prefixes;
@@ -2687,6 +2701,8 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         auto text = native::emit_module_assembly(codegen_module, std::move(functions),
                                                  *subtarget, group_options, messages);
         output.body = debug.finish(std::move(text));
+        if (group_options.section_group)
+            output.sections = group_sections(output.body, group_options.section_group);
         output.header = std::move(managed.header) + debug_files.directives();
         return messages.errors() == 0;
     };
@@ -2725,8 +2741,6 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             trial.lowered = group.lowered;
             trial.lowered->managed.allow_constant_store_packs = pack;
             trial.options = opt;
-            if (opt.group_sections)
-                trial.options.group_sections = std::make_shared<GroupSections>(*opt.group_sections);
             if (opt.call_interfaces)
                 trial.options.call_interfaces = std::make_shared<native::CallInterfaces>(*opt.call_interfaces);
             trial.options.verbose = false;
@@ -2744,8 +2758,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         };
         const auto bytes = [&](const Observation& observation) -> std::optional<assembler::CodeAndReadOnlySize> {
             std::string text = observation.assembly.header;
-            if (const auto& sections = observation.group.options.group_sections)
-                text += group_preamble(*sections);
+            text += group_preamble(observation.assembly.sections, opt.section_group);
             text += observation.assembly.body;
             SourceManager probe_sources;
             target_backend_for(*target)->format_directives(text, *subtarget);
@@ -2777,7 +2790,6 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         }
         group.hir = std::move(chosen.group.hir);
         group.lowered.reset();
-        opt.group_sections = std::move(chosen.group.options.group_sections);
         opt.call_interfaces = std::move(chosen.group.options.call_interfaces);
         output = std::move(chosen.assembly);
         chosen.diagnostics.replay(messages);
@@ -2830,14 +2842,11 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             std::string listing;
             std::vector<assembler::SymbolExtent> sizes;
             std::vector<InlineBody> bodies;
-            std::shared_ptr<GroupSections> sections;
             mir::InlineBudgetUsage usage;
             std::uint64_t bytes{};
         };
         const auto trial_options = [&](std::uint64_t budget, bool listed = false) {
             auto settings = opt;
-            if (opt.group_sections)
-                settings.group_sections = std::make_shared<GroupSections>(*opt.group_sections);
             settings.inline_group_growth = budget;
             settings.emit = EmitKind::Assembly;
             settings.measure_inline_sizes = true;
@@ -2882,10 +2891,9 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                               result.bodies, &result.usage, &*fit_cache))
                     return std::nullopt;
                 result.listing = std::move(listing).str();
-                result.sections = std::move(trial.options.group_sections);
             }
             std::string text = result.assembly.header;
-            if (result.sections) text += group_preamble(*result.sections);
+            text += group_preamble(result.assembly.sections, opt.section_group);
             text += result.assembly.body;
             const auto bytes = assembled_bytes(std::move(text), result.sizes);
             if (!bytes) return std::nullopt;
@@ -2906,7 +2914,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             const auto& lowered = *group.lowered;
             if (lowered.managed.functions.size() < 128 || !opt.function_sections ||
                 !lowered.managed.object_definitions.empty() ||
-                subtarget->object_format() != ObjectFormat::Elf || opt.group_sections)
+                subtarget->object_format() != ObjectFormat::Elf || opt.section_group)
                 return requested;
 
             const auto* backend = target_backend_for(*target);
@@ -3042,7 +3050,6 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             }
             group.lowered.reset();
             output = std::move(best.assembly);
-            opt.group_sections = std::move(best.sections);
             best.messages.replay(diagnostics);
             std::cerr << best.listing;
             if (opt.print_inlining) {
@@ -3199,8 +3206,8 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         }
         // Every group's module directives are the same; they precede all code.
         if (index == 0) header = std::move(output.header);
-        if (const auto& sections = groups[index]->options.group_sections)
-            assembly += group_preamble(*sections);
+        assembly += group_preamble(output.sections, groups[index]->options.section_group);
+        groups[index]->sections = output.sections.size();
         assembly += output.body;
         source_names.insert(source_names.end(), std::make_move_iterator(output.source_names.begin()),
                             std::make_move_iterator(output.source_names.end()));

@@ -196,7 +196,7 @@ bool FunctionEmitter::emit_function(const machine::Function& function) {
         {section, AssemblySectionKind::Code, entity.section.has_value(),
          entity.retain || hir_.retained_code_sections.contains(section),
          entity.mergeable ? std::string_view(symbol_name) : std::string_view{}},
-        error, options_.group_sections.get());
+        error, options_.section_group);
     if (!directive) {
         diagnostics_.error(function.location, error);
         return false;
@@ -346,7 +346,7 @@ bool FunctionEmitter::emit_function(const machine::Function& function) {
                 format_, {own_section(entity, options_) ? ".text.unlikely." + function.symbol
                                               : std::string(".text.unlikely"),
                           AssemblySectionKind::Code, false, false, {}},
-                error, options_.group_sections.get());
+                error, options_.section_group);
             if (!cold_section) {
                 diagnostics_.error(function.location, error);
                 return false;
@@ -454,7 +454,7 @@ void FunctionEmitter::emit_patch_cells(const hir::Function& entity) {
     std::string error;
     const auto directive = assembly_section_directive(format_,
         {section, AssemblySectionKind::WritableData, false, entity.retain, group, true},
-        error, options_.group_sections.get());
+        error, options_.section_group);
     if (!directive) {
         diagnostics_.error(entity.location, error);
         return;
