@@ -82,6 +82,8 @@ for combine in ("-fmachine-combine", "-fno-machine-combine"):
                                     "-o", "-"], text=True)
     put = text.split("\nput_word:\n")[1].split(".size")[0]
     assert "stfiwx " in put and ("lwz " not in put) == (combine == "-fmachine-combine"), put
+    total = text.split("\nsum_words:\n")[1].split(".size")[0]
+    assert total.count("\tlfd ") == 3, total
 
 model = root.parents[2] / "middle/floating_environment/environments.xm"
 text = subprocess.check_output([cc, *target, f"-mabi={abi}", "-O2", f"--model={model}", "-mprofile=trapping-fp",

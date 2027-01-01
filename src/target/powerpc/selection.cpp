@@ -248,8 +248,8 @@ private:
         const auto* area = native::literal_data_base(options_, to.mode.bits / 8);
         const auto base = area && !binds_data_base_ ? hard(*physical_register(area->base)) : high(pool);
         auto& load = define(to.mode.bits == 32 ? Opcode::Lfs : Opcode::Lfd, to, {base});
+        // Only the address is variable. The literal itself is immutable.
         load.operands.push_back(pool);
-        load.may_load = true;
     }
     void join_pair(Register to, Register low, Register high) override {
         const auto slot = transfer_slot();

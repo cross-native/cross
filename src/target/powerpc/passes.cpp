@@ -822,10 +822,16 @@ void optimize_selected(native::FunctionLowering& lowering) {
                !i.may_store && i.defs.size() == 1 && virt(i.defs[0]) && i.clobbers.empty() &&
                std::ranges::all_of(i.uses, virt);
     };
+    const auto literal = [](const machine::Instruction& i) {
+        return (i.opcode == Opcode::Lfs || i.opcode == Opcode::Lfd) &&
+               std::holds_alternative<machine::LiteralPoolOperand>(i.operands.back());
+    };
     passes.add(pass_infos[1], [&](machine::Function& f) {
-        return options.machine_cse && native::eliminate_redundant_expressions(f, [&](const auto& i) {
-            return !i.may_load && pure(i);
-        });
+        if (!options.machine_cse) return false;
+        const bool changed = native::eliminate_redundant_expressions(f, pure);
+        // Once the high halves agree, the loads of the same literal agree too.
+        if (changed) (void)native::eliminate_redundant_expressions(f, literal);
+        return changed;
     });
     passes.add(pass_infos[2], [&](machine::Function& f) {
         return options.machine_cse && native::eliminate_redundant_loads(f, [&](const auto& i) {
@@ -883,6 +889,7 @@ void optimize_selected(native::FunctionLowering& lowering) {
         if (!options.move_loop_invariants || !options.register_allocation) return false;
         native::LoopConstantPolicy policy;
         policy.is_constant = constant;
+        policy.is_address = literal;
         policy.is_phi = phi;
         policy.bank = [&](machine::Register r) -> std::optional<unsigned> {
             if (r.kind != machine::RegisterKind::Virtual) return {};

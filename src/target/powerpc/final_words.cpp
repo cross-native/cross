@@ -303,6 +303,7 @@ private:
             return;
         case Opcode::StackAllocate: allocate(i); return;
         default:
+            if (op == Opcode::Lfs || op == Opcode::Lfd) i.may_load = true;
             if (memory(op)) frame_access(i);
         }
     }

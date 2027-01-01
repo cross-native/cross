@@ -15,6 +15,7 @@ struct Pair { f64 x; f64 y; };
     *p = n;
     return n;
 }
+[[noinline]] global f64 sum_words(u32 a, u32 b) { return (f64)a + (f64)b; }
 [[noinline]] global i32 signed_word(f32 x) { return (i32)x; }
 // Callers do not pass what a private function does not read.
 [[noinline]] static u32 unread(f64 x, u32 y) { return y + 1u32; }
@@ -74,6 +75,7 @@ global i32 test() {
     put_word(words, 1, -29.75f32);
     if (words[0] != 11 || words[1] != -29) return 15;
     if (keep_word(words, 42.75f64) != 42 || words[0] != 42) return 16;
+    if (sum_words(0xffffffffu32, 3u32) != 4294967298.0f64) return 17;
     return 0;
 }
 
