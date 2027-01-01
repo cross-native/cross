@@ -1383,6 +1383,10 @@ global void swap_stack(uptr *save, uptr next) {
 }
 ```
 
+On [AArch64](targets.md#aarch64), a naked function that restores
+registers by assignment lists the destinations in `clobber`, apart
+from its outputs and the stack pointer. Include `"memory"` for stores.
+
 What you write to a bound object stays in its register until you write it
 again or its scope ends, also when control leaves the function. The
 compiler takes temporaries from the other registers in `clobber`. Close the

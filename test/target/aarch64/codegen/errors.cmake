@@ -190,3 +190,33 @@ unsupported(naked_stack 3 14 "naked parameter 'ninth' is passed on the stack" [=
     $::_ret();
 }
 ]=])
+
+# Missing destinations can also exhaust the allocator's scratch registers.
+foreach(scratch IN ITEMS "" ", \"v0\", \"v1\"")
+    unsupported(naked_restore 5 7 [=[AArch64 naked function needs clobber\("x19", "d8"\)]=]
+"[[naked, clobber(\"memory\", \"x9\"${scratch})]]
+global void restore(u64 *src, f64 *values) {
+    register u64 r \"x19\";
+    register f64 fp \"d8\";
+    r = src[0];
+    fp = values[0];
+    $::_ret();
+}
+")
+endforeach()
+unsupported(naked_store 4 8 [=[AArch64 naked function needs clobber\("memory"\)]=] [=[
+[[naked, clobber("x9")]]
+global void save(u64 *p) {
+    register u64 r "x19";
+    *p = r;
+    $::_ret();
+}
+]=])
+unsupported(naked_frame_pointer 4 7 "AArch64 naked function cannot write the frame pointer 'x29'" [=[
+[[naked, clobber("memory", "x9")]]
+global void restore(u64 *src) {
+    register u64 r "x29";
+    r = src[0];
+    $::_ret();
+}
+]=])

@@ -40,6 +40,9 @@ enum class Opcode : std::uint16_t;
 [[nodiscard]] bool mark_frame_accesses(machine::Function& function, const AbiEntry& abi,
     const CompilerOptions& options, Diagnostics& diagnostics);
 
+[[nodiscard]] bool check_naked_writes(const SelectedFunction& selected, const hir::Function& entity,
+                                       Diagnostics& diagnostics);
+
 // Lays out the frame of an allocated function and builds its frame
 // program: a frame record (x29, x30) at the top, the registers of its ABI
 // that the body writes, then the spill homes, locals, and the outgoing

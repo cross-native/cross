@@ -798,29 +798,56 @@ void shrink_wrap_frame(machine::Function& function, const hir::Function& entity,
     }
 }
 
+bool check_naked_writes(const SelectedFunction& selected, const hir::Function& entity, Diagnostics& diagnostics) {
+    const bool memory = std::ranges::find(entity.clobbers, "memory") != entity.clobbers.end();
+    std::set<std::uint32_t> seen;
+    std::string missing;
+    SourceLocation first;
+    bool valid = true;
+    const auto add = [&](SourceLocation location, const std::string& name) {
+        if (missing.empty()) first = location;
+        else missing += ", ";
+        missing += '"' + name + '"';
+    };
+    bool store = false;
+    machine::for_each_instruction(selected.function, [&](const auto& instruction) {
+        if (!memory && !store && instruction.may_store && !instruction.spill_value) {
+            add(instruction.location, "memory");
+            store = true;
+        }
+        for (const auto* regs : {&instruction.defs, &instruction.clobbers}) {
+            for (auto reg : *regs) {
+                if (reg.kind != machine::RegisterKind::Physical || reg.id == zero_register ||
+                    native::naked_writable(entity, selected.result_registers, reg.id, target_facts()) ||
+                    !seen.insert(reg.id).second) continue;
+                const auto name = machine_names().physical_register({reg.id}, reg.mode);
+                if (reg.id == frame_pointer) {
+                    diagnostics.error(instruction.location, "AArch64 naked function cannot write the frame pointer '" +
+                                      name + "'");
+                    valid = false;
+                } else {
+                    add(instruction.location, name);
+                }
+            }
+        }
+    });
+    if (!missing.empty()) {
+        diagnostics.error(first, "AArch64 naked function needs clobber(" + missing + ")");
+        valid = false;
+    }
+    return valid;
+}
+
 bool finalize_frame(SelectedFunction& selected, const hir::Function& entity, const AbiEntry& abi, const native::CallPreservation& own,
                     const CompilerOptions& options, Diagnostics& diagnostics, bool& needs_scratch) {
     needs_scratch = false;
     if (entity.naked) {
         auto& function = selected.function;
-        bool valid = !function.frame.dynamic_stack &&
+        if (!check_naked_writes(selected, entity, diagnostics)) return false;
+        const bool valid = !function.frame.dynamic_stack &&
             std::ranges::all_of(function.stack_slots, [](const auto& slot) { return slot.elided; });
         if (!valid)
             diagnostics.error(entity.location, "AArch64 naked function requires a stack slot or a spill");
-        const bool memory = std::ranges::find(entity.clobbers, "memory") != entity.clobbers.end();
-        machine::for_each_instruction(function, [&](const auto& instruction) {
-            const auto undeclared = [&](const auto& registers) {
-                return std::ranges::any_of(registers, [&](auto reg) {
-                    return reg.kind == machine::RegisterKind::Physical && reg.id != zero_register &&
-                           !native::naked_writable(entity, selected.result_registers, reg.id, target_facts());
-                });
-            };
-            if ((!memory && instruction.may_store) || undeclared(instruction.defs) ||
-                undeclared(instruction.clobbers)) {
-                diagnostics.error(instruction.location, "AArch64 naked function writes an undeclared resource");
-                valid = false;
-            }
-        });
         function.frame.has_frame_pointer = false;
         function.frame.finalized = true;
         auto& program = function.frame.program.emplace();

@@ -2002,6 +2002,14 @@ exceptions, it must mask them again before returning so the exit can
 restore ELR_EL1 and SPSR_EL1 safely. Enable FP and SIMD access before
 using floating point or calling code that can use it.
 
+Binding a register in a [naked function](language.md#machine-code)
+lets you read it. To restore `x19`, `x30` and `d8` and store the old
+values through a pointer, declare
+`clobber("x19", "x30", "d8", "memory")`. You can assign to `sp`
+directly. The frame pointer `x29` is reserved. A caller in assembly
+can save it on its own stack before a context switch and restore it
+on return.
+
 AArch64 uses little-endian data, 64-bit pointers and A64 assembly.
 Linux triples select `aarch64-linux`. On Apple Silicon use
 `aarch64-apple-darwin` or `arm64-apple-darwin`. Both accept `macos` in

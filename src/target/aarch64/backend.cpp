@@ -520,7 +520,13 @@ protected:
         }
         const auto allocate = [&] {
             native::place_implicit_defs(function.function, policy.is_phi);
-            return native::allocate_registers(function.function, file, own, policy, local).valid;
+            if (!entity.naked) return native::allocate_registers(function.function, file, own, policy, local).valid;
+            // Undeclared destinations can exhaust the register class before frame lowering.
+            DiagnosticBuffer reports;
+            Diagnostics trial(local, reports);
+            const bool valid = native::allocate_registers(function.function, file, own, policy, trial).valid;
+            if (valid || check_naked_writes(function, entity, local)) reports.replay(local);
+            return valid;
         };
         for (;;) {
             if (!allocate()) return std::nullopt;
