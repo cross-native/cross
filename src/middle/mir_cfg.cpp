@@ -143,9 +143,10 @@ void eliminate_unreachable_blocks(ManagedFunction& function) {
 bool expose_floating_branch_conditions(ManagedFunction& function,
                                        const hir::Module& module,
                                        FunctionAnalysisManager& analyses) {
-    bool changed = false;
-    for (auto& block : function.blocks) {
-        auto& branch = block.terminator;
+    // Finish querying the original uses before removing any negations.
+    std::vector<BlockId> matches;
+    for (const auto& block : function.blocks) {
+        const auto& branch = block.terminator;
         if (branch.kind != TerminatorKind::ConditionalBranch ||
             block.values.size() < 2 || block.values.back() != branch.value) continue;
         const auto& test = function.values[block.values.back().value];
@@ -157,13 +158,18 @@ bool expose_floating_branch_conditions(ManagedFunction& function,
             !floating_type(module, function.values[compare.operands.front().value].type)) continue;
         const auto& uses = analyses.uses();
         if (uses.uses(test.id).size() != 1 || uses.uses(condition).size() != 1) continue;
-        branch.value = condition;
-        std::swap(branch.successors[0], branch.successors[1]);
-        block.values.pop_back();
-        changed = true;
+        matches.push_back(block.id);
     }
-    if (changed) compact_managed_values(function);
-    return changed;
+    if (matches.empty()) return false;
+    for (const auto id : matches) {
+        auto& block = function.blocks[id.value];
+        auto& branch = block.terminator;
+        block.values.pop_back();
+        branch.value = block.values.back();
+        std::swap(branch.successors[0], branch.successors[1]);
+    }
+    compact_managed_values(function);
+    return true;
 }
 
 // BLOCK always takes one of its two successors. Blocks may become unreachable.
