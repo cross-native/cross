@@ -71,6 +71,12 @@ MachineLiveness compute_liveness(const machine::Function& function, std::size_t 
         }
         if (dense) defined.each([&](std::size_t id) { live.defs.insert(id); });
     }
+    solve_liveness(result, function, identity, is_phi, debug_copies);
+    return result;
+}
+
+void solve_liveness(MachineLiveness& result, const machine::Function& function,
+    const LivenessIdentity& identity, const InstructionPredicate& is_phi, bool debug_copies) {
     std::vector<LiveSet> edge_uses(function.blocks.size());
     for (const auto& block : function.blocks) for (const auto& phi : block.instructions) {
         if (!is_phi(phi)) continue;
@@ -140,7 +146,6 @@ MachineLiveness compute_liveness(const machine::Function& function, std::size_t 
             if (changed) for (auto predecessor : predecessors[b]) queued[predecessor] = again = true;
         }
     }
-    return result;
 }
 
 MachineLiveness virtual_liveness(const machine::Function& function,

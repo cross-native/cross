@@ -684,7 +684,8 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
         }
         return left.frame_color && right.frame_color && left.frame_color == right.frame_color;
     };
-    LiveSet checked_homes;
+    // Reloads visit slots in reverse order. Only membership matters at entry.
+    DenseSet checked_homes(function.stack_slots.size());
     const auto home = [&](Register reg) -> std::optional<std::uint32_t> {
         if (reg.kind == RegisterKind::Virtual && !assigned(reg) && homes[reg.id] &&
             !function.stack_slots[homes[reg.id]->value].elided) return homes[reg.id]->value;

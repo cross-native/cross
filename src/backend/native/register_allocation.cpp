@@ -3387,15 +3387,45 @@ std::size_t color_home_registers(machine::Function& function, const RegisterFile
     return taken;
 }
 
-void color_home_slots(machine::Function& function, const machine::Function& memory,
+// PHI edges always name registers. Elsewhere a spill can be explicit
+// in the operand stream, or implicit in an unallocated virtual register.
+template<class Access>
+static void color_homes_from(machine::Function& function, const machine::Function& memory,
     const std::vector<bool>& used, const InstructionPredicate& is_phi, bool phi_copies_by_value,
-    const LivenessIdentity& home) {
+    const LivenessIdentity& slot_of, Access access) {
     for (auto& slot : function.stack_slots) {
         if (slot.kind == machine::StackSlotKind::Spill) slot.frame_color.reset();
     }
     if (function.calls_returns_twice) return;
-    const LivenessIdentity slot_of = home ? home : virtual_identity;
-    const auto live = compute_liveness(memory, used.size(), slot_of, is_phi);
+    MachineLiveness live;
+    live.size = used.size();
+    live.blocks.resize(memory.blocks.size());
+    std::vector<std::size_t> defs, uses;
+    const auto collect = [&](const Instruction& instruction) {
+        defs.clear();
+        uses.clear();
+        if (is_phi(instruction)) {
+            for (auto reg : instruction.defs) if (auto id = slot_of(reg)) defs.push_back(*id);
+        } else access(instruction, defs, uses);
+    };
+    for (std::size_t b = 0; b < memory.blocks.size(); ++b) {
+        const auto& block = memory.blocks[b];
+        live.block_indices.emplace(block.id.value, b);
+        auto& summary = live.blocks[b];
+        const bool dense = used.size() / 64 <= block.instructions.size();
+        DenseSet defined(dense ? used.size() : 0);
+        for (const auto& instruction : block.instructions) {
+            collect(instruction);
+            for (auto use : uses)
+                if (!(dense ? defined.contains(use) : summary.defs.contains(use))) summary.uses.insert(use);
+            for (auto def : defs) {
+                if (dense) defined.insert(def);
+                else summary.defs.insert(def);
+            }
+        }
+        if (dense) defined.each([&](auto id) { summary.defs.insert(id); });
+    }
+    solve_liveness(live, memory, slot_of, is_phi);
     const auto copies = phi_copies(function, memory, is_phi, slot_of);
     std::vector<bool> copied(used.size());
     for (const auto& [ends, weight] : copies) copied[ends.first] = copied[ends.second] = true;
@@ -3429,8 +3459,8 @@ void color_home_slots(machine::Function& function, const machine::Function& memo
         std::vector<std::pair<std::vector<std::size_t>, std::vector<std::size_t>>> phis;
         for (const auto& instruction : memory.blocks[b].instructions) {
             if (!phi_copies_by_value || !is_phi(instruction)) continue;
-            auto& [defs, sources] = phis.emplace_back();
-            for (auto def : instruction.defs) if (auto id = slot_of(def)) defs.push_back(*id);
+            auto& [outputs, sources] = phis.emplace_back();
+            for (auto def : instruction.defs) if (auto id = slot_of(def)) outputs.push_back(*id);
             for (const auto& operand : instruction.operands) {
                 if (const auto* reg = std::get_if<machine::RegisterOperand>(&operand))
                     if (auto id = slot_of(reg->value)) sources.push_back(*id);
@@ -3440,21 +3470,16 @@ void color_home_slots(machine::Function& function, const machine::Function& memo
             if (i == j) continue;
             for (auto def : phis[i].first) for (auto source : phis[j].second) conflict(def, source);
         }
-        std::vector<std::size_t> operands;
-        walk_liveness(memory.blocks[b], live.blocks[b], slot_of, is_phi,
-            [&](std::size_t i, const LiveSet&, const LiveSet& after) {
-                const auto& instruction = memory.blocks[b].instructions[i];
-                operands.clear();
-                for (auto def : instruction.defs) if (auto id = slot_of(def)) {
-                    operands.push_back(*id);
-                    after.each([&](std::size_t other) { conflict(*id, other); });
-                }
-                // An instruction may still read an operand's home while it
-                // writes a result's, as a call given both addresses does.
-                if (!is_phi(instruction)) for (auto use : instruction.uses)
-                    if (auto id = slot_of(use)) operands.push_back(*id);
-                together(operands);
-            });
+        auto after = live.blocks[b].out;
+        for (const auto& instruction : std::views::reverse(memory.blocks[b].instructions)) {
+            collect(instruction);
+            for (auto def : defs) after.each([&](std::size_t other) { conflict(def, other); });
+            for (auto def : defs) after.erase(def);
+            for (auto use : uses) after.insert(use);
+            // A call given both addresses can read one home while it writes another.
+            defs.insert(defs.end(), uses.begin(), uses.end());
+            together(defs);
+        }
     }
     // Few rows are asked for a member, those of the values that PHIs copy.
     std::vector<bool> sorted(used.size());
@@ -3487,6 +3512,17 @@ void color_home_slots(machine::Function& function, const machine::Function& memo
         if (color == colors.size()) colors.push_back(slot.id.value);
         for (const auto member : groups[id]) function.stack_slots[member].frame_color = static_cast<std::uint32_t>(base + color);
     }
+}
+
+void color_home_slots(machine::Function& function, const machine::Function& memory,
+    const std::vector<bool>& used, const InstructionPredicate& is_phi, bool phi_copies_by_value,
+    const LivenessIdentity& home) {
+    const LivenessIdentity slot_of = home ? home : virtual_identity;
+    color_homes_from(function, memory, used, is_phi, phi_copies_by_value, slot_of,
+        [&](const Instruction& instruction, auto& defs, auto& uses) {
+            for (auto reg : instruction.defs) if (auto id = slot_of(reg)) defs.push_back(*id);
+            for (auto reg : instruction.uses) if (auto id = slot_of(reg)) uses.push_back(*id);
+        });
 }
 
 void add_callee_save(machine::Function& function, Register saved, std::string name) {
@@ -3799,7 +3835,16 @@ void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
     std::unordered_set<std::uint32_t> inputs;
     for (auto& block : function_.blocks) {
         std::vector<Instruction> code;
-        for (auto instruction : block.instructions) {
+        auto size = block.instructions.size();
+        for (const auto& instruction : block.instructions) {
+            if (is_phi(instruction)) continue;
+            size += static_cast<std::size_t>(std::ranges::count_if(instruction.uses, selected));
+            size += static_cast<std::size_t>(std::ranges::count_if(instruction.defs, selected));
+        }
+        code.reserve(size);
+        std::vector<Register> uses, defs;
+        std::vector<Instruction> stores;
+        for (auto& instruction : block.instructions) {
             if (is_phi(instruction)) { code.push_back(std::move(instruction)); continue; }
             if (instruction.defs.size() == 1 && selected(instruction.defs.front()) &&
                 (recipes_.contains(instruction.defs.front().id) || arrivals_.contains(instruction.defs.front().id))) continue;
@@ -3841,7 +3886,7 @@ void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
                     }
                 }
             }
-            std::vector<Register> uses;
+            uses.clear();
             for (auto use : instruction.uses) if (selected(use) && std::find(uses.begin(), uses.end(), use) == uses.end()) uses.push_back(use);
             for (auto use : uses) {
                 const auto reload = fresh(use);
@@ -3863,8 +3908,8 @@ void Allocator::rewrite_spills(const std::vector<bool>& newly_spilled) {
                 } else code.push_back(access(true, reload, use, instruction));
                 replace(instruction, use, reload, false);
             }
-            std::vector<Instruction> stores;
-            const auto defs = instruction.defs;
+            stores.clear();
+            defs = instruction.defs;
             for (auto def : defs) if (selected(def)) {
                 const auto temporary = fresh(def);
                 spill_results_.resize(temporary.id + 1);
@@ -5159,51 +5204,37 @@ void RangeSplits::materialize_splits() {
 }
 
 void Allocator::color_homes() {
-    machine::Function memory;
-    memory.entry = function_.entry;
-    memory.virtual_registers.assign(function_.stack_slots.size(), machine::i64);
-    const auto home_register = [&](Register reg) -> std::optional<Register> {
+    const auto home_slot = [&](Register reg) -> std::optional<std::size_t> {
         if (!virtual_reg(reg) || function_.virtual_register_assignments[reg.id] ||
             reg.id >= homes_.size() || !homes_[reg.id]) return std::nullopt;
-        return Register::virtual_register({homes_[reg.id]->value}, machine::i64);
+        return homes_[reg.id]->value;
     };
     std::vector<bool> used(function_.stack_slots.size());
-    for (const auto& original : function_.blocks) {
-        machine::Block block;
-        block.id = original.id; block.successors = original.successors;
-        for (const auto& old : original.instructions) {
-            Instruction instruction;
-            instruction.opcode = old.opcode;
-            if (is_phi(old)) {
-                for (auto def : old.defs) if (auto reg = home_register(def)) {
-                    instruction.defs.push_back(*reg); used[reg->id] = true;
-                }
-                for (std::size_t i = 0; i + 1 < old.operands.size(); i += 2) {
-                    const auto source = std::get<machine::RegisterOperand>(old.operands[i + 1]).value;
-                    if (auto reg = home_register(source)) {
-                        instruction.operands.push_back(old.operands[i]);
-                        instruction.operands.emplace_back(machine::RegisterOperand{*reg});
-                        instruction.uses.push_back(*reg); used[reg->id] = true;
-                    }
-                }
-            } else {
-                for (const auto& operand : old.operands) {
-                    const auto* stack = std::get_if<machine::StackSlotOperand>(&operand);
-                    if (!stack || function_.stack_slots[stack->slot.value].kind != machine::StackSlotKind::Spill) continue;
-                    used[stack->slot.value] = true;
-                    const auto reg = Register::virtual_register({stack->slot.value}, machine::i64);
-                    if (old.may_load) instruction.uses.push_back(reg);
-                    if (old.may_store) instruction.defs.push_back(reg);
-                }
-            }
-            block.instructions.push_back(std::move(instruction));
+    const auto spills = [&](const Instruction& instruction, auto visit) {
+        for (const auto& operand : instruction.operands) {
+            const auto* stack = std::get_if<machine::StackSlotOperand>(&operand);
+            if (stack && function_.stack_slots[stack->slot.value].kind == machine::StackSlotKind::Spill)
+                visit(stack->slot.value);
         }
-        memory.blocks.push_back(std::move(block));
+    };
+    for (const auto& block : function_.blocks) for (const auto& instruction : block.instructions) {
+        if (is_phi(instruction)) {
+            for (auto def : instruction.defs) if (auto slot = home_slot(def)) used[*slot] = true;
+            for (std::size_t i = 1; i < instruction.operands.size(); i += 2)
+                if (auto slot = home_slot(std::get<machine::RegisterOperand>(instruction.operands[i]).value))
+                    used[*slot] = true;
+        } else spills(instruction, [&](auto slot) { used[slot] = true; });
     }
     for (auto& slot : function_.stack_slots) {
         if (slot.kind == machine::StackSlotKind::Spill && slot.name != "$phi.cycle") slot.elided = !used[slot.id.value];
     }
-    color_home_slots(function_, memory, used, policy_.is_phi);
+    color_homes_from(function_, function_, used, policy_.is_phi, false, home_slot,
+        [&](const Instruction& instruction, auto& defs, auto& uses) {
+            spills(instruction, [&](auto slot) {
+                if (instruction.may_load) uses.push_back(slot);
+                if (instruction.may_store) defs.push_back(slot);
+            });
+        });
     for (const auto id : arguments_)
         if (id < homes_.size() && homes_[id]) function_.stack_slots[homes_[id]->value].frame_color.reset();
 }
@@ -5447,6 +5478,7 @@ AllocationResult Allocator::run() {
             if (policy_.price_loop_spills && !homes_.empty() && !function_.calls_returns_twice &&
                 function_.labels.empty() && indexed_blocks(function_))
                 hoist_reloads(problem);
+            problem = {};
             split_loops();
             if (schedule_reloads && !homes_.empty()) advance_reloads();
             materialize_splits();
@@ -5471,6 +5503,7 @@ AllocationResult Allocator::run() {
             progress = true;
         }
         if (!progress) break;
+        problem = {};
         rewrite_spills(newly_spilled);
     }
     diagnostics_.error(function_.location, "register allocation did not converge");

@@ -133,6 +133,10 @@ struct MachineLiveness {
     }
 };
 
+// Propagate block summaries, including the reads on incoming PHI edges.
+void solve_liveness(MachineLiveness& live, const machine::Function& function,
+    const LivenessIdentity& identity, const InstructionPredicate& is_phi, bool debug_copies = false);
+
 // PHI operands are (predecessor, register) pairs. Their reads occur only on
 // that predecessor edge, and PHI definitions occur together at block entry.
 // Late rewrites can also count the allocator's call-split inputs as reads,
