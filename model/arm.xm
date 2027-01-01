@@ -395,7 +395,6 @@ cpu "armv6k" {
     features = ["a32", "v6k"];
     schedule = ["alu=1", "load=3", "multiply=3", "branch-penalty=6", "multiple-setup=1"];
 }
-cpu "arm11mpcore" { architecture = "arm"; inherits = "armv6k"; features = ["a32", "v6k", "vfpv2"]; }
 # ARM1176JZF-S DDI 0301H, chapters 16 and 22.
 cpu "arm1176jzf-s" {
     architecture = "arm";
@@ -404,11 +403,15 @@ cpu "arm1176jzf-s" {
     schedule = ["alu=1", "load=3", "multiply=4", "branch-penalty=6", "multiple-setup=1",
                 "load.use=3", "load.address=3", "load.double=3", "shift.extra=1", "multiply.issue=2",
                 "vload=4", "fadd=8", "fmul=8", "fmla=8", "fp.double.extra=1"];
+    # Only returns are predicted.
+    instruction "bx" { latency = 5; }
     instruction "mul" { latency = 4; }
     instruction "mla" { latency = 4; }
     instruction "umull" { latency = 5; }
     instruction "smull" { latency = 5; }
 }
+# The same pipeline and VFP11: ARM11 MPCore DDI 0360F, chapters 15 and 19.
+cpu "arm11mpcore" { architecture = "arm"; inherits = "arm1176jzf-s"; features = ["a32", "v6k", "vfpv2"]; }
 cpu "mpcore" { architecture = "arm"; inherits = "arm11mpcore"; }
 cpu "armv7-a" {
     per_site_indirect_prediction = true;
