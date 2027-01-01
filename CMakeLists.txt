@@ -764,6 +764,11 @@ if(BUILD_TESTING)
             LABELS feature.abi feature.frame feature.variadic feature.debug check.runtime check.diagnostic
             SKIP_RETURN_CODE 77
             ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_ld>)
+        cross_target_tests(cross_naked_registers "${CMAKE_SOURCE_DIR}/test/backend/native/naked_registers.py"
+            ARCHS x86_64 aarch64 arm powerpc mips riscv
+            LABELS feature.raw feature.register_allocation backend.native check.runtime
+            SKIP_RETURN_CODE 77
+            ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_ld>)
         cross_target_tests(cross_interrupt "${CMAKE_SOURCE_DIR}/test/backend/native/interrupt.py"
             ARCHS x86_64
             LABELS feature.attributes feature.abi feature.frame check.runtime check.diagnostic

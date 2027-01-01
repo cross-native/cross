@@ -584,6 +584,7 @@ protected:
     // Of each local, whether only accesses at constant offsets use its address.
     std::vector<bool> field_slots_;
     std::unordered_map<std::uint32_t, Register> hard_slots_;
+    std::vector<std::vector<std::string_view>> exit_registers_;
     // Captures of incoming registers, which start the entry block, and slot
     // addresses that the entry computes after them.
     std::vector<Instruction> captures_;

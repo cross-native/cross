@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -314,16 +315,17 @@ bool verify_instruction(const Instruction& instruction, const Function& function
         }
         expect_block_count(2, "machine conditional branch requires exactly two block targets");
         break;
-    case InstructionKind::IndirectBranch:
+    case InstructionKind::IndirectBranch: {
+        // A jump out of a naked body also uses the registers that it
+        // passes on.
+        const auto physical = [](Register value) { return value.kind == RegisterKind::Physical; };
         if (instruction.operands.size() == 1 && instruction.defs.empty()) {
-            // A direct jump to a foreign label, or to a function entry that
-            // reads the registers that the jump uses.
+            // A direct jump to a foreign label or to a function entry.
             const auto* symbol = std::get_if<SymbolOperand>(&instruction.operands.front());
-            const auto physical = [](Register value) { return value.kind == RegisterKind::Physical; };
-            if (symbol && ((symbol->label && instruction.uses.empty()) ||
-                           (symbol->function && std::ranges::all_of(instruction.uses, physical)))) break;
+            if (symbol && (symbol->label || symbol->function) && std::ranges::all_of(instruction.uses, physical)) break;
         }
-        if (!instruction.defs.empty() || instruction.uses.size() != 1 ||
+        if (!instruction.defs.empty() || instruction.uses.empty() ||
+            !std::ranges::all_of(instruction.uses | std::views::drop(1), physical) ||
             instruction.operands.empty() ||
             !register_operand(instruction.operands.front())) {
             ok = fail(diagnostics, instruction.location,
@@ -331,6 +333,7 @@ bool verify_instruction(const Instruction& instruction, const Function& function
         }
         // A register-held alternate entry may have no targets in this CFG.
         break;
+    }
     case InstructionKind::Return:
     case InstructionKind::Unreachable:
     case InstructionKind::Trap:

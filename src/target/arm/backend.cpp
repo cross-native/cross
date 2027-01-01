@@ -1573,7 +1573,7 @@ private:
         if (merge) (void)native::propagate_word_copies(f, Op::Phi);
         native::AllocationPolicy policy;
         policy.enabled = options.register_allocation || lowering.entity.naked;
-        policy.track_fixed_operands = lowering.entity.naked;
+        policy.track_fixed_operands = policy.read_bound_registers = lowering.entity.naked;
         policy.coalesce_colored_copies = options.register_allocation;
         policy.leave_wanted_registers = options.register_allocation;
         policy.is_phi = phi;

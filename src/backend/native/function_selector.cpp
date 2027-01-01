@@ -8,6 +8,7 @@
 #include "target/tail_transport.hpp"
 #include "middle/mir_analysis.hpp"
 #include "middle/mir_permutation.hpp"
+#include "middle/naked.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -77,6 +78,7 @@ std::optional<SelectedFunction> FunctionSelector::select(const mir::ManagedFunct
         ? layout_->call.outgoing_area_size : 0;
     create_slots();
     if (!entity.naked) capture_result_addresses();
+    else exit_registers_ = mir::naked_exit_registers(source, target_);
     if (diagnostics_.errors() != errors) return std::nullopt;
     create_registers();
     prepare_returned_cells();
@@ -2469,6 +2471,10 @@ void FunctionSelector::lower_block(const mir::ManagedBlock& block) {
         forwarded_returns_.push_back(block_->id);
     } else {
         lower_terminator(block.terminator);
+        if (!exit_registers_.empty())
+            for (const auto name : exit_registers_[block.id.value])
+                if (const auto unit = facts_.unit(name))
+                    block_->instructions.back().uses.push_back(hard_register(*unit, find_register(target_, name)->bits));
     }
     if (debug_selection_) debug_selection_->mark(block_->instructions, marked);
 }

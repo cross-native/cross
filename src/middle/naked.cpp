@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "middle/naked.hpp"
 #include "middle/abi_value.hpp"
+#include "middle/mir.hpp"
 #include "target/subtarget.hpp"
 
 #include <algorithm>
+#include <set>
 
 namespace cross::mir {
 
@@ -173,6 +175,52 @@ bool check_naked_tail(const hir::Module& module, const Subtarget& processor, Dia
         }
     }
     return true;
+}
+
+std::vector<std::vector<std::string_view>> naked_exit_registers(const ManagedFunction& body, const TargetInfo& target) {
+    using Registers = std::set<std::string_view>;
+    const auto bound = [&](const ManagedValue& value, auto&& visit) {
+        const auto& name = body.slots[value.slot->value].physical_location;
+        if (const auto* view = name ? find_register(target, *name) : nullptr) visit(view->storage);
+    };
+    const auto apply = [&](const ManagedValue& value, Registers& held) {
+        switch (value.kind) {
+        case ValueKind::Store:
+            bound(value, [&](auto reg) { held.insert(reg); });
+            break;
+        case ValueKind::LifetimeStart:
+        case ValueKind::LifetimeEnd:
+            bound(value, [&](auto reg) { held.erase(reg); });
+            break;
+        case ValueKind::MachineInstruction: {
+            const auto& form = instruction_form(target, value.instruction_form);
+            const auto& fields = value.rare->fixed_operands;
+            for (std::size_t i = 0; i < fields.size(); ++i)
+                if (fields[i].reg && !fields[i].memory && form.operands[i].role != InstructionOperandRole::Input)
+                    held.insert(target.registers[*fields[i].reg].storage);
+            break;
+        }
+        default: break;
+        }
+    };
+    std::vector<Registers> outgoing(body.blocks.size());
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (const auto& block : body.blocks) {
+            Registers held;
+            for (const auto from : block.predecessors)
+                held.insert(outgoing[from.value].begin(), outgoing[from.value].end());
+            for (const auto id : block.values) apply(body.values[id.value], held);
+            if (held == outgoing[block.id.value]) continue;
+            outgoing[block.id.value] = std::move(held);
+            changed = true;
+        }
+    }
+    std::vector<std::vector<std::string_view>> result(body.blocks.size());
+    for (const auto& block : body.blocks)
+        if (block.terminator.successors.empty())
+            result[block.id.value].assign(outgoing[block.id.value].begin(), outgoing[block.id.value].end());
+    return result;
 }
 
 // Whether control can enter the statement other than at its start: through a

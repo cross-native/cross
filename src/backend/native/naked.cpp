@@ -1,6 +1,7 @@
 // Copyright (C) 2027 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "backend/native/naked.hpp"
+#include "backend/native/machine_transform.hpp"
 #include "common/integer_semantics.hpp"
 #include "middle/mir_fold.hpp"
 #include "middle/mir_types.hpp"
@@ -286,6 +287,59 @@ mir::StackUsage verify_naked(const mir::ManagedFunction& body, const hir::Module
     for (std::size_t i = 0; i < incoming.size(); ++i)
         if (incoming[i] && incoming[i]->bytes) usage.bytes = std::max(usage.bytes, peaks[i]);
     return usage;
+}
+
+void read_bound_registers(machine::Function& function, const RegisterFile& file, const InstructionPredicate& is_phi) {
+    using machine::Register;
+    const auto virt = [](Register reg) { return reg.kind == machine::RegisterKind::Virtual; };
+    std::vector<unsigned> definitions(function.virtual_registers.size());
+    DenseSet written(file.units.size());
+    const auto writes = [&](const machine::Instruction& op, auto&& visit) {
+        for (const auto* regs : {&op.defs, &op.clobbers})
+            for (const auto reg : *regs)
+                if (!virt(reg) && reg.id < file.units.size()) file.each_unit(file.view(reg.id, reg.mode.bits), visit);
+    };
+    machine::for_each_instruction(function, [&](const machine::Instruction& op) {
+        for (const auto def : op.defs) if (virt(def)) ++definitions[def.id];
+        writes(op, [&](unsigned unit) { if (unit < file.units.size()) written.insert(unit); });
+    });
+    const auto bound = [&](const machine::Instruction& copy) -> std::optional<Register> {
+        if (!plain_copy(copy)) return {};
+        const auto to = copy.defs.front(), from = copy.uses.front();
+        if (!virt(to) || virt(from) || definitions[to.id] != 1 || to.mode != from.mode || from.id >= file.units.size())
+            return {};
+        const auto view = file.view(from.id, from.mode.bits);
+        const auto cls = file.class_for(function.virtual_register_classes[to.id], to.mode.bits);
+        if (view.count != 1 || !cls || std::ranges::find(file.classes[*cls].order, view) == file.classes[*cls].order.end())
+            return {};
+        return from;
+    };
+    std::unordered_map<std::uint32_t, Register> constant;
+    machine::for_each_instruction(function, [&](const machine::Instruction& op) {
+        if (const auto from = bound(op); from && !written.contains(from->id)) constant.emplace(op.defs.front().id, *from);
+    });
+    for (auto& block : function.blocks) {
+        auto known = constant;
+        for (auto& op : block.instructions) {
+            for (auto& use : op.uses) {
+                if (!virt(use)) continue;
+                const auto value = use;
+                const auto found = known.find(value.id);
+                if (found == known.end() || is_phi(op) || found->second.mode != value.mode ||
+                    std::ranges::any_of(op.ties, [&](const auto& tie) { return op.uses[tie.use] == value; })) continue;
+                use = found->second;
+                for (auto& operand : op.operands)
+                    if (auto* reg = std::get_if<machine::RegisterOperand>(&operand); reg && reg->value == value)
+                        reg->value = found->second;
+            }
+            writes(op, [&](unsigned unit) {
+                std::erase_if(known, [&](const auto& item) { return item.second.id == unit; });
+            });
+            if (const auto from = bound(op)) known.insert_or_assign(op.defs.front().id, *from);
+        }
+    }
+    // Constants that became operands need none either, also at -O0.
+    (void)eliminate_dead_definitions(function, {}, true);
 }
 
 } // namespace cross::native

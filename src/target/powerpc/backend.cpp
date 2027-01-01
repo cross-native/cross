@@ -93,7 +93,7 @@ protected:
         native::widen_integer_registers(function);
         native::AllocationPolicy policy;
         policy.enabled = options.register_allocation || entity.naked;
-        policy.track_fixed_operands = entity.naked;
+        policy.track_fixed_operands = policy.read_bound_registers = entity.naked;
         policy.coalesce_colored_copies = options.register_allocation;
         policy.leave_wanted_registers = options.register_allocation;
         const bool speed = options.optimize_for == OptimizationGoal::Speed;

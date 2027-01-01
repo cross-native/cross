@@ -4372,6 +4372,10 @@ checks every resulting join and back edge. It may not use ordinary automatic or
 reachable exit must be an explicit target control-transfer built-in, a
 `goto` to an external entry, or a `[[musttail]]` return.
 
+A hard-bound object keeps the value last written to it in its register
+until the next write or the end of its lifetime, including where control
+leaves the function.
+
 A naked function can read and write a local bound to the stack pointer,
 including as an instruction operand, and the compiler keeps live values
 in registers across a change of stack. Adding or subtracting a constant

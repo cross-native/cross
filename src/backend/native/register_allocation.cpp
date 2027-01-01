@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "backend/native/register_allocation.hpp"
 #include "backend/native/machine_transform.hpp"
+#include "backend/native/naked.hpp"
 #include "backend/native/register_verifier.hpp"
 #include "common/control_flow.hpp"
 
@@ -5483,6 +5484,7 @@ void lend_home_registers(machine::Function& function, const RegisterFile& file, 
 
 AllocationResult allocate_registers(machine::Function& function, const RegisterFile& file,
     const CallPreservation& own, const AllocationPolicy& policy, Diagnostics& diagnostics) {
+    if (policy.read_bound_registers) read_bound_registers(function, file, policy.is_phi);
     return Allocator(function, file, own, policy, diagnostics).run();
 }
 

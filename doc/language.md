@@ -1383,6 +1383,11 @@ global void swap_stack(uptr *save, uptr next) {
 }
 ```
 
+What you write to a bound object stays in its register until you write it
+again or its scope ends, also when control leaves the function. The
+compiler takes temporaries from the other registers in `clobber`. Close the
+scope to give a register back.
+
 A naked function cannot make an ordinary call. A `goto` to another
 function pushes no return address and leaves the stack as it is. The other
 function gets what you pushed, such as an interrupt frame or a return

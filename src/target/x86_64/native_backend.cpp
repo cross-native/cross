@@ -10,6 +10,7 @@
 #include "middle/mir_permutation.hpp"
 #include "middle/mir_transform.hpp"
 #include "middle/mir_vector_lowering.hpp"
+#include "middle/naked.hpp"
 #include "target/abi_lowering.hpp"
 #include "target/x86_64/abi.hpp"
 #include "target/x86_64/assembly_emitter.hpp"
@@ -375,8 +376,16 @@ std::optional<machine::Function> MachineLowerer::lower_function(const mir::Manag
     }
 
     if (entity.naked) {
+        const auto held = mir::naked_exit_registers(source, subtarget_.target());
+        for (std::size_t i = 0; i < held.size(); ++i)
+            for (const auto name : held[i])
+                if (const auto* view = find_register_view(name);
+                    view->register_class == RegisterClass::integer || view->register_class == RegisterClass::simd)
+                    current_.blocks[i].instructions.back().uses.push_back(
+                        machine::Register::physical_register({view->storage_id}, {view->bits}));
         propagate_machine_copies();
         select_binary_immediates();
+        fold_constant_index_addresses(native::DenseSet(current_.virtual_registers.size()));
         fuse_compare_branches();
         eliminate_dead_machine_values();
         select_fixed_scalar_operands();

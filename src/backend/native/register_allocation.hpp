@@ -93,6 +93,8 @@ struct AllocationPolicy {
     bool stack_home_interference{};
     // Track fixed operands of selected, block-local transport sequences.
     bool track_fixed_operands{};
+    // Read the registers that a naked body binds in place.
+    bool read_bound_registers{};
     // Recipes may only read physical registers whose values are invariant.
     InstructionPredicate is_rematerializable;
     // Instructions in the expansion of a single selected recipe at speed.

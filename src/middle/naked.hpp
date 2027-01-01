@@ -6,6 +6,8 @@
 
 namespace cross::mir {
 
+struct ManagedFunction;
+
 bool contains_entry_label(const Statement& statement, bool nested_switch = false);
 
 using EndpointRegisters = std::vector<std::optional<std::string>>;
@@ -28,6 +30,11 @@ struct NakedBinding {
     std::optional<std::string> reg;
     NakedMode mode;
 };
+
+// For each block that leaves a naked body, the storage of the registers
+// that the body has written there. A bound object keeps its value until
+// its next write or the end of its lifetime.
+std::vector<std::vector<std::string_view>> naked_exit_registers(const ManagedFunction& body, const TargetInfo& target);
 
 // A naked tail jump does no transport. Each lowerer supplies the bindings
 // visible at the jump, including local register objects.

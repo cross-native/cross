@@ -184,13 +184,10 @@ private:
         auto& f = lowering.selected.function;
         native::widen_integer_registers(f);
         if (options.cprop_registers) (void)native::propagate_word_copies(f, Opcode::Phi);
-        if (options.register_allocation) {
-            if (lowering.entity.naked) (void)native::eliminate_dead_definitions(f, {}, true);
-            else simplify(lowering);
-        }
+        if (options.register_allocation && !lowering.entity.naked) simplify(lowering);
         native::AllocationPolicy policy;
         policy.enabled = options.register_allocation || lowering.entity.naked;
-        policy.track_fixed_operands = lowering.entity.naked;
+        policy.track_fixed_operands = policy.read_bound_registers = lowering.entity.naked;
         policy.coalesce_colored_copies = options.register_allocation;
         policy.leave_wanted_registers = options.register_allocation;
         policy.is_phi = [](const auto& i) { return i.opcode == Opcode::Phi; };

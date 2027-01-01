@@ -165,7 +165,7 @@ protected:
             file, own, lowering.printer, local, lowering.callee_width);
         native::AllocationPolicy policy;
         policy.enabled = options.register_allocation || entity.naked;
-        policy.track_fixed_operands = entity.naked;
+        policy.track_fixed_operands = policy.read_bound_registers = entity.naked;
         policy.coalesce_colored_copies = options.register_allocation;
         policy.price_loop_phi_copies = options.register_allocation && options.cprop_registers &&
                                       options.optimize_for == OptimizationGoal::Speed && !entity.naked;
