@@ -2,7 +2,8 @@
 
 [`as`](invoke.md#assembling) accepts GNU directives and the syntax below.
 See [x86-64](#x86-64-assembly), [MIPS](#mips-assembly),
-[AArch64](#aarch64-assembly), [ARM](#arm-assembly) and [PowerPC](#powerpc-assembly) for
+[AArch64](#aarch64-assembly), [ARM](#arm-assembly), [PowerPC](#powerpc-assembly) and
+[RISC-V](#risc-v-assembly) for
 target-specific rules and differences from GNU as.
 
 ## Assembly directives
@@ -535,3 +536,36 @@ save and restore the instruction set. `.machine ppc`, `.machine 750` and
 instructions and paired singles respectively. The initial selection comes
 from `-march` and the target switches. Without a section type, `.sbss` and `.sbss2` hold
 zeros.
+
+## RISC-V assembly
+
+Use GNU operand order with integer registers `x0` through `x31` and
+floating registers `f0` through `f31`, or their ABI names. Use
+`offset(base)` for memory. Atomic order suffixes are `.aq`, `.rl` and
+`.aqrl`. Floating operations accept a trailing rounding mode. CSRs accept
+names and numbers. The E base limits integer operands to x0 through x15.
+
+`-march` selects the available instructions. The assembler selects short
+forms when the extension, registers and immediates allow them. Use explicit
+`c.*` mnemonics to require a short encoding. `.option push` saves the ISA,
+PIC and relaxation settings and `.option pop` restores them. Use
+`.option arch, +zbb`, `.option arch, rv64imac`, `.option rvc`,
+`.option norvc`, `.option pic`, `.option nopic`, `.option relax` and
+`.option norelax` for local changes. `.attribute arch, "rv64imac"` sets
+the file ISA. `.insn` accepts a raw encoding with optional byte length
+or a format and its fields, for example `.insn r OP, 0, 0, a0, a1, a2`.
+
+`li` builds constants. `la` uses `lla` (PC relative) or, with PIC, `lga`
+(through the GOT). `call` and `tail` emit AUIPC and JALR. In an explicit
+pair, label the **high** instruction and name its label in `%pcrel_lo`.
+
+```asm
+.Lwhere:
+    auipc a0, %pcrel_hi(message)
+    addi a0, a0, %pcrel_lo(.Lwhere)
+```
+
+Absolute references use `%hi` and `%lo`. GOT and initial-exec TLS references
+use `%got_pcrel_hi` and `%tls_ie_pcrel_hi` with the same low-part convention.
+For local-exec TLS, use `%tprel_hi`, `%tprel_add` on the addition of tp, and
+`%tprel_lo`. Protect the sequence loading gp with `.option norelax`.

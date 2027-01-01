@@ -866,7 +866,8 @@ void Assembler::add_fixup(FixupKind kind, ExpressionId expression,
 
 void Assembler::emit_value(ExpressionId expression, unsigned size,
                            SourceLocation location) {
-    if (const auto value = absolute_now(expression)) {
+    if (const auto value = target_.difference(fixup::data4).add ?
+            constant_now(expression) : absolute_now(expression)) {
         if (!fits(*value, size)) {
             error(location, "value " + std::to_string(*value) +
                                 " does not fit in " + std::to_string(size) +
@@ -1260,6 +1261,8 @@ std::optional<Value> Assembler::evaluate(ExpressionId id, bool report, bool keep
         if (!left.section || !right.section || !(*left.section == *right.section)) {
             return value;
         }
+        if (keep_aliases && !in_set && target_.difference(fixup::data4).add &&
+            (sections_[left.section->value].flags & elf::shf_execinstr)) return value;
         // A COFF function's address is always relocated; a Mach-O label may
         // move with its atom.
         if (object_.format == Format::Coff && (left.coff_type >> 4U) == 2) return value;
@@ -2898,7 +2901,7 @@ void Assembler::Impl::data(Statement& statement, unsigned size) {
         const auto location = cursor.location();
         const auto expression = as.parse_expression(cursor);
         if (!expression) return;
-        if (size == 8 && !as.object_.elf64 && !as.absolute_now(*expression)) {
+        if (size == 8 && !as.object_.elf64 && !as.target_.difference(fixup::data8).add && !as.absolute_now(*expression)) {
             // An ELF32 object has no eight-byte relocation.
             const auto value = as.evaluate(*expression, false);
             if (!value || !value->absolute()) {
@@ -2928,7 +2931,8 @@ void Assembler::Impl::leb(Statement& statement, bool is_signed) {
         const auto expression = as.parse_expression(cursor);
         if (!expression) return;
         materialize_row();
-        if (const auto value = as.absolute_now(*expression)) {
+        if (const auto value = as.target_.difference(fixup::uleb).add ?
+                as.constant_now(*expression) : as.absolute_now(*expression)) {
             std::vector<std::uint8_t> bytes;
             if (is_signed) append_sleb(bytes, *value);
             else append_uleb(bytes, static_cast<std::uint64_t>(*value));
@@ -4106,6 +4110,11 @@ bool Assembler::Impl::layout(bool report) {
                         }
                         ok = false;
                     }
+                    if (last && !fragment.is_signed && as.target_.difference(fixup::uleb).add) {
+                        auto pair = as.evaluate(fragment.expression, false, true);
+                        if (pair && pair->add && pair->subtract && fragment.fixups.empty())
+                            fragment.fixups.push_back({0, 0, fixup::uleb, fragment.expression, fragment.location});
+                    }
                     // A LEB never shrinks, so relaxation converges.
                     const auto previous_size = static_cast<unsigned>(fragment.bytes.size());
                     std::vector<std::uint8_t> bytes;
@@ -4217,6 +4226,7 @@ bool Assembler::Impl::layout(bool report) {
                 fragment.kind = Fragment::Kind::Data;
                 fragment.bytes = std::move(fragment.relaxed);
                 fragment.fixups.assign(1, fragment.relaxed_fixup);
+                as.target_.next_relaxation(fragment);
                 changed = true;
             }
         }
@@ -4534,18 +4544,33 @@ void Assembler::Impl::emit_frames(bool eh) {
             reference(frame.begin, pointer_size,
                       FixupKind{static_cast<std::uint16_t>(pointer_size)}, 0);
         }
-        word(end - begin, pointer_size);
+        const bool movable = as.target_.difference(fixup::data4).add != 0;
+        const auto distance = [&](SymbolId from, SymbolId to, FixupKind kind) {
+            auto start = as.symbol_reference(from, {});
+            auto finish = as.symbol_reference(to, {});
+            out.fixups.push_back({out.bytes.size(), kind, as.binary(Operator::Subtract, finish, start)});
+        };
+        if (movable) distance(frame.begin, *frame.end, FixupKind{std::uint16_t(pointer_size)});
+        word(movable ? 0 : end - begin, pointer_size);
         if (eh) {
             append_uleb(out.bytes, frame.lsda.size(address_size));
             if (frame.lsda.encoding != 0xff) emit_pointer(frame.lsda);
         }
         std::int64_t cfa_offset = initial_cfa_offset;
+        auto previous_label = frame.begin;
         std::uint64_t location = begin;
         for (const auto& instruction : frame.instructions) {
             const auto here = address(as.symbols_[instruction.label.value]);
             if (here != location) {
                 const auto delta = (here - location) / facts.code_alignment;
-                if (delta < 64) {
+                if (movable && delta < 64) {
+                    distance(previous_label, instruction.label, fixup::cfa6);
+                    out.u8(dw_cfa_advance_loc);
+                } else if (movable) {
+                    out.u8(0x04);
+                    distance(previous_label, instruction.label, fixup::data4);
+                    word(0, 4);
+                } else if (delta < 64) {
                     out.u8(dw_cfa_advance_loc | delta);
                 } else if (delta < 256) {
                     out.u8(0x02);
@@ -4557,6 +4582,7 @@ void Assembler::Impl::emit_frames(bool eh) {
                     out.u8(0x04);
                     word(delta, 4);
                 }
+                previous_label = instruction.label;
                 location = here;
             }
             using Op = FrameInstruction::Op;
@@ -4806,7 +4832,8 @@ void Assembler::Impl::emit_line_table() {
             if ((row.flags & prologue_end) != 0) out.u8(10);
             if ((row.flags & epilogue_begin) != 0) out.u8(11);
             const auto here = address(as.symbols_[row.label.value]);
-            if (!previous_address || ((row.flags & reset_view) && here == *previous_address)) {
+            if (!previous_address || ((row.flags & reset_view) && here == *previous_address) ||
+                (here != *previous_address && as.target_.difference(fixup::data4).add)) {
                 out.u8(0);
                 append_uleb(out.bytes, address_size + 1);
                 out.u8(2); // DW_LNE_set_address
@@ -4825,7 +4852,19 @@ void Assembler::Impl::emit_line_table() {
         }
         if (previous_address) {
             const auto end = as.sections_[section_id.value].size;
-            encode_line_advance(out.bytes, 0, (end - *previous_address) / minimum, true, opcode_base);
+            auto delta = (end - *previous_address) / minimum;
+            if (delta && as.target_.difference(fixup::data4).add) {
+                out.u8(0);
+                append_uleb(out.bytes, address_size + 1);
+                out.u8(2); // DW_LNE_set_address
+                auto base = as.symbol_reference(as.section(section_id).symbol, {});
+                auto size = as.constant(static_cast<std::int64_t>(end), {});
+                out.fixups.push_back({out.bytes.size(), FixupKind{std::uint16_t(address_size)},
+                                      as.binary(Operator::Add, base, size)});
+                word(0, address_size);
+                delta = 0;
+            }
+            encode_line_advance(out.bytes, 0, delta, true, opcode_base);
         }
     }
     as.write_integer(std::span(out.bytes.data(), 4), out.bytes.size() - 4);
@@ -4925,7 +4964,16 @@ void Assembler::Impl::emit_assembly_unit(SectionId line_section) {
     as.emit_integer(0, 4);
     for (const auto& [code, rows] : line_sections) {
         reference(code, width, true);
-        as.emit_integer(as.section(code).size, width);
+        if (as.target_.difference(fixup::data4).add) {
+            auto end = as.temporary_label();
+            auto& symbol = as.symbol(end);
+            symbol.section = code;
+            symbol.fragment = 0;
+            symbol.offset = as.section(code).size;
+            auto left = as.symbol_reference(end, {});
+            auto right = as.symbol_reference(as.section(code).symbol, {});
+            as.emit_value(as.binary(Operator::Subtract, left, right), width, {});
+        } else as.emit_integer(as.section(code).size, width);
     }
     as.emit_integer(0, width);
     as.emit_integer(0, width);
@@ -4967,6 +5015,21 @@ bool Assembler::Impl::record_elf(std::size_t section_index, Fragment& fragment, 
                                  std::uint32_t sequence) {
     const auto place = fragment.address + fixup.offset;
     if (fixup.kind == fixup::section_offset4) fixup.kind = fixup::data4;
+    if (value.add && value.subtract) {
+        if (const auto pair = as.target_.difference(fixup.kind); pair.add) {
+            const auto emit = [&](unsigned type, SymbolId symbol, std::int64_t addend) {
+                as.symbols_[symbol.value].used_in_relocation = true;
+                Relocation r{place, type, symbol, addend};
+                r.sequence = sequence;
+                r.target = symbol;
+                r.target_addend = addend;
+                relocations[section_index].push_back(r);
+            };
+            emit(pair.add, *value.add, value.constant);
+            emit(pair.subtract, *value.subtract, 0);
+            return true;
+        }
+    }
     if (value.subtract) {
         const auto& subtracted = as.symbols_[value.subtract->value];
         if (value.add && subtracted.section && subtracted.section->value == section_index &&
@@ -5119,7 +5182,8 @@ bool Assembler::Impl::resolve_fixups() {
                 if (fixup.kind.value < FixupKind::target_base) {
                     info.pc_relative = fixup.kind == fixup::data2_pc ||
                                        fixup.kind == fixup::data4_pc || fixup.kind == fixup::data8_pc;
-                    info.size = fixup.kind == fixup::data8_pc ? 8U
+                    info.size = fixup.kind == fixup::uleb || fixup.kind == fixup::cfa6 ? 1U :
+                                fixup.kind == fixup::data8_pc ? 8U
                                 : (fixup.kind == fixup::section_index2 ||
                                    fixup.kind == fixup::data2_pc) ? 2U
                                 : fixup.kind.value > 8 ? 4U : fixup.kind.value;

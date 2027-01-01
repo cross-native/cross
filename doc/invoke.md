@@ -1341,6 +1341,7 @@ and the syntax for each target.
 | [AArch64](assembly.md#aarch64-assembly) | GNU or Apple | Little-endian ELF64 or Mach-O |
 | [ARM](assembly.md#arm-assembly) | GNU, unified A32 and Thumb | Little-endian ELF32 |
 | [PowerPC](assembly.md#powerpc-assembly) | GNU | Big-endian ELF32 |
+| [RISC-V](assembly.md#risc-v-assembly) | GNU | Little-endian ELF32 or ELF64 |
 
 | Option | Effect |
 | --- | --- |
@@ -1351,6 +1352,7 @@ and the syntax for each target.
 | `-march=CPU`, `-mtune=CPU` | Select instructions and tuning. AArch64 accepts CPU modifiers. Assembly directives can change the ISA. |
 | `-mabi=NAME` | Set ABI flags and ELF class. For an ABI of variable address width such as `x64` the triple sets the class. |
 | `-mFEATURE`, `-mno-FEATURE` | Adjust the [target features](targets.md) of the selected CPU. |
+| `-mrelax`, `-mno-relax` | For RISC-V, mark sequences for the linker's optional size reductions (default), or omit these marks. |
 | `-g`, `--gdwarf-2`, `--gen-debug` | Generate DWARF lines for assembly source. Off by default. |
 | `--fatal-warnings` | Treat warnings as errors. |
 | `-v` | Accepted without additional output. |

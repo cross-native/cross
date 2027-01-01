@@ -58,6 +58,8 @@ inline constexpr FixupKind section_offset4{22};
 // four-byte address relative to the image base (`.rva`).
 inline constexpr FixupKind section_index2{23};
 inline constexpr FixupKind image_offset4{24};
+inline constexpr FixupKind cfa6{25};
+inline constexpr FixupKind uleb{26};
 } // namespace fixup
 
 enum class Format : std::uint8_t { Elf, Coff, MachO };
@@ -467,6 +469,9 @@ public:
     [[nodiscard]] virtual std::optional<unsigned> dwarf_register(
         std::string_view name) const = 0;
     [[nodiscard]] virtual FixupInfo fixup_info(FixupKind kind) const = 0;
+    // Keep distances in mutable code symbolic until the final link.
+    struct Difference { unsigned add{}, subtract{}; };
+    [[nodiscard]] virtual Difference difference(FixupKind) const { return {}; }
     // The number of a relocation specifier spelled after '@' (`sym@PLT`).
     [[nodiscard]] virtual std::optional<std::uint8_t> specifier(
         std::string_view) const {
@@ -478,6 +483,8 @@ public:
         std::fill(bytes.begin(), bytes.end(), std::uint8_t{0});
     }
 
+    // A widened instruction can itself have a longer alternative.
+    virtual void next_relaxation(Fragment&) const {}
     // Tests the short form of a relaxable instruction in the current layout.
     [[nodiscard]] virtual bool short_range(FixupKind, std::int64_t displacement) const {
         return displacement >= -127 && displacement <= 128;

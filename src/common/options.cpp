@@ -2108,6 +2108,10 @@ bool parse_as_options(int argc, char** argv, CompilerOptions& options,
             if (argument == "-call_nonpic") command.directives.emplace_back(".option pic0");
             continue;
         }
+        if (argument == "-mrelax" || argument == "-mno-relax") {
+            command.directives.emplace_back(argument == "-mrelax" ? ".option relax" : ".option norelax");
+            continue;
+        }
         if (argument == "-msym32" || argument == "-mno-sym32") {
             command.directives.emplace_back(argument == "-msym32" ? ".module sym32" : ".module nosym32");
             continue;

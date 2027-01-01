@@ -236,6 +236,7 @@ add_library(cross_target_objects OBJECT
     src/target/powerpc/linker.cpp
     src/target/powerpc/target.cpp
     src/target/riscv/target.cpp
+    src/target/riscv/assembler.cpp
     src/target/x86_64/assembler.cpp
     src/target/x86_64/linker.cpp
     src/target/x86_64/manual_endpoint.cpp
@@ -20407,6 +20408,16 @@ if(BUILD_TESTING)
     set_tests_properties(cross_riscv_abi_layouts PROPERTIES
         LABELS "check.unit;arch.riscv;feature.abi;feature.model")
     if(Python3_Interpreter_FOUND)
+        foreach(peer cross riscv64-linux-gnu-as llvm-mc)
+            cross_target_tests(cross_assembly_${peer} "${CMAKE_SOURCE_DIR}/test/target/riscv/assembly.py"
+                ARCHS riscv LABELS feature.assembly SKIP_RETURN_CODE 77
+                ARGS "$<TARGET_FILE:cross_as>" "${peer}")
+        endforeach()
+        foreach(peer cross gnu llvm)
+            cross_target_tests(cross_encodings_${peer} "${CMAKE_SOURCE_DIR}/test/target/riscv/encodings.py"
+                ARCHS riscv LABELS feature.assembly feature.model SKIP_RETURN_CODE 77
+                ARGS "$<TARGET_FILE:cross_as>" "${CMAKE_SOURCE_DIR}/model/riscv_instructions.xm" "${peer}")
+        endforeach()
         cross_target_tests(cross_isa_model "${CMAKE_SOURCE_DIR}/test/target/riscv/model.py"
             ARCHS riscv LABELS feature.model feature.options ARGS "$<TARGET_FILE:cross_cc>")
         cross_target_tests(cross_abi_peers "${CMAKE_SOURCE_DIR}/test/target/riscv/abi.py"
