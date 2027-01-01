@@ -46,7 +46,27 @@
 global u32 data[7] = {3, 1, 4, 1, 5, 9};
 global volatile u32 seed = 5;
 
+[[noinline]] global u32 steps(u64 x, u64 y, i32 n, i32 m) {
+    u32 bits = 0;
+    for (; n > m; --n) {
+        u64 d = x - y;
+        if (d >> 63 == 0) {
+            x = d;
+            ++bits;
+        }
+        bits <<= 1;
+        x <<= 1;
+    }
+    u64 d = x - y;
+    if (d >> 63 == 0) {
+        x = d;
+        ++bits;
+    }
+    return bits ^ (u32)x ^ (u32)(x >> 32);
+}
+
 global i32 test_main() {
+    if (steps(0x123456789u64, 0xabcdef129u64, 32, 0) != 0xdd4f5737u32) return 8;
     u32 x = seed;
     if (clip(-12, -4, 4) != -4 || clip(17, -4, 4) != 4 || clip(1, -4, 4) != 1) return 1;
     if (adjust(9, x) != 32 || adjust(7, 6) != 7) return 2;

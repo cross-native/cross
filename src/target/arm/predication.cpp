@@ -187,6 +187,36 @@ void predicate_arms(machine::Function& f, const Subtarget& cpu, const CompilerOp
             }
             const bool join = other && branch(arm) && branch(taken) && arm.successors == taken.successors;
             const bool exits = other && returns(arm) && returns(taken);
+            // If the taken arm falls through to the join, it can
+            // precede the other arm and reuse its explicit branch.
+            if (first && join && !adjacent && taken.instructions.back().opcode.empty() && end.opcode == Op::B) {
+                const auto second = cost(taken, false);
+                if (second && pays(*first, *second)) {
+                    const auto dest = f.layout.begin() + static_cast<std::ptrdiff_t>(n + 1);
+                    const auto at = std::ranges::find(f.layout, taken.id);
+                    if (at == f.layout.end()) continue;
+                    if (at < dest) std::rotate(at, at + 1, dest);
+                    else std::rotate(dest, at, at + 1);
+                    // Put a loop latch after both arms. The branch
+                    // copier can then place the test at the backedge.
+                    if (at < dest && *at == arm.successors.front() && options.reorder_blocks &&
+                        options.optimize_for == OptimizationGoal::Speed) {
+                        auto& latch = *blocks[at->value];
+                        if (latch.id != f.entry && latch.cold == head.cold && !latch.instructions.empty() &&
+                            branch(latch) && latch.instructions.back().opcode.empty() &&
+                            latch.successors.front() == *(at + 1) && !blocks[(at + 1)->value]->instructions.empty() &&
+                            conditional(blocks[(at + 1)->value]->instructions.back())) {
+                            latch.instructions.back().opcode = Op::B;
+                            end.opcode = {};
+                            std::rotate(at, at + 1, dest + 1);
+                        }
+                    }
+                    guard(taken, cc);
+                    guard(arm, cc ^ 1);
+                    jump.opcode = {};
+                    continue;
+                }
+            }
             const bool move = join && remote && end.opcode.empty();
             if (first && (move || (adjacent && (join || exits)))) {
                 const auto second = cost(taken, false);

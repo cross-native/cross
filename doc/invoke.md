@@ -684,6 +684,10 @@ requests the ordinary cost test. For speed on x86-64, either explicit limit
 overrides the preference for a branch over costly selects. Simple range
 tests can still combine with conversion off.
 
+A32 and Thumb-2 can predicate both paths to a common successor even
+when one path falls through from a different part of the function.
+A loop can then put its continuation test at the backedge.
+
 For speed on x86-64 and AArch64, a positive threading limit can also
 give a hot computed goto its own branch site when the tuning CPU predicts
 indirect branches by site.
