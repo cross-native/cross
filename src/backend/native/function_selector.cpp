@@ -44,6 +44,9 @@ std::optional<SelectedFunction> FunctionSelector::select(const mir::ManagedFunct
     const auto errors = diagnostics_.errors();
     source_ = &source;
     track_tail_inputs_ = std::ranges::any_of(source.values, &mir::ManagedValue::must_tail);
+    moves_stack_ = std::ranges::any_of(source.values, [](const auto& v) {
+        return v.kind == mir::ValueKind::DynamicAlloca || v.kind == mir::ValueKind::DynamicStackRestore;
+    });
     record_captures_ = mir::record_result_captures(source);
     auto& function = result_.function;
     const auto& entity = hir_.function(source.source);
@@ -1699,6 +1702,9 @@ Register FunctionSelector::slot_address(machine::StackSlotId slot, std::int32_t 
     auto instruction = target(facts_.stack_address);
     instruction.operands.push_back(machine::StackSlotOperand{slot, offset, machine::IntegerMode{word_bits_}});
     instruction.defs.push_back(address);
+    // The argument area follows the stack pointer, all other slots keep their place.
+    if (moves_stack_ && result_.outgoing_arguments == slot)
+        instruction.uses.push_back(hard_register(facts_.stack_pointer, word_bits_));
     emit(std::move(instruction));
     return address;
 }

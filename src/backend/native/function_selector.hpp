@@ -587,6 +587,7 @@ protected:
     std::unordered_map<std::uint32_t, Register> entry_addresses_;
     std::unordered_map<std::uint32_t, std::uint32_t> incoming_units_;
     bool track_tail_inputs_{};
+    bool moves_stack_{};
     // The incoming addresses of the function's result in memory.
     std::vector<std::pair<Register, const ValuePiece*>> result_addresses_;
     mir::RecordResultCaptures record_captures_;

@@ -19236,6 +19236,7 @@ if(BUILD_TESTING)
             endforeach()
         endforeach()
     endforeach()
+    add_native_matrix_runtime(moved_arguments moved-arguments backend/native "feature.vla;feature.calls;feature.records;feature.abi")
     add_native_matrix_runtime(record_rotation record-rotation backend/native
         "feature.register_allocation;feature.records;feature.optimization" O1 -fschedule-insns -fcheck-machine-writes)
     add_native_matrix_runtime(dispatch_pressure dispatch-pressure backend/native
