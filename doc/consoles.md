@@ -27,6 +27,14 @@ emulates the console OS. Hardware operation is unverified.
 
 ## Nintendo 64
 
+For a general exception vector you install yourself, use
+`[[interrupt("irq")]] global void dispatch()`. Reserve k0 and k1.
+The vector must reach the handler without changing the interrupted
+registers, for example with a jump and a `nop` delay slot. Set up a
+writable stack and enable COP1 before using floating point. The
+handler acknowledges the source and returns with `eret`. A handler
+that permits nesting should use `irq_nested`.
+
 Use the big-endian `n64` profile and a flash cart or emulator compatible
 with CIC-6102. Save this entry as `start.s`. It assumes a 4 MiB or larger
 machine. It leaves space for o32 argument slots, sets the small-data base,
@@ -92,6 +100,11 @@ version = 1)` sets a space-padded 20-byte title, four-byte game code
 the full 1 MiB copied by IPL3.
 
 ## PlayStation
+
+A replacement exception vector can jump to a function declared
+`[[interrupt("irq")]] global void dispatch()`. The R3000 return
+jumps to EPC with `rfe` in the delay slot. Leave k0 and k1 free.
+Use an ordinary function for a callback invoked by the BIOS.
 
 Use `-mprofile=ps1` for little-endian R3000 code with software floating
 point and the `x32` ABI. The registry includes generic COP2 transfers.
@@ -280,6 +293,11 @@ and 15 bytes before the terminators. Assets are outside the loaded image.
 
 ## Game Boy Advance
 
+The BIOS owns the IRQ vector. The callback at the top of internal
+RAM returns to the BIOS through LR. Use an ordinary A32 function for
+that callback. Only a vector that hands off the banked exception LR
+and SPSR directly can use `[[interrupt("irq")]]` with `-marm`.
+
 Compile with `-mprofile=gba` for T16 and software floating point. Use
 `-marm` on a separate translation unit for A32 functions. Put hot code
 in internal RAM with `[[section(".iwram")]]`. Calls from ROM and back
@@ -360,6 +378,11 @@ a note and leaves zeros for emulators that skip the BIOS check.
 ```
 
 ## Nintendo DS
+
+Use ordinary functions for the IRQ callbacks dispatched by the BIOS
+on both processors. If installing a hardware vector directly, initialize
+the IRQ stack and branch in A32 state to a parameterless
+`[[interrupt("irq")]]` handler.
 
 The ARM7 and ARM9 programs have separate links. Both profiles select
 A32 and software floating point. Use `-mthumb` for T16 units. The first
@@ -485,6 +508,14 @@ addresses. Split absolute instruction fields and narrow pointers are
 unsupported. There is no extended header, icon or file system.
 
 ## GameCube and Wii
+
+For a direct external interrupt vector, use
+`[[interrupt("irq")]] global void dispatch()`. The vector must
+provide a usable stack and small-data bases. If the body or a callee
+uses floating point, enable floating point, paired singles and
+quantized transfers before entering. The handler preserves paired
+registers and GQRs and returns with `rfi`. For nested entry use
+`irq_nested` to preserve SRR0 and SRR1.
 
 Select `-mprofile=gamecube` for Gekko or `-mprofile=wii` for Broadway.
 Both use the Cross ABI and both small-data bases. The compiler produces

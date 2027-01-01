@@ -81,3 +81,50 @@ stop:   b stop
 call(ld, "--oformat=gba", "start.o", "check.o", "states.o", "-o", "states.gba")
 status = subprocess.run([emulator, "-S", "42", "-R", "r0", "states.gba"], cwd=out, timeout=10)
 assert status.returncode == 70, status
+
+# Cartridge code cannot replace the BIOS vector. Model the hardware
+# hand-off with the banked IRQ stack, LR and SPSR already installed.
+(out / "irq.x").write_text("""
+global volatile u32 ticks;
+[[interrupt("irq")]] global void tick() { ticks += 1u32; }
+""")
+call(cc, "-mprofile=gba", "-marm", "-O2", "-g", "-c", "irq.x", "-o", "irq.o")
+assemble("invoke", """
+        .text
+        .arm
+        .global run
+run:    msr cpsr_c,#0xdf
+        ldr sp,=0x03006000
+again:  mov r0,#31
+        mov r1,#47
+        mov r2,#63
+        mov r3,#79
+        mov r12,#95
+        cmp r1,r1
+        mrs r4,cpsr
+        msr cpsr_c,#0xd2
+        ldr sp,=0x03007004
+        msr spsr_cxsf,r4
+        ldr lr,=resume+4
+        b tick
+resume: bne fail
+        cmp r0,#31
+        cmpeq r1,#47
+        cmpeq r2,#63
+        cmpeq r3,#79
+        cmpeq r12,#95
+        bne fail
+        ldr r0,=ticks
+        ldr r0,[r0]
+        cmp r0,#32
+        blo again
+        svc #42
+stop:   b stop
+fail:   mov r0,#1
+        svc #42
+        b stop
+        .ltorg
+""")
+call(ld, "--oformat=gba", "start.o", "invoke.o", "irq.o", "-o", "irq.gba")
+status = subprocess.run([emulator, "-S", "42", "-R", "r0", "irq.gba"], cwd=out, timeout=10)
+assert status.returncode == 32, status
