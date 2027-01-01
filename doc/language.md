@@ -1343,6 +1343,20 @@ it to change a register the naked function promises to keep, the compiler
 warns under `-Wnaked-tail-clobbers`. For registers listed by the ABI,
 the warning considers only those available to the caller's target.
 
+On x86-64 a naked function cannot bind a local to `"rsp"`. Read the
+stack pointer into another register with `$::stack_address()`.
+
+```x
+[[naked]]
+global uptr entry_sp() -> "rax" {
+    register uptr sp "rax" = $::stack_address();
+    $::_ret();
+}
+```
+
+Balance pushes and pops before returning or jumping to another function.
+To switch stacks, write a separate [assembly function](assembly.md#x86-64-assembly).
+
 A parameter or result without a location, or with `"auto"`, uses the
 function's registered ABI. An input that fits one register in a mode of
 its type's width names that register in the body. A stack argument, a
@@ -1570,3 +1584,8 @@ can write an error variable whose address the program can obtain.
 as a `global` function with `[[link_name("_start")]]`, and sets up whatever
 stack and machine state it needs. It is linked with an ordinary linker
 together with any libraries the user chooses.
+
+On x86-64 Linux the kernel enters `_start` with `rsp` aligned to 16 bytes
+and no return address. An ordinary System V function expects `rsp + 8`
+to be aligned to 16 bytes. A `call` from an assembly entry point supplies
+the return address and the required alignment.

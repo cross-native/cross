@@ -1204,7 +1204,7 @@ private:
         }
         if (entry->storage == "rsp") {
             diagnostics_.error(declaration.location,
-                               "raw stack pointer changes must use registry-declared stack instructions");
+                               "a naked function cannot bind a local to 'rsp', use $::stack_address() to read it");
             return;
         }
         if (bindings_.contains(name_key(declaration))) {
