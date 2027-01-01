@@ -690,7 +690,8 @@ void SimdSelection::patch_cell(bool first, Diagnostics& diagnostics) {
         return;
     }
     const auto bits = target.mode.bits;
-    const auto work = gpr("rax", bits);
+    const auto work = target.kind == machine::RegisterKind::Physical ? target :
+        value_.clobbers.empty() ? color(target).value_or(gpr("rax", bits)) : gpr("rax", bits);
     const auto identity = imm(value_.patch->identity);
     if (first) {
         const auto& operand = value_.operands.front();
@@ -708,8 +709,10 @@ void SimdSelection::patch_cell(bool first, Diagnostics& diagnostics) {
     } else {
         form(Op::PatchFieldRead, {identity}, r(work)).may_load = true;
     }
-    store_integer(target, work);
-    code_.back().defs.push_back(target);
+    if (target.kind == machine::RegisterKind::Virtual) {
+        store_integer(target, work);
+        code_.back().defs.push_back(target);
+    }
 }
 
 void SimdSelection::fused_address_add(const machine::Instruction& final) {
@@ -2826,7 +2829,7 @@ void AssemblyEmitter::prepare_predicates(machine::Function& function) {
         if (owner.instructions.empty()) continue;
         const auto& branch = owner.instructions.back();
         const auto predicate = branch.condition_predicate;
-        if (branch.kind != machine::InstructionKind::ConditionalBranch ||
+        if (branch.fixed_form || branch.kind != machine::InstructionKind::ConditionalBranch ||
             (!predicate.empty() && !flags_condition(predicate).empty())) continue;
         auto result = branch;
         std::vector<machine::Instruction> prefix;

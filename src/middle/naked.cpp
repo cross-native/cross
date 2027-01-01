@@ -13,6 +13,8 @@ bool naked_register_holds(const hir::Module& module, const TargetInfo& target,
                           std::string_view register_name, hir::TypeId type, bool exactly) {
     const auto* view = find_register(target, register_name);
     const auto value = naked_mode(module, type);
+    if (view && module.type(type).kind == hir::Type::Kind::Vector)
+        return view->instruction_vector_values && view->bits == hir::type_bits(module, type);
     if (exactly && module.type(type).kind == hir::Type::Kind::Record) return false;
     return view && std::ranges::any_of(view->instruction_scalar_modes,
                                        [&](const RegisterEntry::ScalarMode& mode) {

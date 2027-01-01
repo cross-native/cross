@@ -484,6 +484,23 @@ bool ManagedLowerer::machine_operand_matches(const InstructionOperandEntry& fiel
             return instruction_label_accepts(field, label->owner == current_.source);
         return field.label_scope == InstructionLabelScope::AnyVisible && named_function(argument);
     }
+    if (naked_ && target_.instruction_model && target_.instruction_model->fixed_operands) {
+        if (argument.kind == Expr::Kind::Call && argument.left && argument.left->text == "$::patch")
+            return field.patchable;
+        if (argument.kind == Expr::Kind::Name) {
+            const auto* local = find_local(name_key(argument));
+            const auto* view = argument.text.starts_with("$::reg::")
+                ? find_register(target_, argument.text.substr(8)) : nullptr;
+            if (local && !local->dynamic_address) {
+                const auto& reg = current_.slots[local->slot.value].physical_location;
+                if (reg) view = find_register(target_, *reg);
+            }
+            if (view) return field.allow_register && view->bits == field.register_bits &&
+                (field.register_class.empty() || field.register_class == view->register_class) &&
+                (field.register_storage.empty() || field.register_storage == view->storage);
+        }
+        if (!field.allow_immediate && !field.allow_memory) return false;
+    }
     const auto type = infer_type(argument);
     const bool name = argument.kind == Expr::Kind::Name;
     if (field.allow_memory && memory_designator(argument)) {
@@ -695,8 +712,95 @@ ContinuationTask<std::optional<ValueId>> ManagedLowerer::lower_machine_instructi
         failed_ = true;
         return std::nullopt;
     };
+    if (naked_ && target_.instruction_model && target_.instruction_model->fixed_operands) {
+        for (const auto& arg : expression.arguments)
+            if (without_parentheses(*arg).kind == Expr::Kind::Name &&
+                unbound_naked_parameter(without_parentheses(*arg))) co_return std::nullopt;
+    }
     const auto* form = select_machine_form(expression);
     if (!form) co_return std::nullopt;
+    // Physical operands are effects on the named storage, including forms
+    // with several outputs. Only the immediate fields have SSA values.
+    if (naked_ && target_.instruction_model && target_.instruction_model->fixed_operands) {
+        using Control = InstructionControlEffect;
+        const auto at = expression.location;
+        if (form->control == Control::UnconditionalBranch && form->operands.back().allow_label)
+            co_return co_await lower_machine_branch_async(expression, *form);
+        const auto view = [&](const Expr& expr) -> const RegisterEntry* {
+            const auto& arg = without_parentheses(expr);
+            if (arg.kind != Expr::Kind::Name) return nullptr;
+            if (arg.text.starts_with("$::reg::")) return find_register(target_, arg.text.substr(8));
+            const auto* local = find_local(name_key(arg));
+            if (!local || local->dynamic_address) return nullptr;
+            const auto& physical = current_.slots[local->slot.value].physical_location;
+            return physical ? find_register(target_, *physical) : nullptr;
+        };
+        const auto binding = [&](const Expr& expr) -> std::optional<std::uint32_t> {
+            if (const auto* reg = view(expr)) return static_cast<std::uint32_t>(reg - target_.registers.data());
+            return {};
+        };
+        std::vector<FixedOperand> fields(form->operands.size());
+        std::vector<ValueId> inputs;
+        std::optional<BlockId> destination;
+        bool is_volatile = false;
+        for (std::size_t i = 0; i < fields.size(); ++i) {
+            auto& operand = fields[i];
+            const auto& arg = without_parentheses(*expression.arguments[i]);
+            const auto& field = form->operands[i];
+            if (field.allow_label) {
+                const auto* label = hir_.label(current_.source, arg);
+                if (!label) co_return fail("requires a label in the current function");
+                destination = label_blocks_.at(label->id.value);
+            } else if (field.allow_memory && memory_designator(arg)) {
+                const auto type = designator_type(arg);
+                if (!type || !arg.left || !(operand.reg = binding(*arg.left)))
+                    co_return fail("requires a hard-bound address register");
+                const auto bytes = hir::layout_size(hir_, *type, target_);
+                if (!bytes) co_return fail("requires a complete object type");
+                operand.memory = true;
+                is_volatile |= hir_.type(*type).is_volatile;
+                if (arg.kind == Expr::Kind::Binary && arg.right) {
+                    const auto& index = without_parentheses(*arg.right);
+                    if (const auto& constant = arg.right->evaluated_integer) {
+                        const auto amount = relocation_addend(constant->value,
+                            {builtin_bits(constant->type, hir_.address_bits), builtin_signed(constant->type), false});
+                        const auto offset = offset_relocation_addend({}, amount, *bytes, true);
+                        const auto delta = offset ? relocation_addend_i64(*offset) : std::nullopt;
+                        if (!delta) co_return fail("has an unrepresentable address displacement");
+                        operand.displacement = *delta;
+                    } else {
+                        operand.index = binding(index);
+                        if (!operand.index) co_return fail("requires a hard-bound index register");
+                        operand.scale = static_cast<unsigned>(*bytes);
+                    }
+                }
+            } else if (field.allow_register && (operand.reg = binding(arg))) {
+                if (field.role != InstructionOperandRole::Input && !target_.registers[*operand.reg].instruction_writable)
+                    co_return fail("cannot modify this register directly");
+            } else if (field.allow_immediate) {
+                const auto value = co_await lower_expression_async(arg);
+                if (!value) co_return std::nullopt;
+                inputs.push_back(*value);
+            } else {
+                co_return fail("requires a hard-bound register operand");
+            }
+        }
+        const auto result = add_effectful(ValueKind::MachineInstruction,
+            *hir_.builtin(destination ? BuiltinType::Bool : BuiltinType::Void), at);
+        auto& operation = current_.values[result.value];
+        operation.instruction_form = instruction_form_id(target_, *form);
+        operation.rare.edit().fixed_operands = std::move(fields);
+        operation.operands = std::move(inputs);
+        operation.is_volatile_access = is_volatile;
+        if (destination) {
+            const auto next = new_block(at);
+            terminate(TerminatorKind::ConditionalBranch, at, result, {*destination, next});
+            enter(next);
+        } else if (form->control != Control::None) {
+            terminate(TerminatorKind::Unreachable, at, std::nullopt, {});
+        }
+        co_return result;
+    }
     const bool symbolic_jump = form->control == InstructionControlEffect::UnconditionalBranch &&
         !form->operands.empty() && form->operands.back().symbolic_label;
     if (naked_ && !symbolic_jump &&
@@ -1223,13 +1327,13 @@ ContinuationTask<std::optional<ValueId>> ManagedLowerer::lower_call_async(const 
             IntrinsicOperation::MachineNop;
         co_return result;
     }
-    // Targets whose managed code lowers no machine instruction, which
-    // lower naked bodies raw, take these as the operations they name.
+    // A managed expression can use the ordinary scalar operation when
+    // the instruction's physical effects are not part of the interface.
     if ((expression.left->text == "$::_movabs" ||
          expression.left->text == "$::_add" ||
          expression.left->text == "$::_cmp") &&
         expression.arguments.size() == 2 &&
-        target_.naked_lowering == NakedLowering::Raw) {
+        !naked_ && target_.instruction_model && target_.instruction_model->fixed_operands) {
         const auto name = local_name(*expression.arguments.front());
         const auto* found = name ? find_local(*name) : nullptr;
         if (!found || found->dynamic_address) co_return std::nullopt;

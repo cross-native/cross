@@ -657,6 +657,9 @@ void AssemblyEmitter::emit_target(const machine::Function& function,
 
 void AssemblyEmitter::print_target(const machine::Function& function,
                   const machine::Instruction& value) {
+    if (value.opcode == Opcode::Builtin) return emit_builtin(function, value);
+    if (value.opcode == Opcode::EntryJump)
+        return instruction("jmp", operand_symbol(std::get<machine::SymbolOperand>(value.operands.front())));
     const auto selected = decode_opcode(value.opcode);
     if (selected >= Opcode::ScalarFoldedLoad && selected <= Opcode::ScalarFoldedXor) {
         static constexpr std::array mnemonics{"mov", "add", "sub", "imul", "and", "or", "xor"};

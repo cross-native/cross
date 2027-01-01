@@ -299,7 +299,7 @@ std::optional<std::string> instruction_source_error(const TargetInfo& target, co
                 (field.role == InstructionOperandRole::Input || source.writable);
             if (!typed) return false;
             // Constrained lowering evaluates the complete address into a register.
-            if (target.naked_lowering == NakedLowering::Constrained)
+            if (target.instruction_address_modes.empty())
                 return source.memory.shape != EvaluationInstructionOperand::Memory::Shape::Other;
             const auto selected = select_instruction_address(target, subtarget, source.memory);
             if (!selected.error.empty()) { if (!memory_error) memory_error = selected.error; return false; }

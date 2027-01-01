@@ -1119,12 +1119,62 @@ machine::Instruction MachineLowerer::lower_value(const mir::ManagedValue& value,
         // Both the immediate materializer and a shared-cell read publish
         // through RAX before storing their virtual result. Loop-carried
         // values and custom ABI results may otherwise remain live there.
-        append_fixed_clobber(instruction, "rax", machine::i64);
+        if (!hir_.function(current_.source).naked) append_fixed_clobber(instruction, "rax", machine::i64);
         instruction.has_side_effects = true;
         return instruction;
     }
     if (value.kind == ValueKind::MachineInstruction) {
         const auto& form = instruction_form(subtarget_.target(), value.instruction_form);
+        if (hir_.function(current_.source).naked) {
+            auto op = target_instruction(Opcode::Builtin, value.location);
+            op.has_side_effects = true;
+            op.is_volatile_access = value.is_volatile_access;
+            const auto& fields = value.rare->fixed_operands;
+            const auto& views = subtarget_.target().registers;
+            op.fixed_form = machine::Instruction::FixedForm{&form, fields};
+            const auto physical = [](const RegisterEntry& view) {
+                const auto* reg = find_register_view(view.name);
+                return machine::Register::physical_register({reg->storage_id}, {reg->bits});
+            };
+            std::size_t input{};
+            for (std::size_t i = 0; i < fields.size(); ++i) {
+                const auto& field = fields[i];
+                const auto& spec = form.operands[i];
+                const bool read = spec.role != InstructionOperandRole::Output;
+                const bool write = spec.role != InstructionOperandRole::Input;
+                if (field.memory) {
+                    op.may_load |= read;
+                    op.may_store |= write;
+                    op.uses.push_back(physical(views[*field.reg]));
+                    if (field.index) op.uses.push_back(physical(views[*field.index]));
+                } else if (field.reg) {
+                    if (form.assembly_mask_operand == i && views[*field.reg].storage == "k0")
+                        diagnostics_.error(value.location, "explicit EVEX writemask must use k1-k7; k0 means no mask");
+                    if (read) op.uses.push_back(physical(views[*field.reg]));
+                    if (write) op.defs.push_back(physical(views[*field.reg]));
+                } else if (spec.allow_immediate) {
+                    const auto& source = source_->values[value.operands[input++].value];
+                    if (source.kind == ValueKind::PatchValue) {
+                        auto patch = lower_value(source, {}, before);
+                        patch.defs = op.defs;
+                        return patch;
+                    } else if (source.kind != ValueKind::ConstantInteger) {
+                        diagnostics_.error(source.location, "instruction requires a constant immediate");
+                    }
+                    op.operands.push_back(immediate_operand(source.integer, source.integer_high,
+                        {static_cast<std::uint16_t>(spec.immediate_bits)}, spec.immediate_signed));
+                }
+            }
+            const auto implicit = [&](std::string_view name, auto& list) {
+                if (name == "flags")
+                    list.push_back(machine::Register::physical_register(flags_storage, machine::i64));
+                else if (const auto* reg = find_register(subtarget_.target(), name))
+                    list.push_back(physical(*reg));
+            };
+            for (const auto name : form.implicit_reads) implicit(name, op.uses);
+            for (const auto name : form.implicit_writes) implicit(name, op.defs);
+            return op;
+        }
         if (form.name == "$::_crc32" && form.operands.size() == 2 &&
             form.operands[0].register_bits == 32 && form.operands[1].register_bits == 8 &&
             !subtarget_.form_conflict(form)) {
@@ -1778,6 +1828,17 @@ machine::Instruction MachineLowerer::lower_terminator(
         break;
     case mir::TerminatorKind::ConditionalBranch: {
         result.kind = machine::InstructionKind::ConditionalBranch;
+        const auto& predicate = source_->values[terminator.value->value];
+        if (predicate.kind == mir::ValueKind::MachineInstruction && hir_.function(current_.source).naked) {
+            const auto& form = instruction_form(subtarget_.target(), predicate.instruction_form);
+            result.fixed_form = machine::Instruction::FixedForm{&form, predicate.rare->fixed_operands};
+            const auto flags = machine::Register::physical_register(flags_storage, machine::i64);
+            result.uses.push_back(flags);
+            result.operands.push_back(register_operand(flags));
+            for (const auto successor : terminator.successors)
+                result.operands.push_back(block_operand({successor.value}));
+            break;
+        }
         const auto condition = reg(*terminator.value);
         result.operands.push_back(register_operand(condition));
         result.uses.push_back(condition);
@@ -1886,6 +1947,23 @@ void MachineLowerer::lower_blocks(const mir::ManagedFunction& source) {
                 return cost && subtarget.has_instruction(*cost) && subtarget.latency(*cost) + 3 < 8;
             }, carry_preserving_value)
         : mir::CarrySelection{};
+    std::unordered_set<std::uint32_t> encoded;
+    if (entity.naked) {
+        for (const auto& value : source.values) {
+            if (value.kind != mir::ValueKind::MachineInstruction) continue;
+            for (const auto input : value.operands)
+                if (address_uses_[input.value] == 1) encoded.insert(input.value);
+        }
+        for (const auto& block : source.blocks) {
+            const auto& term = block.terminator;
+            if (!term.value) continue;
+            const auto kind = source.values[term.value->value].kind;
+            if ((term.kind == mir::TerminatorKind::ConditionalBranch && kind == mir::ValueKind::MachineInstruction) ||
+                (term.kind == mir::TerminatorKind::IndirectBranch &&
+                 (kind == mir::ValueKind::FunctionAddress || kind == mir::ValueKind::LabelAddress)))
+                encoded.insert(term.value->value);
+        }
+    }
     const auto counts = mir::sample_block_counts(managed_, source, hir_);
     const auto predictions = mir::predict_branches(source, hir_);
     current_.blocks.reserve(source.blocks.size());
@@ -1924,7 +2002,7 @@ void MachineLowerer::lower_blocks(const mir::ManagedFunction& source) {
             selected();
             previous = value;
             const auto& managed_value = source.values[value.value];
-            if (carry.suppressed.contains(value.value)) continue;
+            if (carry.suppressed.contains(value.value) || encoded.contains(value.value)) continue;
             if (const auto step = carry.steps.find(value.value); step != carry.steps.end()) {
                 target.instructions.push_back(lower_carry_step(managed_value, step->second));
                 continue;
@@ -2092,7 +2170,26 @@ void MachineLowerer::lower_blocks(const mir::ManagedFunction& source) {
                 terminator.operands.push_back(register_operand(endpoint));
             }
         } else {
-            terminator = lower_terminator(end);
+            if (entity.naked && end.kind == mir::TerminatorKind::IndirectBranch &&
+                end.value && encoded.contains(end.value->value)) {
+                const auto& address = source.values[end.value->value];
+                auto jump = target_instruction(Opcode::EntryJump, end.location);
+                machine::SymbolOperand symbol;
+                if (address.kind == mir::ValueKind::FunctionAddress) {
+                    symbol.function = address.callee;
+                    symbol.name = hir_.function(*address.callee).link_symbol;
+                } else {
+                    symbol.label = address.label;
+                    symbol.name = hir_.labels[address.label->value].link_symbol;
+                }
+                jump.operands.push_back(std::move(symbol));
+                jump.has_side_effects = true;
+                target.instructions.push_back(std::move(jump));
+                terminator.kind = machine::InstructionKind::Unreachable;
+                terminator.location = end.location;
+            } else {
+                terminator = lower_terminator(end);
+            }
             terminator.inline_site = end.inline_site;
             promote_result(end, terminator, target.instructions);
             place_result(end, terminator, target.instructions);

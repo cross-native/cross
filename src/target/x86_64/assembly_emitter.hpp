@@ -559,6 +559,7 @@ private:
     std::string simd_register(const RegisterView& view,
                               unsigned value_bits = 64) const;
 
+    void emit_builtin(const machine::Function& function, const machine::Instruction& op);
     void emit_patch_cell(const machine::Instruction& value);
 
     std::string condition_code(machine::TargetOpcodeId opcode) const;

@@ -1,4 +1,6 @@
 // name, diagnostic spelling
+X(Builtin, "x86.builtin")
+X(EntryJump, "x86.entry.jump")
 X(FlagsEq, "x86.flags.eq")
 X(FlagsNe, "x86.flags.ne")
 X(FlagsSlt, "x86.flags.slt")

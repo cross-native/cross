@@ -865,6 +865,58 @@ std::string AssemblyEmitter::simd_register(const RegisterView& view,
            std::to_string(static_cast<unsigned>(view.storage_id) - 16U);
 }
 
+void AssemblyEmitter::emit_builtin(const machine::Function& function, const machine::Instruction& op) {
+    const auto& form = *op.fixed_form->form;
+    const auto& fields = op.fixed_form->fields;
+    const auto& views = base_.target().registers;
+    std::string operands;
+    auto prefix = form.assembly_operand_prefix;
+    auto next = op.operands.size();
+    // The model lists destinations first. AT&T syntax reverses the list
+    // and attaches a writemask and zeroing decorator to the destination.
+    for (auto i = fields.size(); i-- > 0;) {
+        if (form.assembly_mask_operand == i) continue;
+        const auto& field = fields[i];
+        const auto& spec = form.operands[i];
+        if (!operands.empty()) operands += ", ";
+        if (!prefix.empty() && (i == 0 || (field.reg && views[*field.reg].register_class != "integer"))) {
+            operands += prefix;
+            operands += ", ";
+            prefix = {};
+        }
+        if (spec.assembly_indirect) operands += '*';
+        if (field.memory) {
+            if (field.displacement) operands += std::to_string(field.displacement);
+            operands += "(%";
+            operands += views[*field.reg].name;
+            if (field.index)
+                operands += ",%" + std::string(views[*field.index].name) + ',' + std::to_string(field.scale);
+            operands += ')';
+            if (form.assembly_broadcast_operand == i)
+                operands += "{1to" + std::to_string(form.assembly_broadcast_count) + '}';
+        } else if (field.reg) {
+            if (views[*field.reg].register_class == "x87") {
+                const auto n = find_register_view(views[*field.reg].name)->encoding_number;
+                operands += n ? "%st(" + std::to_string(n) + ')' : "%st";
+            } else {
+                operands += '%';
+                operands += views[*field.reg].name;
+            }
+        } else if (spec.allow_label) {
+            operands += block_label(function, std::get<machine::BlockOperand>(op.operands[--next]).target);
+        } else {
+            const auto& imm = std::get<machine::ImmediateOperand>(op.operands[--next]);
+            operands += '$';
+            operands += imm.is_signed ? std::to_string(static_cast<std::int64_t>(imm.value)) : std::to_string(imm.value);
+        }
+    }
+    if (form.assembly_mask_operand) {
+        operands += " {%" + std::string(views[*fields[*form.assembly_mask_operand].reg].name) + '}';
+        if (form.assembly_zeroing) operands += " {z}";
+    }
+    instruction(form.assembly_mnemonic, operands);
+}
+
 void AssemblyEmitter::emit_patch_cell(const machine::Instruction& value) {
     const auto end_label = [this](std::uint64_t identity) {
         return assembly_local_prefix(format_) + "cross.patch.value." + std::to_string(identity) + ".end";

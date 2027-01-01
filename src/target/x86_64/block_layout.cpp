@@ -741,6 +741,17 @@ void AssemblyEmitter::select_block_transfer(machine::Function& function, const m
 
     const auto truth = owner.successors[0];
     const auto falsity = owner.successors[1];
+    if (transfer.fixed_form) {
+        auto selected = layout_step(transfer, Opcode::Builtin);
+        selected.fixed_form = transfer.fixed_form;
+        selected.operands = {machine::BlockOperand{edge_requires_copies(function, owner.id, truth) ? stub(truth) : truth}};
+        selected.uses = transfer.uses;
+        selected.has_side_effects = true;
+        code.push_back(std::move(selected));
+        copy_edge(falsity);
+        fallthrough_or_jump(falsity);
+        return;
+    }
     const bool speculative_advance = transfer.condition_predicate == Opcode::FlagsBackedgeEq ||
                                      transfer.condition_predicate == Opcode::FlagsBackedgeUlt;
     copy_edge(std::nullopt);

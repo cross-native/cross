@@ -1668,7 +1668,9 @@ void ManagedLowerer::lower_statement(const Statement& statement) {
             const auto* modes = !view ? nullptr
                                 : naked_ || view->managed_read_only() ? &view->instruction_scalar_modes
                                          : &view->hard_scalar_modes;
-            if (!modes || modes->empty()) {
+            const bool vector = naked_ && view && view->instruction_vector_values &&
+                                declaration.type->kind == Type::Kind::Vector;
+            if (!modes || (modes->empty() && !vector)) {
                 diagnostics_.error(
                     declaration.location,
                     "target register '" + *declaration.location_name +
@@ -1678,7 +1680,7 @@ void ManagedLowerer::lower_statement(const Statement& statement) {
             }
             const auto bits = type_bits(hir_, hir_.intern_type(declaration.type));
             const auto floating = is_floating(declaration.type);
-            const bool valid_type = std::any_of(
+            const bool valid_type = vector ? view->bits == bits : std::any_of(
                 modes->begin(), modes->end(),
                 [&](const RegisterEntry::ScalarMode& mode) {
                     return mode.bits == bits &&
