@@ -365,9 +365,11 @@ edges. With `-fmove-loop-invariants` it can also keep frequently used
 integer constants and data addresses in high registers. The compiler
 saves high registers through a low register and returns with `bx` so
 an ARMv4T caller resumes in the right state. A conditional branch
-beyond its range becomes an inverted test around a jump. A jump beyond
-the reach of `b` loads its destination from a nearby word and uses `bx`,
-preserving the link register. Dense switches use tables of Thumb
+beyond its range becomes an inverted test around a jump. At size goals
+the compiler checks the distances again after shortening nearby jumps.
+For jumps beyond the reach of `b` it can use `bl` when the return address
+is saved and the link register is free. Otherwise it loads the destination
+from a nearby word and uses `bx`. Dense switches use tables of Thumb
 addresses with bit 0 set. Keep at least one of r4–r7 available for the
 frame temporary in nonleaf functions.
 If r12 is fixed, a sibling call needs a free register among r0–r3

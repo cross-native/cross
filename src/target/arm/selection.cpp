@@ -1367,12 +1367,26 @@ private:
         }
         copy(to, result);
     }
+    void zero_test(Register to, Register x, bool equal) {
+        // -x + x + carry(-x) is one exactly for zero.
+        // x - (x-1) - borrow(x-1) tests for nonzero.
+        const auto t = new_register(32);
+        define(equal ? Op::Rsbs : Op::Subs, t, {x}, {equal ? 0U : 1U}).defs.push_back(hard(apsr));
+        auto& result = equal ? define(Op::Adc, to, {t, x}) : define(Op::Sbc, to, {x, t});
+        result.uses.push_back(hard(apsr));
+    }
     void binary(const V& item) {
         const auto op = item.binary;
         const auto to = reg(item.id);
         if (mir::is_comparison(op)) {
             if (encoding.t16 && compact_thumb() && options_.machine_combine &&
                 !wide_.contains(item.operands[0].value)) {
+                if ((op == B::SignedLess || op == B::SignedGreaterEqual) && constant_of(item.operands[1]) == 0) {
+                    auto x = promoted(item.operands[0], true);
+                    if (op == B::SignedGreaterEqual) x = compute(Op::Mvn, 32, {x});
+                    define(Op::Lsr, to, {x}, {31});
+                    return;
+                }
                 if (op == B::UnsignedGreater || op == B::UnsignedLessEqual) {
                     const auto a = promoted(item.operands[0], false);
                     const auto b = promoted(item.operands[1], false);
@@ -1387,13 +1401,7 @@ private:
                         const auto y = promoted(item.operands[1], false);
                         x = compute(Op::Sub, 32, {x, y});
                     }
-                    // -x + x + carry(-x) is one exactly for zero.
-                    // x - (x-1) - borrow(x-1) tests for nonzero.
-                    const auto t = new_register(32);
-                    const bool equal = op == B::Equal;
-                    define(equal ? Op::Rsbs : Op::Subs, t, {x}, {equal ? 0U : 1U}).defs.push_back(hard(apsr));
-                    auto& result = equal ? define(Op::Adc, to, {t, x}) : define(Op::Sbc, to, {x, t});
-                    result.uses.push_back(hard(apsr));
+                    zero_test(to, x, op == B::Equal);
                     return;
                 }
             }
@@ -1542,8 +1550,11 @@ private:
                 } else define(Op::Vneg, to, {reg(arg)});
             } else if (item.unary == mir::UnaryOperation::IsZero) {
                 const auto x = promoted(arg, false);
-                define(Op::Tst, hard(apsr), {x, x});
-                boolean(to, Eq);
+                if (encoding.t16 && compact_thumb() && options_.machine_combine) zero_test(to, x, true);
+                else {
+                    define(Op::Tst, hard(apsr), {x, x});
+                    boolean(to, Eq);
+                }
             } else if (item.unary == mir::UnaryOperation::Negate) define(Op::Rsb, to, {reg(arg)}, {0});
             else define(Op::Mvn, to, {reg(arg)});
             return;

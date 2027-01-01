@@ -740,7 +740,7 @@ bool thumb_link_branches(const machine::Function& f, const Subtarget& cpu, const
     return true;
 }
 
-void thumb1_branches(machine::Function& f, unsigned scratch, bool pic, bool saved_link) {
+void thumb1_branches(machine::Function& f, unsigned scratch, bool pic, bool saved_link, bool compact) {
     // Pools are fixed now. No branch, label or pool can split a visit.
     for (auto& block : f.blocks) {
         auto& code = block.instructions;
@@ -775,40 +775,59 @@ void thumb1_branches(machine::Function& f, unsigned scratch, bool pic, bool save
         }
         code.swap(words);
     }
-    // A pool can separate a short compare or divide branch from its
-    // local label too.
+    // The first bound charges every edge for a full veneer. At size
+    // goals measure again with the shorter proven widths. No shortening
+    // can push an intervening destination farther away.
+    struct Edge {
+        Instruction* branch;
+        std::int64_t pc;
+        unsigned width;
+    };
+    std::vector<Edge> edges;
     std::vector<std::int64_t> position(f.blocks.size());
     std::map<std::uint64_t, std::int64_t> local;
-    std::int64_t here = 0;
-    for (auto id : f.layout) {
-        position[id.value] = here;
-        for (const auto& i : f.blocks[id.value].instructions) {
-            if (i.opcode == Op::Label)
-                local.emplace(std::get<machine::ImmediateOperand>(i.operands.front()).value, here);
-            here += thumb1_max_bytes(i, pic);
+    for (unsigned pass = 0; ; ++pass) {
+        std::int64_t here = 0;
+        std::size_t index = 0;
+        for (auto id : f.layout) {
+            position[id.value] = here;
+            for (auto& i : f.blocks[id.value].instructions) {
+                if (i.opcode == Op::Label)
+                    local[std::get<machine::ImmediateOperand>(i.operands.front()).value] = here;
+                if (i.opcode != Op::Bcc && i.opcode != Op::B) {
+                    here += thumb1_max_bytes(i, pic);
+                    continue;
+                }
+                if (!pass) edges.push_back({&i, 0, thumb1_max_bytes(i, pic)});
+                auto& edge = edges[index++];
+                edge.pc = here + 4;
+                here += edge.width;
+            }
         }
-    }
-    here = 0;
-    for (auto id : f.layout) {
-        for (auto& i : f.blocks[id.value].instructions) {
-            const auto pc_at = here + 4;
-            here += thumb1_max_bytes(i, pic);
-            if (i.opcode != Op::Bcc && i.opcode != Op::B) continue;
+        const bool select = !compact || pass == 2;
+        for (auto& edge : edges) {
+            auto& i = *edge.branch;
             const bool conditional = i.opcode == Op::Bcc;
             const auto* dest = std::get_if<machine::BlockOperand>(&i.operands[conditional]);
             const auto* target = std::get_if<machine::ImmediateOperand>(&i.operands[conditional]);
             if (!dest && !target) continue;
-            const auto delta = (dest ? position[dest->target.value] : local.at(target->value)) - pc_at;
+            const auto delta = (dest ? position[dest->target.value] : local.at(target->value)) - edge.pc;
             if (delta < -2046 || delta > 2046) {
                 if (saved_link && std::abs(delta) <= 4194300) {
+                    edge.width = conditional ? 6 : 4;
+                    if (!select) continue;
                     i.opcode = conditional ? Op::LinkCc : Op::Bl;
                     i.clobbers.push_back(hard(lr));
-                } else {
+                } else if (select) {
                     i.opcode = conditional ? Op::FarCc : Op::Far;
                     i.clobbers.push_back(hard(scratch));
                 }
-            } else if (conditional && (delta < -256 || delta > 254)) i.opcode = Op::LongCc;
+            } else if (conditional && (delta < -256 || delta > 254)) {
+                edge.width = 4;
+                if (select) i.opcode = Op::LongCc;
+            } else edge.width = 2;
         }
+        if (select || here < 250) break;
     }
 }
 

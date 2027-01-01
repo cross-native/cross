@@ -214,6 +214,39 @@ assert plain.split("\nbelow:")[1].split(".size")[0].count("sbcs ") >= 2
 assert code_lines(plain.encode()) == code_lines(check(comparisons, "-Os", "-fno-eval-calls", "-g").encode())
 check(comparisons, "-Os", "-fno-machine-combine")
 
+# Shortening the inner branches puts the outer one in conditional
+# range.
+compact = work / "compact.x"
+compact.write_text("""global volatile u32 sum;
+[[noinline]] global u32 read_sum(u32 n) { sum += n; return sum; }
+[[noinline]] global u32 frame(u32 x) {
+    volatile u32 n = x;
+    return read_sum(x) + n;
+}
+[[noinline]] global u32 sign(i32 x) { return x < 0; }
+[[noinline]] global u32 nonneg(i32 x) { return x >= 0; }
+[[noinline]] global u32 unary(i32 x) { return !x; }
+[[noinline]] global void near(u32 z) {
+    if (z) {
+""" + "".join(f"        if (z & {1 << n}) sum += {n};\n" for n in range(1, 17)) + """    }
+}
+global i32 test_main() {
+    near(0);
+    near(0xffff);
+    if (frame(3) != 126) return 1;
+    if (!sign(-1) || sign(1) || !nonneg(0) || nonneg(-5)) return 2;
+    if (!unary(0) || unary(-1)) return 3;
+    return 0;
+}
+""")
+plain = check(compact, "-Os", "-fno-eval-calls")
+body = lambda name: plain.split("\n" + name + ":")[1].split(".size")[0]
+assert ".branch." not in body("near")
+assert "lsrs " in body("nonneg") and "adcs " in body("unary")
+assert code_lines(plain.encode()) == code_lines(check(compact, "-Os", "-fno-eval-calls", "-g").encode())
+check(compact, "-Os", "-ffixed-r3")
+check(compact, "-Oz", "-fasynchronous-unwind-tables")
+
 # A saved link permits a long backedge without a literal and a low
 # scratch. The final direct call can return with the saved link in PC.
 linked = work / "linked.x"

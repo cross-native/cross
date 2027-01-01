@@ -1573,11 +1573,11 @@ void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
                  Diagnostics& diagnostics, bool naked) {
     const Encoding encoding(cpu);
     const unsigned temp = encoding.t16 ? thumb_scratch(cpu, options) : ip;
-    const bool compact = encoding.thumb && !encoding.t16 &&
+    const bool compact = encoding.thumb &&
         (options.optimize_for == OptimizationGoal::Size || options.optimize_for == OptimizationGoal::MinimumSize);
     Words words(f, options.debug_info.has_value(), diagnostics, encoding, temp,
                 options.optimize_for == OptimizationGoal::Speed, !encoding.t16 && cpu.has_feature("v5te"),
-                Encoding::single_only(cpu), compact);
+                Encoding::single_only(cpu), compact && !encoding.t16);
     if (options.peephole2 && options.register_allocation && encoding.vfp(cpu) &&
         (options.optimize_for == OptimizationGoal::Speed || options.optimize_for == OptimizationGoal::Size ||
          options.optimize_for == OptimizationGoal::MinimumSize))
@@ -1589,7 +1589,7 @@ void final_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
         return_from_stack(f, true);
         thumb1_words(f, words.next_label, cpu, options, diagnostics);
         place_literals(f, words.next_label, true, encoding, options.position_independent);
-        thumb1_branches(f, temp, options.position_independent, saved_link);
+        thumb1_branches(f, temp, options.position_independent, saved_link, compact);
         return;
     }
     if (Encoding::v7(cpu) && options.machine_combine) constants(f, compact);
