@@ -736,7 +736,7 @@ bool folded_extensions(machine::Function& f) {
 
 // Expose immediate operands and extending loads after the two halves
 // of a wide operation have become ordinary word definitions.
-bool fold_words(machine::Function& f, Encoding state, bool speed) {
+bool fold_words(machine::Function& f, Encoding state, bool indexed) {
     const auto virt = [](auto r) { return r.kind == machine::RegisterKind::Virtual; };
     std::vector<unsigned> uses(f.virtual_registers.size());
     for (const auto& b : f.blocks) for (const auto& i : b.instructions)
@@ -778,7 +778,7 @@ bool fold_words(machine::Function& f, Encoding state, bool speed) {
             }
             // Thumb-1 has no scaled transfer. Fold just the final add
             // of a scaled address, retaining the shift as the index.
-            if (state.t16 && speed && memory(op) && op != Op::Vldr && op != Op::Vstr) {
+            if (state.t16 && indexed && memory(op) && op != Op::Vldr && op != Op::Vstr) {
                 // STRB and STRH already discard high bits. This also
                 // saves the register holding a mask on older cores.
                 if (op == Op::Strb || op == Op::Strh) {
@@ -818,7 +818,7 @@ bool fold_words(machine::Function& f, Encoding state, bool speed) {
             if (i.defs.size() != 1 || !virt(i.defs[0])) continue;
             defs[i.defs[0].id] = &i;
             if (i.uses.size() != 1) continue;
-            const bool extend = state.t16 && speed && (op == Op::Sxtb || op == Op::Sxth);
+            const bool extend = state.t16 && indexed && (op == Op::Sxtb || op == Op::Sxth);
             if (!extend && op != Op::Asr && op != Op::Lsr) continue;
             auto* left = extend ? nullptr : unique(i.uses[0]);
             if (!extend && (!left || left->opcode != Op::Lsl || left->uses.size() != 1)) continue;
@@ -1106,7 +1106,7 @@ void optimize(native::FunctionLowering& lowering) {
     const auto& options = lowering.options;
     native::MachineFunctionPassManager manager;
     const Encoding state(lowering.subtarget);
-    const bool compact = state.thumb && !state.t16 &&
+    const bool compact = state.thumb &&
         (options.optimize_for == OptimizationGoal::Size || options.optimize_for == OptimizationGoal::MinimumSize);
     manager.add(passes[0], [&](auto& f) { return options.cprop_registers && native::propagate_word_copies(f, Op::Phi); });
     manager.add(passes[1], [&](auto& f) {
@@ -1136,7 +1136,8 @@ void optimize(native::FunctionLowering& lowering) {
     manager.add(passes[4], [&](auto& f) {
         if (!options.machine_combine || !options.register_allocation || lowering.entity.naked) return false;
         const bool speed = options.optimize_for == OptimizationGoal::Speed;
-        bool changed = (speed || !lowering.subtarget.has_feature("v5t")) && fold_words(f, state, speed);
+        bool changed = (speed || (compact && state.t16) || !lowering.subtarget.has_feature("v5t")) &&
+                       fold_words(f, state, speed || compact);
         if (options.cprop_registers && (state.t16 || speed || compact) && redundant_extensions(f)) {
             (void)native::propagate_word_copies(f, Op::Phi);
             changed = true;
@@ -1200,7 +1201,7 @@ void optimize(native::FunctionLowering& lowering) {
     });
     manager.add(passes[8], [&](auto& f) {
         if (!options.machine_combine || !options.compare_branch_fusion || lowering.entity.naked) return false;
-        const bool branches = branch_flags(f, state, compact);
+        const bool branches = branch_flags(f, state, compact && !state.t16);
         return (!state.t16 && value_flags(f, state, compact)) || branches;
     });
     manager.add(passes[9], [&](auto& f) {
@@ -1710,8 +1711,8 @@ private:
             file.reserved.insert(temp);
             lowering.selected = std::move(*original);
         }
-        if (state.thumb && !state.t16 && size && options.register_allocation && !lowering.entity.naked) {
-            if (f.frame.program && options.combine_addresses && options.fold_frame_offsets)
+        if (state.thumb && size && options.register_allocation && !lowering.entity.naked) {
+            if (!state.t16 && f.frame.program && options.combine_addresses && options.fold_frame_offsets)
                 native::fold_frame_offsets(f, Op::StackAddress, Op::Add, Op::Sub, phi,
                     [&](const machine::StackSlot& slot, std::int32_t, std::int32_t offset) {
                         const auto n = static_cast<std::int64_t>(*slot.frame_offset) + offset;

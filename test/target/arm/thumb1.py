@@ -166,6 +166,28 @@ run(cc, *target, "-O2", "-c", startup, "-o", work / "start.o")
 indexed()
 streams()
 
+# Materialize zero tests and unsigned comparisons from carry.
+comparisons = work / "comparisons.x"
+comparisons.write_text("""
+[[noinline]] global u32 zero(u32 a) { return a == 0; }
+[[noinline]] global u32 different(u32 a, u32 b) { return a != b; }
+[[noinline]] global u32 greater(u32 a, u32 b) { return a > b; }
+[[noinline]] global u32 below(u64 a, u64 b) { return a <= b; }
+global i32 test_main() {
+    if (!zero(0) || zero(0x80000000) || zero(1)) return 1;
+    if (!different(0xffffffff, 0) || different(7, 7)) return 2;
+    if (!greater(0xffffffff, 1) || greater(2, 2)) return 3;
+    if (!below(0xffffffff, 0x100000000) || below(0x100000000, 0xffffffff)) return 4;
+    if (!below(0x8000000000000000, 0x8000000000000000)) return 5;
+    return 0;
+}
+""")
+plain = check(comparisons, "-Os", "-fno-eval-calls")
+assert "adcs " in plain.split("\nzero:")[1].split(".size")[0]
+assert plain.split("\nbelow:")[1].split(".size")[0].count("sbcs ") >= 2
+assert code_lines(plain.encode()) == code_lines(check(comparisons, "-Os", "-fno-eval-calls", "-g").encode())
+check(comparisons, "-Os", "-fno-machine-combine")
+
 # A saved link permits a long backedge without a literal and a low
 # scratch. The final direct call can return with the saved link in PC.
 linked = work / "linked.x"

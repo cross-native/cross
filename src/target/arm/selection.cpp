@@ -44,7 +44,7 @@ public:
 private:
     const Encoding encoding{subtarget_};
     bool compact_thumb() const {
-        return encoding.thumb && !encoding.t16 &&
+        return encoding.thumb &&
             (options_.optimize_for == OptimizationGoal::Size || options_.optimize_for == OptimizationGoal::MinimumSize);
     }
     using FunctionSelector::constant;
@@ -925,7 +925,7 @@ private:
             return;
         }
         const auto op = opcode(i.opcode);
-        if (!encoding.t16 && options_.combine_addresses && a.kind == Address::Kind::Base &&
+        if ((!encoding.t16 || compact_thumb()) && options_.combine_addresses && a.kind == Address::Kind::Base &&
             !encoding.displacement(op, a.offset)) {
             // Use the low bits in the transfer itself. The upper part can
             // often be added as an immediate. Short transfers are narrow in
@@ -1044,7 +1044,8 @@ private:
         if (wide_.contains(left.value)) {
             auto [lo, hi] = wide_.at(left.value);
             auto [low, high] = wide_.at(right.value);
-            if (sign && options_.machine_combine) {
+            const bool borrow = encoding.t16 && compact_thumb() && test != Eq && test != Ne;
+            if ((sign || borrow) && options_.machine_combine) {
                 // A low CMP supplies the borrow. SBC sets N and V for
                 // the whole difference, but Z only for its high word.
                 // Swap GT and LE so the branch never needs that Z, or test
@@ -1054,10 +1055,10 @@ private:
                     low = constant(32, static_cast<std::uint32_t>(*n + 1U));
                     high = constant(32, (*n + 1U) >> 32U);
                     test = test == Gt ? Ge : Lt;
-                } else if (test == Gt || test == Le) {
+                } else if (test == Gt || test == Le || test == Hi || test == Ls) {
                     std::swap(lo, low);
                     std::swap(hi, high);
-                    test = test == Gt ? Lt : Ge;
+                    test = test == Hi ? Cc : test == Ls ? Cs : test == Gt ? Lt : Ge;
                 }
                 define(Op::Cmp, hard(apsr), {lo, low});
                 auto& sub = define(Op::Sbcs, new_register(32), {hi, high});
@@ -1116,7 +1117,8 @@ private:
         return fused ? Eq : Ne;
     }
     void branch_on(mir::ValueId id, Instruction& i) override {
-        if (encoding.t16 && options_.machine_combine && options_.optimize_for == OptimizationGoal::Speed) {
+        if (encoding.t16 && options_.machine_combine &&
+            (options_.optimize_for == OptimizationGoal::Speed || compact_thumb())) {
             auto input = id;
             unsigned cc = Ne;
             if (fused_.contains(id.value)) {
@@ -1368,7 +1370,35 @@ private:
     void binary(const V& item) {
         const auto op = item.binary;
         const auto to = reg(item.id);
-        if (mir::is_comparison(op)) return boolean(to, compare(item));
+        if (mir::is_comparison(op)) {
+            if (encoding.t16 && compact_thumb() && options_.machine_combine &&
+                !wide_.contains(item.operands[0].value)) {
+                if (op == B::UnsignedGreater || op == B::UnsignedLessEqual) {
+                    const auto a = promoted(item.operands[0], false);
+                    const auto b = promoted(item.operands[1], false);
+                    define(Op::Cmp, hard(apsr), {b, a});
+                    return boolean(to, op == B::UnsignedGreater ? Cc : Cs);
+                }
+                if (op == B::Equal || op == B::NotEqual) {
+                    auto x = promoted(item.operands[0], false);
+                    const auto n = constant_of(item.operands[1]);
+                    if (n && *n && *n <= 7) x = compute(Op::Sub, 32, {x}, {*n});
+                    else if (!n || *n != 0) {
+                        const auto y = promoted(item.operands[1], false);
+                        x = compute(Op::Sub, 32, {x, y});
+                    }
+                    // -x + x + carry(-x) is one exactly for zero.
+                    // x - (x-1) - borrow(x-1) tests for nonzero.
+                    const auto t = new_register(32);
+                    const bool equal = op == B::Equal;
+                    define(equal ? Op::Rsbs : Op::Subs, t, {x}, {equal ? 0U : 1U}).defs.push_back(hard(apsr));
+                    auto& result = equal ? define(Op::Adc, to, {t, x}) : define(Op::Sbc, to, {x, t});
+                    result.uses.push_back(hard(apsr));
+                    return;
+                }
+            }
+            return boolean(to, compare(item));
+        }
         const auto [left, right] = ordered_operands(item);
         auto a = reg(left);
         auto b = reg(right);
@@ -1394,7 +1424,8 @@ private:
                 return;
             }
             if (encoding.t16 && encoding.low_move && options_.machine_combine &&
-                options_.optimize_for == OptimizationGoal::Speed && op == B::BitAnd && (n == 255 || n == 65535))
+                (options_.optimize_for == OptimizationGoal::Speed || compact_thumb()) &&
+                op == B::BitAnd && (n == 255 || n == 65535))
                 define(n == 255 ? Op::Uxtb : Op::Uxth, to, {a});
             else if (imm && encoding.immediate(code, n)) define(code, to, {a}, {n});
             else if (!encoding.t16 && imm && op == B::BitAnd && encoding.modified(~n)) define(Op::Bic, to, {a}, {~n});

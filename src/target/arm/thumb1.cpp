@@ -488,14 +488,14 @@ static bool nearby_literal(std::span<Instruction> before, Instruction& load) {
 
 // Thumb data-processing instructions already set N and Z. After
 // allocation even a short move or a tied operation can be the test.
-static void reuse_thumb_flags(std::vector<Instruction>& code, Instruction& branch, bool speed) {
+static void reuse_thumb_flags(std::vector<Instruction>& code, Instruction& branch, bool self_test) {
     auto pos = code.size();
     while (pos && debug_marker(code[pos - 1])) --pos;
     if (!pos) return;
     const auto& cmp = code[--pos];
     if (cmp.operands.size() != 2) return;
     auto& cc = std::get<machine::ImmediateOperand>(branch.operands[0]).value;
-    if (cmp.opcode == Op::Tst && speed) {
+    if (cmp.opcode == Op::Tst && self_test) {
         // TST r,r leaves V unchanged. Only N and Z are known.
         if (cmp.uses.size() != 2 || cmp.uses.front() != cmp.uses.back() ||
             (cc != Eq && cc != Ne && cc != Mi && cc != Pl)) return;
@@ -665,7 +665,7 @@ void thumb1_words(machine::Function& f, unsigned& label, const Subtarget& cpu, c
             }
             if (options.compare_branch_fusion && i.opcode == Op::Bcc &&
                 std::holds_alternative<machine::BlockOperand>(i.operands[1]))
-                reuse_thumb_flags(result, i, options.optimize_for == OptimizationGoal::Speed);
+                reuse_thumb_flags(result, i, compact || options.optimize_for == OptimizationGoal::Speed);
             if (i.opcode == Op::CmpEq) {
                 const auto done = immediate_operand(label++);
                 put(Op::Bcc, {immediate_operand(Ne), done}).uses = {hard(apsr)};
