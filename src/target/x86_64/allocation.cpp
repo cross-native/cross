@@ -5,6 +5,7 @@
 #include "backend/native/debug_info.hpp"
 #include "backend/native/machine_liveness.hpp"
 #include "backend/native/machine_transform.hpp"
+#include "backend/native/naked.hpp"
 #include "backend/native/register_allocation.hpp"
 #include "backend/native/register_file.hpp"
 #include "backend/native/variable_locations.hpp"
@@ -165,6 +166,10 @@ void MachineLowerer::allocate_naked() {
                     const auto result = op.defs.front();
                     input[result.id] = storage;
                     op.uses.push_back(machine::Register::physical_register({storage}, result.mode));
+                    if (!op.has_side_effects && !view->bit_offset) {
+                        op.opcode = {};
+                        op.operands.clear();
+                    }
                 } else {
                     if (!file.reserved.contains(storage)) scratch.insert(storage);
                     else if (op.uses.front().kind == machine::RegisterKind::Virtual)
@@ -187,6 +192,7 @@ void MachineLowerer::allocate_naked() {
     file.class_rules = {{machine::VirtualRegisterClass::Integer, 1, 64, 0},
                         {machine::VirtualRegisterClass::Floating, 1, 64, 1},
                         {machine::VirtualRegisterClass::Vector, 1, 512, 1}};
+    native::read_bound_registers(current_, file, phi_instruction);
     native::AllocationPolicy policy;
     policy.priority = native::AllocationPriority::Degree;
     policy.is_phi = phi_instruction;
