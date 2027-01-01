@@ -32,6 +32,8 @@ namespace cross::x86_64 {
 
 void check_naked_transfers(const mir::ManagedFunction& body, const hir::Module& module,
                            const Subtarget& processor, Diagnostics& diagnostics) {
+    if (std::ranges::none_of(body.blocks, [](const auto& block) { return block.terminator.naked_must_tail; }))
+        return;
     const auto& caller = module.function(body.source);
     const auto& target = processor.target();
     const auto* own = find_abi(target, caller.abi);
