@@ -70,6 +70,7 @@ def diagnostics(flags):
         (entry + ' { if ($::stack_address()) $::trap(); }', "control reaches end of entry"),
         (entry + ' { uptr a = $::return_address(); $::trap(); }', "no return address"),
         (entry + '; global void f() { start(); }', "entry function"),
+        (entry + ' { $::trap(); } $::eval(start());', "entry function"),
         (entry + '; global uptr f() { return (uptr)&start; }', "entry function"),
         ('typedef void (*P)() [[abi("linux-start")]]; global void f(P p) { p(); }', "entry ABI"),
         ('[[abi("linux-start")]] global void start() { $::trap(); }', "managed noreturn"),
@@ -85,6 +86,21 @@ def diagnostics(flags):
     trap = {"x86_64": "ud2", "aarch64": "brk", "arm": ".inst 0xe7f000f0",
             "mips": "break", "powerpc": "trap", "riscv": "ebreak"}[arch]
     assert trap in Path("end.s").read_text().split("stop", 1)[1]
+
+    if arch == "arm":
+        # A live argument may occupy LR until it is stored for the call.
+        # There is no incoming LR save slot for the verifier to find.
+        params = ", ".join(["uptr"] * 14)
+        args = ", ".join(f"words[{i}]" for i in range(14))
+        Path("pressure.x").write_text(f"""
+global volatile uptr words[14];
+global void take({params});
+{entry} {{
+    take({args});
+    $::trap();
+}}
+""")
+        run(cc, *flags, "-O2", "-fcheck-machine-writes", "-c", "pressure.x", "-o", "pressure.o")
 
     if arch == "x86_64":
         # The contract also applies to a user model with another name.
