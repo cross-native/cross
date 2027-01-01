@@ -105,7 +105,9 @@ void MachineLowerer::preserve_hilo(machine::Function& function, std::size_t entr
         fold_pointer_offsets(function);
         machine::for_each_instruction(function, [&](const machine::Instruction& op) {
             if (atomic_hilo_operation(op))
-                diagnostics_.error(op.location, "the RSP has no scalar multiply, divide or remainder instruction");
+                diagnostics_.error(op.location, op.opcode == Opcode::Mul
+                    ? "RSP scalar multiply needs a free vector accumulator"
+                    : "the RSP has no scalar instruction for this product, division or remainder");
         });
         return;
     }

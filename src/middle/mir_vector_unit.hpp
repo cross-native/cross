@@ -43,6 +43,7 @@ void lower_packed_vectors(ManagedFunction& function, hir::Module& module, const 
                           const CompilerOptions& options);
 void pack_vector_constants(ManagedModule& module, hir::Module& hir, const Subtarget& target,
                            const CompilerOptions& options);
+bool packed_scalar_product(const Subtarget& target);
 bool packed_vector_unit(const Subtarget& target);
 bool vector_unit_instruction(const InstructionEntry& form);
 std::unique_ptr<VectorUnit> mmi_unit(VectorEmitter& emitter, ManagedFunction& function,

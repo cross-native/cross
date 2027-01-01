@@ -1011,6 +1011,7 @@ void split_vector_channels(ManagedFunction& function, hir::Module& module,
 void lower_packed_vectors(ManagedFunction& function, hir::Module& module, const Subtarget& target,
                           const CompilerOptions& options) {
     if (!std::ranges::any_of(function.values, [&](const ManagedValue& v) {
+            if (v.kind == K::Binary && v.binary == B::Multiply && packed_scalar_product(target)) return true;
             return fixed(module, v.type) && type_bits(module, v.type) == 128 &&
                 type_bits(module, *module.type(v.type).element) <= 32 &&
                 (v.kind == K::Binary || v.kind == K::Unary ||

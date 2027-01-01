@@ -176,3 +176,33 @@ for case in range(32):
     p = 320 + case % 16
     struct.pack_into('>II', data, 128, p, p if case < 16 else 640 + case % 16)
     check('lanes', case, data)
+
+code = build('''
+global void run() {
+    u32 x=*(u32 *)256, y=*(u32 *)260;
+    i16 a=*(i16 *)264, b=*(i16 *)266;
+    u16 c=*(u16 *)268, d=*(u16 *)270;
+    *(u32 *)1024=x*y;
+    *(i32 *)1028=a*b;
+    *(u32 *)1032=(u32)c*(u32)d;
+    *(i32 *)1036=a*d;
+    *(u16 *)1040=(u16)(x*c);
+    $::_break();
+}
+''')
+model('''
+static void reference(void) {
+    store(1024,word(256)*word(260));
+    store(1028,sample(264)*sample(266));
+    store(1032,half(268)*half(270));
+    store(1036,sample(264)*(int)half(270));
+    put(1040,word(256)*half(268));
+}
+''')
+for case in range(128):
+    data = bytearray(rng.randbytes(4096))
+    if case < 36:
+        edge = [0, 1, 32767, 32768, 65534, 65535]
+        a, b = edge[case//6], edge[case%6]
+        struct.pack_into('>8H', data, 256, a, b, b, a, a, b, a, b)
+    check('products', case, data)

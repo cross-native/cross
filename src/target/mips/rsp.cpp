@@ -89,8 +89,15 @@ public:
             return false;
         }
         if (v.kind == K::Call) carry_clear_ = false;
-        if (!vector(v.id)) return false;
         pending_ = live_[v.id.value];
+        if (packed_ && v.kind == K::Binary && v.binary == B::Multiply &&
+            m_.type(v.type).kind == hir::Type::Kind::Builtin && !is_floating(m_, v.type) &&
+            type_bits(m_, v.type) <= 32 && !(pending_ & accumulator)) {
+            const auto result = scalar_product(v);
+            out_.bind(v.id, 0, result);
+            return true;
+        }
+        if (!vector(v.id)) return false;
         if (packed_ && folded(v)) return true;
         const auto result = packed_ ? select(v) : narrow(v);
         if (!result) return false;
@@ -369,6 +376,74 @@ private:
         return issue(form, vec_, {a, b, out_.constant(word_, pick ? pick->selector : 0)});
     }
 
+    // A scalar product uses lane zero. For a word product, VMUDL
+    // seeds ACC_LO with the carry from the unsigned low halves.
+    // The two cross terms need only their low 16 bits, so either
+    // signedness gives the same result. VSAR bypasses saturation.
+    ValueId scalar_product(const ManagedValue& v) {
+        const auto part = [&](ValueId id) {
+            const auto& x = value(bits(id));
+            if (x.kind == K::Cast && (x.cast == C::SignExtend || x.cast == C::ZeroExtend) &&
+                type_bits(m_, value(x.operands[0]).type) <= 16) return x.cast;
+            return C::Reinterpret;
+        };
+        const auto a = v.operands[0], b = v.operands[1];
+        const auto left = part(a), right = part(b);
+        const bool pair = left != C::Reinterpret && right != C::Reinterpret;
+        const auto width = type_bits(m_, v.type);
+        const bool narrow = width <= 16 || std::ranges::all_of(uses_.uses(v.id), [&](auto use) {
+            if (!use.user) return false;
+            const auto& consumer = value(*use.user);
+            return consumer.kind == K::Cast && consumer.cast == C::Truncate && type_bits(m_, consumer.type) <= 16;
+        });
+        const auto count = out_.constant(word_, 16);
+        const auto transfer = [&](ValueId x) {
+            ManagedValue empty;
+            empty.kind = K::Undefined;
+            empty.type = vec_;
+            auto reg = out_.instruction(std::move(empty));
+            if (type_bits(m_, value(x).type) < 32) x = out_.cast(word_, x, C::ZeroExtend);
+            reg = issue(instruction("mtc2"), vec_, {x, reg, out_.constant(word_, 0)});
+            if (pair || narrow) return reg;
+            const auto high = out_.binary(B::ShiftRightLogical, word_, x, count);
+            return issue(instruction("mtc2"), vec_, {high, reg, out_.constant(word_, 2)});
+        };
+        const auto read = [&](ValueId reg) {
+            return issue(instruction("mfc2"), word_, {reg, out_.constant(word_, 0)});
+        };
+        const auto x = transfer(a);
+        const auto y = transfer(b);
+        ValueId lo, hi;
+        if (narrow) {
+            const auto product = alu("vmudn", x, y);
+            const auto result = read(product);
+            return width < 32 ? out_.cast(v.type, result, C::Truncate) : result;
+        }
+        if (pair && left == C::SignExtend && right == C::SignExtend) {
+            alu("vmudh", x, y);
+            lo = slice(9);
+            hi = slice(8);
+        } else if (pair && left != right) {
+            hi = left == C::SignExtend ? alu("vmudm", x, y) : alu("vmudm", y, x);
+            lo = slice(10);
+        } else {
+            lo = alu("vmudn", x, y);
+            hi = alu("vmudl", x, y);
+            if (!pair) {
+                const auto element = out_.constant(word_, 9);
+                const auto& add = instruction("vmadn");
+                issue(add, vec_, {x, y, element});
+                issue(add, vec_, {y, x, element});
+                hi = slice(10);
+            }
+        }
+        const auto low = read(lo);
+        const auto high = read(hi);
+        const auto masked = out_.binary(B::BitAnd, word_, low, out_.constant(word_, 65535));
+        const auto shifted = out_.binary(B::ShiftLeft, word_, high, count);
+        return out_.binary(B::BitOr, word_, masked, shifted);
+    }
+
     ValueId product(I op, ValueId a, ValueId b) {
         if (op == I::UnsignedMultiplyHigh) return alu("vmudl", a, b);
         alu("vmudh", a, b);
@@ -636,6 +711,10 @@ private:
     bool carry_clear_{};
 };
 } // namespace
+
+bool packed_scalar_product(const Subtarget& target) {
+    return target.has_feature(mips::Feature::Rsp);
+}
 
 std::unique_ptr<VectorUnit> rsp_unit(VectorEmitter& emitter, ManagedFunction& function,
                                      hir::Module& module, const Subtarget& target, bool packed) {

@@ -162,8 +162,10 @@ Load each file at byte zero of its memory, clear the rest of DMEM and
 start at PC zero. At the break the first word in DMEM is 126. The
 layout checks each 4096-byte bound including uninitialized objects.
 Set `$sp` to the top of reserved DMEM space before calling a function
-with a frame. A scalar product, quotient or remainder that still needs
-a multiply or divide instruction after optimization is an error.
+with a frame. Scalar multiplication up to 32 bits uses the vector
+accumulator when a product survives optimization. Keep it outside a
+sequence of built-ins with a running sum. Division and remainder that
+still need a divide instruction after optimization are errors.
 
 For a vector example, [the four-tap resampler](../test/target/mips/assembler/rsp_resample.x)
 uses two words at DMEM offset 16 for the initial 16.16 sample position
