@@ -1676,7 +1676,7 @@ void ManagedLowerer::lower_statement(const Statement& statement) {
                 failed_ = true;
                 return;
             }
-            const auto bits = type_bits(declaration.type);
+            const auto bits = type_bits(hir_, hir_.intern_type(declaration.type));
             const auto floating = is_floating(declaration.type);
             const bool valid_type = std::any_of(
                 modes->begin(), modes->end(),
