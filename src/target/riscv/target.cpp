@@ -183,6 +183,13 @@ TargetInfo make_target() {
         if (const auto cost = find_instruction_cost(cpu.target(), name)) return {*cost};
         return {};
     };
+    t.cost_model.select = [](const Subtarget& cpu, const SelectCostQuery& q) -> std::vector<InstructionCostId> {
+        if (!cpu.has_feature("zicond") || q.floating || q.bits > cpu.selected_integer_bits()) return {};
+        const auto zero = find_instruction_cost(cpu.target(), "czero.eqz");
+        const auto combine = find_instruction_cost(cpu.target(), "or");
+        if (!zero || !combine) return {};
+        return {*zero, *combine};
+    };
     t.elf_machine = riscv::em_riscv;
     return t;
 }

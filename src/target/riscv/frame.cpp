@@ -84,6 +84,19 @@ bool frame(native::FunctionLowering& lowering, bool& scratch) {
     const auto pad = p.body_alignment - p.entry_alignment;
     // Lay out the saved views below the integer variadic home. FLEN
     // can differ from both XLEN and the width preserved by the ABI.
+    const auto goal = lowering.options.optimize_for;
+    bool push = (goal == OptimizationGoal::Size || goal == OptimizationGoal::MinimumSize) &&
+        lowering.subtarget.has_feature("zcmp") && !home && !pad && !layout.has_frame_pointer &&
+        p.entry_alignment == 16 && !saves.empty() && saves.size() != 12 && saves.size() <= 13;
+    if (push) {
+        // The register list is ra followed by a prefix of s0-s11.
+        // The encoding for s10 includes s11 as well.
+        std::ranges::sort(saves, {}, [](auto slot) { return slot->saved_register->id; });
+        for (unsigned n = 0; n < saves.size(); ++n) {
+            const unsigned id = n == 0 ? ra : n < 3 ? 7 + n : 15 + n;
+            if (saves[n]->saved_register->id != id) push = false;
+        }
+    }
     unsigned saved = home ? home->size : 0;
     for (auto* slot : saves) {
         saved = aligned(saved + slot->size, slot->alignment);
@@ -113,6 +126,25 @@ bool frame(native::FunctionLowering& lowering, bool& scratch) {
         append(p.prologue, std::move(enter));
         append(p.epilogue, std::move(leave));
     };
+    if (push && size <= aligned(saved, 16) + 48) {
+        machine::FrameEffect e;
+        e.base = stack;
+        e.operation = F::Save;
+        e.update = machine::FrameUpdate::BeforeMemory;
+        e.stack_delta = -static_cast<int>(size);
+        for (auto* slot : saves) {
+            const auto offset = static_cast<int>(size) + *slot->frame_offset;
+            slot->frame_offset = offset;
+            e.transfers.push_back({*slot->saved_register, offset, slot->id});
+        }
+        auto exit = e;
+        exit.operation = F::Restore;
+        exit.update = machine::FrameUpdate::AfterMemory;
+        exit.stack_delta = static_cast<int>(size);
+        pair(e, exit);
+        layout.finalized = true;
+        return true;
+    }
     if (size) {
         machine::FrameEffect e;
         e.base = stack;
@@ -246,6 +278,17 @@ bool plan_frame(native::FunctionLowering& lowering, bool& scratch) {
 
 void final_words(machine::Function& f, const native::TargetFacts& facts, bool debug, Diagnostics& d) {
     Words(f, facts, debug, d).run();
+    for (auto& block : f.blocks) {
+        auto& code = block.instructions;
+        for (std::size_t n = 1; n < code.size(); ++n) {
+            auto& pop = code[n - 1];
+            if (code[n].opcode == Opcode::Ret && pop.frame_effect &&
+                pop.frame_effect->update == machine::FrameUpdate::AfterMemory) {
+                pop.opcode = Opcode::PopRet;
+                code[n].opcode = Opcode::None;
+            }
+        }
+    }
 }
 
 } // namespace cross::riscv

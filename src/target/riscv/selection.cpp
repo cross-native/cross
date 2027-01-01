@@ -372,16 +372,31 @@ private:
         }
     }
     void choose(Id id, std::initializer_list<Choice> choices) override {
-        const auto bit = temp();
-        boolean(bit, condition(id));
-        const auto mask = calc(Op::Sub, zero(), bit);
+        const auto test = condition(id);
+        const bool direct = has("zicond") && (test.test == Eq || test.test == Ne) && is_zero_register(test.right);
+        const auto bit = direct ? test.left : temp();
+        if (!direct) boolean(bit, test);
+        std::optional<Register> mask;
         for (const auto& c : choices) {
+            auto yes = c.truth, no = c.falsity;
+            if (direct && test.test == Eq) std::swap(yes, no);
             if (floating_register(c.to)) {
-                define(Op::FloatSelect, c.to, {bit, c.truth, c.falsity});
+                define(Op::FloatSelect, c.to, {bit, yes, no});
                 continue;
             }
+            if (has("zicond")) {
+                if (is_zero_register(no)) define(Op::CzeroEqz, c.to, {yes, bit});
+                else if (is_zero_register(yes)) define(Op::CzeroNez, c.to, {no, bit});
+                else {
+                    const auto a = calc(Op::CzeroEqz, yes, bit);
+                    const auto b = calc(Op::CzeroNez, no, bit);
+                    define(Op::Or, c.to, {a, b});
+                }
+                continue;
+            }
+            if (!mask) mask = calc(Op::Sub, zero(), bit);
             const auto delta = calc(Op::Xor, c.truth, c.falsity);
-            const auto selected = calc(Op::And, delta, mask);
+            const auto selected = calc(Op::And, delta, *mask);
             define(Op::Xor, c.to, {selected, c.falsity});
         }
     }
@@ -430,12 +445,23 @@ private:
             thread_local_address(r, id);
             return Address::at(r, offset);
         }
-        symbol_address(r, {obj.link_symbol, offset, false, id}, obj.fixed_address);
+        machine::SymbolOperand symbol{obj.link_symbol, offset, false, id};
+        if (!obj.fixed_address && options_.combine_addresses && !options_.position_independent &&
+            options_.code_model == CodeModel::Small) {
+            define(Op::High, r, {}).operands.push_back(symbol);
+            return Address::low(r, std::move(symbol));
+        }
+        symbol_address(r, std::move(symbol), obj.fixed_address);
         return Address::at(r);
     }
     Register address_register(const Address& a) override {
         if (a.kind == Address::Kind::Slot) return slot_address(a.slot, static_cast<int>(a.offset));
         if (a.kind == Address::Kind::Indexed) return calc(Op::Add, a.base, a.index);
+        if (a.kind == Address::Kind::Symbol) {
+            const auto r = temp();
+            define(Op::Low, r, {a.base}).operands.push_back(a.symbol);
+            return r;
+        }
         if (!a.offset) return a.base;
         if (fits(a.offset)) return unary(Op::Addi, a.base, static_cast<std::uint64_t>(a.offset));
         const auto n = constant(word_bits_, static_cast<std::uint64_t>(a.offset));
@@ -443,7 +469,8 @@ private:
     }
     Address advanced(const Address& a, std::int64_t delta, unsigned) override {
         if (a.kind == Address::Kind::Slot) return Address::in_slot(a.slot, a.offset + delta);
-        if (a.kind == Address::Kind::Indexed) return Address::at(address_register(a), delta);
+        if (a.kind == Address::Kind::Indexed || a.kind == Address::Kind::Symbol)
+            return Address::at(address_register(a), delta);
         return Address::at(a.base, a.offset + delta);
     }
     Address address_of(Id id, unsigned) override {
@@ -497,7 +524,8 @@ private:
         if (a.kind == Address::Kind::Indexed || !fits(a.offset)) a = Address::at(address_register(a));
         i.uses.push_back(a.base);
         i.operands.push_back(register_operand(a.base));
-        i.operands.push_back(immediate_operand(static_cast<std::uint64_t>(a.offset), true));
+        if (a.kind == Address::Kind::Symbol) i.operands.push_back(a.symbol);
+        else i.operands.push_back(immediate_operand(static_cast<std::uint64_t>(a.offset), true));
     }
     // load_bytes and store split unaligned floating accesses themselves.
     bool floating_piece(const ValuePiece& piece, unsigned) const override {

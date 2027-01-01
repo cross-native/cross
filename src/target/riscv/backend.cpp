@@ -85,10 +85,19 @@ private:
         policy.is_phi = [](const auto& i) { return i.opcode == Opcode::Phi; };
         policy.constraints = constraints;
         if (options.rematerialize) policy.is_rematerializable = [](const auto& i) {
-            return i.opcode == Opcode::Constant || i.opcode == Opcode::Address;
+            return i.opcode == Opcode::Constant || i.opcode == Opcode::Address || i.opcode == Opcode::High;
         };
         native::place_implicit_defs(f, policy.is_phi);
         if (!allocate(lowering, policy)) return {};
+        if (options.machine_cse && options.register_allocation && !lowering.entity.naked && !f.calls_returns_twice)
+            (void)native::reuse_held_constants(f, {
+                [](const auto& i) { return i.opcode == Opcode::Constant || i.opcode == Opcode::High ||
+                                           i.opcode == Opcode::Address || i.opcode == Opcode::StackAddress; },
+                policy.is_phi,
+                [&](machine::Register r, const auto& visit) {
+                    if (r.kind == machine::RegisterKind::Physical) visit(r.id);
+                    else if (const auto id = machine::storage_register(f, r.id)) visit(id->value);
+                }});
         return lowering.module.address_bits;
     }
 

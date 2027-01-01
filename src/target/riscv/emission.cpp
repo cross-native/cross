@@ -250,6 +250,8 @@ private:
         }
         case Opcode::Constant: line("li " + dest() + "," + arg(0)); return;
         case Opcode::Address: address(dest(), arg(0)); return;
+        case Opcode::High: line("lui " + dest() + ",%hi(" + arg(0) + ")"); return;
+        case Opcode::Low: line("addi " + dest() + "," + arg(0) + ",%lo(" + arg(1) + ")"); return;
         case Opcode::LocalTLS:
             line("lui " + dest() + ",%tprel_hi(" + arg(0) + ")");
             line("add " + dest() + "," + dest() + ",tp,%tprel_add(" + arg(0) + ")");
@@ -302,7 +304,9 @@ private:
         }
         if (memory(op)) {
             const unsigned n = i.may_store ? 1 : 0;
-            line(text + " " + (n ? arg(0) : dest()) + "," + arg(n + 1) + "(" + arg(n) + ")");
+            const auto offset = std::holds_alternative<machine::SymbolOperand>(i.operands[n + 1]) ?
+                "%lo(" + arg(n + 1) + ")" : arg(n + 1);
+            line(text + " " + (n ? arg(0) : dest()) + "," + offset + "(" + arg(n) + ")");
         } else {
             text += " " + dest();
             for (const auto& a : i.operands) text += "," + operand(a);
@@ -328,7 +332,13 @@ private:
         using F = machine::FrameOperation;
         const auto& e = *i.frame_effect;
         auto r = reg_name(e.base.id);
-        if (e.operation == F::CopyBase) {
+        if (e.update != machine::FrameUpdate::None) {
+            std::string list = "{ra";
+            if (e.transfers.size() >= 2) list += ",s0";
+            if (e.transfers.size() >= 3) list += "-" + reg_name(e.transfers.back().reg.id);
+            const auto op = e.operation == F::Save ? "cm.push " : i.opcode == Opcode::PopRet ? "cm.popret " : "cm.pop ";
+            line(op + list + "}," + std::to_string(e.stack_delta));
+        } else if (e.operation == F::CopyBase) {
             line("mv " + reg_name(e.destination->id) + "," + r);
         } else if (e.operation == F::AdjustStack) {
             const auto delta = std::to_string(e.stack_delta);

@@ -3,6 +3,7 @@
 #include "target/riscv/machine.hpp"
 #include "target/riscv/registers.hpp"
 
+#include <algorithm>
 #include <charconv>
 
 namespace cross::riscv {
@@ -59,6 +60,11 @@ native::RegisterFile registers(const Subtarget& cpu, const CompilerOptions& opti
         gprs.order.push_back({static_cast<std::uint16_t>(i)});
         if (i < 8 || (i >= 10 && i <= 17) || i >= 28) tails.insert(i);
     }
+    const bool compact = cpu.has_feature("zca") &&
+        (options.optimize_for == OptimizationGoal::Size || options.optimize_for == OptimizationGoal::MinimumSize);
+    if (compact) std::stable_partition(gprs.order.begin(), gprs.order.end(), [](auto r) {
+        return r.first >= 8 && r.first <= 15;
+    });
     file.class_rules.push_back({machine::VirtualRegisterClass::Integer, 1, bits, 0});
     if (cpu.has_feature("f")) {
         const std::uint16_t width = cpu.has_feature("d") ? 64 : 32;
@@ -67,6 +73,9 @@ native::RegisterFile registers(const Subtarget& cpu, const CompilerOptions& opti
             file.units[i].bits = width;
             fprs.order.push_back({static_cast<std::uint16_t>(i)});
         }
+        if (compact) std::stable_partition(fprs.order.begin(), fprs.order.end(), [](auto r) {
+            return r.first >= 40 && r.first <= 47;
+        });
         file.class_rules.push_back({machine::VirtualRegisterClass::Floating, 32, width, 1});
     }
     return file;

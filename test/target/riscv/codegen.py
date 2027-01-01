@@ -55,6 +55,26 @@ for spelling in (["t0", "t1", "t2"], ["x5", "x6", "x7"]):
     run(cc, *target, "-O2", *["-ffixed-" + name for name in spelling], "-S",
         root / "frame_scratch.x", "-o", spelling[0] + ".s")
 assert Path("x5.s").read_text() == Path("t0.s").read_text()
+short = ["-target", f"riscv{bits}-unknown-elf", f"-march=rv{bits}imac_zicond_zcmp"]
+run(assembler, *short, "start.s", "-o", "start.o")
+for level in ("-O2", "-Os", "-Oz"):
+    run(cc, *short, level, "-g", "-fcheck-machine-writes", "-fno-ipa-ra", "-S",
+        root / "short.x", "-o", "short.s")
+    text = Path("short.s").read_text()
+    assert "%lo(word)(" in text
+    if level == "-O2":
+        assert "czero.eqz" in text and "czero.nez" in text
+    else:
+        assert "cm.push {ra,s0" in text and "cm.popret " in text
+    run(assembler, *short, "short.s", "-o", "short.o")
+    run(ld, "-e", "_start", "start.o", "short.o", "-o", "short")
+    if qemu:
+        cpu = f"rv{bits},d=false,zcd=false,zcmp=true,zicond=true"
+        result = subprocess.run([qemu, "-cpu", cpu, "./short"], capture_output=True, timeout=30)
+        if b"Property" not in result.stderr:
+            result.check_returncode()
+run(assembler, *target, "start.s", "-o", "start.o")
+
 # Force an alternate frame temporary, then leave no preserved color for
 # the indirect function pointer live across the calls that use it.
 preserved = [8, 9, *range(18, 28)]
