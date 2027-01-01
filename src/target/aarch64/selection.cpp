@@ -256,7 +256,7 @@ private:
         }
         // A wider SIMD carrier spaces the lanes evenly. Widen or
         // narrow one power of two at a time, keeping only low lanes.
-        const unsigned steps = std::countr_zero(64U / shape->bits);
+        const auto steps = static_cast<unsigned>(std::countr_zero(64U / shape->bits));
         for (unsigned i = 0; i < steps; ++i) {
             const auto view = shape->arrangement() + (outgoing ? 2 * i + 3 : 2 * (steps - i - 1));
             const auto next = i + 1 == steps ? to : new_floating(128);

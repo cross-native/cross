@@ -37,6 +37,7 @@ MachineLiveness compute_liveness(const machine::Function& function, std::size_t 
         result.block_indices.emplace(function.blocks[b].id.value, b);
         result.blocks.emplace_back();
         auto& live = result.blocks.back();
+        live.call_inputs = include_call_inputs;
         // Spill rewriting interleaves new temporaries with the original
         // definitions. Avoid inserting each into the middle of a long list.
         const auto& instructions = function.blocks[b].instructions;
@@ -152,7 +153,8 @@ MachineLiveness virtual_liveness(const machine::Function& function,
 }
 
 MachineLiveness unit_liveness(const machine::Function& function, std::size_t units,
-    const InstructionPredicate& is_phi, bool include_assignments, machine::TargetOpcodeId debug_anchor) {
+    const InstructionPredicate& is_phi, bool include_assignments, machine::TargetOpcodeId debug_anchor,
+    bool include_call_inputs) {
     return compute_liveness(function, units,
         [&](machine::Register reg) -> std::optional<std::size_t> {
             if (reg.kind == machine::RegisterKind::Physical) return reg.id;
@@ -160,7 +162,7 @@ MachineLiveness unit_liveness(const machine::Function& function, std::size_t uni
                 if (auto assigned = machine::storage_register(function, reg.id)) return assigned->value;
             }
             return std::nullopt;
-        }, is_phi, false, false, debug_anchor);
+        }, is_phi, include_call_inputs, false, debug_anchor);
 }
 
 void walk_liveness(const machine::Block& block, const BlockLiveness& live,
@@ -177,6 +179,8 @@ void walk_liveness(const machine::Block& block, const BlockLiveness& live,
         if (!is_phi(instruction)) {
             for (auto use : instruction.uses) if (auto id = identity(use)) before.insert(*id);
         }
+        if (live.call_inputs)
+            for (auto use : instruction.live_across_call) if (auto id = identity(use)) before.insert(*id);
         visit(i, before, after);
         std::swap(after, before);
     }

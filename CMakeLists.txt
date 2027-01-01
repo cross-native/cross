@@ -19492,6 +19492,7 @@ if(BUILD_TESTING)
     endforeach()
     add_native_matrix_runtime(held_constants held-constants middle "middle;feature.optimization;feature.register-allocation")
     add_native_matrix_runtime(held_constants held-constants middle "middle;feature.optimization;feature.register-allocation" -Os)
+    add_native_matrix_runtime(stored_constants stored-constants middle "middle;feature.optimization;feature.register-allocation" O1)
     add_native_matrix_runtime(rare_paths rare-paths middle "middle;feature.optimization;feature.profile"
         "-fprofile-sample-use=${CMAKE_SOURCE_DIR}/test/middle/rare_paths.prof")
     add_native_matrix_runtime(merged_copies merged-copies middle "middle;feature.optimization;feature.register-allocation")

@@ -121,6 +121,7 @@ using LivenessIdentity = std::function<std::optional<std::size_t>(machine::Regis
 
 struct BlockLiveness {
     LiveSet uses, defs, in, out;
+    bool call_inputs{};
 };
 
 struct MachineLiveness {
@@ -134,7 +135,8 @@ struct MachineLiveness {
 
 // PHI operands are (predecessor, register) pairs. Their reads occur only on
 // that predecessor edge, and PHI definitions occur together at block entry.
-// Late rewrites can also count the allocator's call-split inputs as reads.
+// Late rewrites can also count the allocator's call-split inputs as reads,
+// which keeps their registers live across a call until its saves exist.
 [[nodiscard]] MachineLiveness compute_liveness(const machine::Function& function,
     std::size_t identities, const LivenessIdentity& identity, const InstructionPredicate& is_phi,
     bool include_call_inputs = false, bool debug_copies = false, machine::TargetOpcodeId debug_anchor = {},
@@ -143,7 +145,7 @@ struct MachineLiveness {
     const InstructionPredicate& is_phi, bool debug_copies = false);
 [[nodiscard]] MachineLiveness unit_liveness(const machine::Function& function,
     std::size_t units, const InstructionPredicate& is_phi, bool include_assignments = false,
-    machine::TargetOpcodeId debug_anchor = {});
+    machine::TargetOpcodeId debug_anchor = {}, bool include_call_inputs = false);
 
 // Walk a block backwards; visit receives the sets before and after each
 // instruction. This avoids retaining one dense set per program point.

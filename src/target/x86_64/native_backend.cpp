@@ -1177,9 +1177,9 @@ public:
                 // and checks the selected stack operands and ABI depths.
                 if (reg.kind == machine::RegisterKind::Physical && reg.mode.bits == 80) return;
                 const auto* view = canonical_storage_view({static_cast<std::uint32_t>(*id)});
-                diagnostics_.error(locations_[next_ - 1], "expansion of '" +
-                    std::string(opcode_name(names_[next_ - 1])) + "' overwrites the live register " +
-                    std::string(view->name));
+                const auto name = opcode_name(names_[next_ - 1]);
+                diagnostics_.error(locations_[next_ - 1], "expansion of '" + std::string(name.empty() ? "call" : name) +
+                    "' overwrites the live register " + std::string(view->name));
             };
             std::ranges::for_each(code[mark_].defs, check);
             std::ranges::for_each(code[mark_].clobbers, check);
@@ -22212,7 +22212,7 @@ private:
         };
         const auto uses = allocated_value_reads(current_);
 
-        auto live = native::unit_liveness(current_, flags_storage.value + 1, phi_instruction, true);
+        auto live = native::unit_liveness(current_, flags_storage.value + 1, phi_instruction, true, {}, true);
         bool changed = false;
         for (auto& tested : current_.blocks) {
             if (tested.predecessors.size() < 2 || tested.instructions.empty() ||
@@ -22345,7 +22345,7 @@ private:
                     }
                 }
                 changed = true;
-                live = native::unit_liveness(current_, flags_storage.value + 1, phi_instruction, true);
+                live = native::unit_liveness(current_, flags_storage.value + 1, phi_instruction, true, {}, true);
             }
         }
         if (changed) schedule_block_layout();
@@ -26283,7 +26283,7 @@ private:
         const bool narrow_stores = immediate_stores && options_.peephole2 &&
             subtarget_.has_instruction(Instruction::Movl) && subtarget_.latency(Instruction::Movl) != 0;
         const auto live = immediate_stores
-            ? native::unit_liveness(current_, flags_storage.value + 1, phi_instruction, true)
+            ? native::unit_liveness(current_, flags_storage.value + 1, phi_instruction, true, {}, true)
             : native::MachineLiveness{};
         const auto unit = [&](auto reg) { return register_unit(current_, reg); };
         for (auto& block : current_.blocks) {
