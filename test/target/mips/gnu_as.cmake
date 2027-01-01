@@ -19,6 +19,9 @@ get_filename_component(output_directory "${OUTPUT}" DIRECTORY)
 file(MAKE_DIRECTORY "${output_directory}")
 
 find_program(GNU_AS NAMES mips64-elf-as)
+# The embedded tools may only support o32 and n64.
+find_program(N32_AS NAMES mips64-linux-gnuabi64-as mips-linux-gnu-as)
+find_program(N32_OBJDUMP NAMES mips64-linux-gnuabi64-objdump mips-linux-gnu-objdump)
 find_program(GNU_OBJDUMP NAMES mips64-elf-objdump)
 find_program(LLVM_READOBJ NAMES llvm-readobj)
 if(NOT GNU_AS OR NOT GNU_OBJDUMP OR NOT LLVM_READOBJ)
@@ -50,7 +53,6 @@ foreach(line IN LISTS lines)
     if(line MATCHES "^([^ ]+)  target: (mips[^ ]*)  ")
         set(current "${CMAKE_MATCH_1}")
         list(APPEND profiles "${current}")
-        set(triple_${current} "${CMAKE_MATCH_2}")
         set(arch_${current} mips1)
     elseif(line MATCHES "^[^ ]")
         set(current "")
@@ -71,7 +73,7 @@ endif()
 # The instruction words of each code section, as "section: words" lines.
 function(code_words object result)
     execute_process(
-        COMMAND "${GNU_OBJDUMP}" -d -M gpr-names=numeric,fpr-names=numeric
+        COMMAND "${objdump}" -d -M gpr-names=numeric,fpr-names=numeric
                 "${object}"
         RESULT_VARIABLE status OUTPUT_VARIABLE text ERROR_VARIABLE error)
     if(NOT status EQUAL 0)
@@ -92,7 +94,7 @@ endfunction()
 
 # The $gp-relative relocations, as "section: offset type symbol" lines.
 function(gp_relocations object result)
-    execute_process(COMMAND "${GNU_OBJDUMP}" -r "${object}"
+    execute_process(COMMAND "${objdump}" -r "${object}"
         RESULT_VARIABLE status OUTPUT_VARIABLE text ERROR_VARIABLE error)
     if(NOT status EQUAL 0)
         message(FATAL_ERROR "cannot read the relocations of ${object}\n${error}")
@@ -117,12 +119,6 @@ else()
 endif()
 set(compared 0)
 foreach(profile IN LISTS profiles)
-    set(triple "${triple_${profile}}")
-    if(triple MATCHES "^mips(64)?el-|^mipsallegrexel-")
-        set(endian -EL)
-    else()
-        set(endian -EB)
-    endif()
     foreach(source IN LISTS SOURCES)
         get_filename_component(stem "${source}" NAME_WE)
         foreach(variant IN LISTS variants)
@@ -141,7 +137,22 @@ foreach(profile IN LISTS profiles)
             execute_process(
                 COMMAND "${LLVM_READOBJ}" --file-headers "${base}.cross.o"
                 RESULT_VARIABLE status OUTPUT_VARIABLE header)
-            if(header MATCHES "Class: 64-bit")
+            set(assembler "${GNU_AS}")
+            set(objdump "${GNU_OBJDUMP}")
+            set(endian -EB)
+            if(header MATCHES "DataEncoding: LittleEndian")
+                set(endian -EL)
+            endif()
+            if(header MATCHES "EF_MIPS_ABI2")
+                if(NOT N32_AS OR NOT N32_OBJDUMP)
+                    message(STATUS "skipping ${profile} GNU as comparison without n32 tools")
+                    continue()
+                endif()
+                set(assembler "${N32_AS}")
+                set(objdump "${N32_OBJDUMP}")
+                # Linux GAS pads code sections to 16 bytes by default.
+                set(abi -mabi=n32 -no-pad-sections)
+            elseif(header MATCHES "Class: 64-bit")
                 set(abi -mabi=64)
             elseif(header MATCHES "EF_MIPS_ABI_EABI32")
                 set(abi -mabi=eabi -mgp32)
@@ -149,7 +160,7 @@ foreach(profile IN LISTS profiles)
                 set(abi -mabi=32)
             endif()
             execute_process(
-                COMMAND "${GNU_AS}" ${endian} -march=${arch_${profile}} ${abi}
+                COMMAND "${assembler}" ${endian} -march=${arch_${profile}} ${abi}
                         --fatal-warnings "${base}.s" -o "${base}.gnu.o"
                 RESULT_VARIABLE status
                 OUTPUT_VARIABLE stdout

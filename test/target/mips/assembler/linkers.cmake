@@ -13,6 +13,8 @@ foreach(required CC SOURCES OUTPUT)
     endif()
 endforeach()
 find_program(GNU_LD NAMES mips64-elf-ld)
+find_program(N32_LD NAMES mips64-linux-gnuabi64-ld mips-linux-gnu-ld)
+find_program(N32_OBJDUMP NAMES mips64-linux-gnuabi64-objdump mips-linux-gnu-objdump)
 find_program(GNU_OBJDUMP NAMES mips64-elf-objdump)
 find_program(LLD NAMES ld.lld)
 find_program(LLVM_READOBJ NAMES llvm-readobj)
@@ -69,23 +71,34 @@ foreach(profile IN LISTS profiles)
         # The embedded GNU ld has one ELF32 emulation and selects ELF64 by
         # output format.
         set(gnu_format "")
-        if(class EQUAL 64)
+        set(gnu_ld "${GNU_LD}")
+        set(objdump "${GNU_OBJDUMP}")
+        if(header MATCHES "EF_MIPS_ABI2")
+            string(APPEND emulation n32)
+            set(gnu_format -m ${emulation})
+            set(gnu_ld "${N32_LD}")
+            set(objdump "${N32_OBJDUMP}")
+        elseif(class EQUAL 64)
             if(order STREQUAL "b")
                 set(gnu_format --oformat=elf64-bigmips)
             else()
                 set(gnu_format --oformat=elf64-littlemips)
             endif()
         endif()
-        run_checked("GNU ld -r ${profile} ${stem}" "${GNU_LD}" ${endian} ${gnu_format} -r
-                    "${base}.o" -o "${base}.gnu-r.o")
         run_checked("LLD -r ${profile} ${stem}" "${LLD}" -m ${emulation} -r "${base}.o"
                     -o "${base}.lld-r.o")
-        run_checked("GNU ld ${profile} ${stem}" "${GNU_LD}" ${endian} ${gnu_format}
-                    -Ttext=0x80010000 -e 0x80010000 --no-warn-rwx-segments "${base}.o"
-                    -o "${base}.gnu.elf")
         run_checked("LLD ${profile} ${stem}" "${LLD}" -m ${emulation} -Ttext=0x80010000
                     -e 0x80010000 "${base}.o" -o "${base}.lld.elf")
-        run_checked("GNU objdump ${profile} ${stem}" "${GNU_OBJDUMP}" -d -z "${base}.o")
+        if(NOT gnu_ld OR NOT objdump)
+            message(STATUS "skipping ${profile} GNU ld comparison without n32 tools")
+            continue()
+        endif()
+        run_checked("GNU ld -r ${profile} ${stem}" "${gnu_ld}" ${endian} ${gnu_format} -r
+                    "${base}.o" -o "${base}.gnu-r.o")
+        run_checked("GNU ld ${profile} ${stem}" "${gnu_ld}" ${endian} ${gnu_format}
+                    -Ttext=0x80010000 -e 0x80010000 --no-warn-rwx-segments "${base}.o"
+                    -o "${base}.gnu.elf")
+        run_checked("GNU objdump ${profile} ${stem}" "${objdump}" -d -z "${base}.o")
         string(REGEX MATCHALL "\n *[0-9a-f]+:\t[0-9a-f]+ " words "${stdout}")
         list(LENGTH words disassembled)
         execute_process(COMMAND "${LLVM_READELF}" -S --wide "${base}.o" OUTPUT_VARIABLE sections)
