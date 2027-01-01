@@ -2271,12 +2271,10 @@ bool MipsTarget::parse_operand(Assembler& as, Cursor& cursor, const ModelInstruc
         auto probe = cursor;
         probe.consume("$");
         if (const auto name = probe.identifier()) {
-            const auto& names = subtarget_.operand_names();
-            const auto found = names.find(operand.type_name + "." + lower(*name));
-            if (found != names.end() && found->second <= operand.type.maximum &&
-                found->second >= operand.type.minimum) {
+            const auto number = subtarget_.operand_value(operand.type_name, lower(*name));
+            if (number && *number <= operand.type.maximum && *number >= operand.type.minimum) {
                 cursor.set_position(probe.position());
-                value.value = found->second;
+                value.value = *number;
                 return true;
             }
         }

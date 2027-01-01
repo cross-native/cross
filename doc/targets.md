@@ -47,6 +47,10 @@ it defines no convention.
 
 Machine instruction calls return `void` and write results through output
 operands. Using a call as a number or comparing it is an error.
+On any target, an immediate operand can use a string literal if the
+selected CPU lists that name for the operand's type in
+[`operand_names`](models.md#cpu-entries). The same range checks apply
+as for an integer literal.
 
 For [variadic arguments](language.md#functions-and-parameters), use
 `$::variadic_next(ap, T)` to read the next promoted value and advance
@@ -2614,15 +2618,17 @@ System instructions include `$::_ecall()`, `$::_ebreak()`,
 call's registers and declare its clobbers according to the execution
 environment. The model reads `a0` through `a7` and `t0` and writes
 `a0`, `a1` and memory. Use `$::_fence("rw", "iorw")` to order memory reads and
-writes before all four access classes. Each mask accepts a string of
-`i`, `o`, `r`, `w` or an integer from 0 through 15.
+writes before all four access classes. Use a nonempty subset of
+`iorw` in that order, or an integer from 0 through 15.
 
 With Zicsr, `$::_csrrw`, `$::_csrrs` and `$::_csrrc` take a destination,
 a CSR name or 12-bit number, and a source register. The forms ending
 in `i` take a five-bit immediate in place of the source register.
 For example, machine-mode code can read its hart ID with
-`$::_csrrsi(id, "mhartid", 0)`. Privilege checks remain the
-program's responsibility.
+`$::_csrrsi(id, "mhartid", 0)`. The assembler and built-ins share
+the CSR and fence names from the selected CPU. A CPU derived from
+`generic-rv64` can add `"csr.lights=1984"` to `operand_names` for a
+device CSR. Privilege checks remain the program's responsibility.
 
 A `[[interrupt("machine")]]` or `[[interrupt("supervisor")]]` handler
 takes no arguments and returns `void`. The compiler saves registers

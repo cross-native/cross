@@ -180,6 +180,44 @@ for token in ("fence rw,iorw", "ecall", "ebreak", "wfi", "csrrci", ".cfi_signal_
     assert token in text, token
 assert text.count("\tmret\n") == 2 and text.count("\tsret\n") == 2
 run(assembler, *flags, "system.s", "-o", "system.o")
+# The architecture CPU supplies both inherited and local operand names.
+# The same spelling can denote different fields in one instruction.
+Path("board.xm").write_text(f"""cpu "board" {{
+    architecture = "riscv";
+    inherits = "generic-rv{bits}";
+    operand_names = ["csr.lights=1984", "u5.lights=3", "csr.toolarge=4096", "u6.half=32",
+                     "fence.rw=12", "fence.both=3"];
+}}
+""")
+board = [*flags[:2], "--model=board.xm", "-march=board"]
+for csr, mask in (("lights", "lights"), ("1984", "3")):
+    Path("board.s").write_text(f".text\ncsrrsi a0,{csr},{mask}\ncsrrs a0,mhartid,zero\n")
+    run(assembler, *board, "board.s", "-o", csr + ".o")
+assert Path("lights.o").read_bytes() == Path("1984.o").read_bytes()
+Path("board.s").write_text(".text\ncsrrsi a0,toolarge,0\n")
+assert subprocess.run([assembler, *board, "board.s", "-o", "bad.o"], capture_output=True).returncode > 0
+
+Path("board.s").write_text(".text\nslli a0,a0,half\n")
+shift = subprocess.run([assembler, *board, "board.s", "-o", "shift.o"], capture_output=True)
+assert (shift.returncode == 0) == (bits == "64"), shift.stderr
+
+Path("board.x").write_text('global void order() { $::_fence(3, "rw"); }')
+run(cc, *board, "-S", "board.x", "-o", "board.s")
+assert "fence both,io" in Path("board.s").read_text()
+run(assembler, *board, "board.s", "-o", "board.o")
+
+reader = 'global uptr read() { uptr x; $::_csrrsi(x, "%s", "lights"); return x; }'
+Path("board.x").write_text(reader % "lights")
+run(cc, *board, "-S", "board.x", "-o", "board.s")
+assert ",1984,3" in Path("board.s").read_text()
+for name in ("light", "toolarge", "mhartdi"):
+    Path("board.x").write_text(reader % name)
+    result = subprocess.run([cc, *board, "-S", "board.x"], capture_output=True, text=True)
+    assert result.returncode > 0, name
+    if name != "toolarge":
+        guess = "lights" if name == "light" else "mhartid"
+        assert "operand type 'csr'" in result.stderr and f"did you mean '{guess}'?" in result.stderr, result.stderr
+
 # Exercise the save and restore sequences in user mode. Replace only
 # the privileged returns, so a normal call can simulate trap entry.
 Path("stub.s").write_text(text.replace("\tmret\n", "\tret\n").replace("\tsret\n", "\tret\n"))

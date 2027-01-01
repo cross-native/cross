@@ -175,6 +175,22 @@ private:
         } else line("mv sp," + a);
         line("mv " + to + "," + a);
     }
+    std::string fence_operand(std::uint64_t mask) const {
+        // Prefer the standard spelling when a derived CPU adds an alias.
+        const auto& tables = subtarget_.operand_names();
+        for (auto table = tables.rbegin(); table != tables.rend(); ++table) {
+            std::string_view best;
+            for (const auto& [key, value] : **table) {
+                if (value != mask || !key.starts_with("fence.")) continue;
+                const auto name = std::string_view(key).substr(6);
+                if ((best.empty() || name < best) && subtarget_.operand_value("fence", name) == mask)
+                    best = name;
+            }
+            if (!best.empty()) return std::string(best);
+        }
+        return std::to_string(mask);
+    }
+
     void atomic(const Instruction& i) {
         using A = mir::AtomicOperation;
         using B = mir::BinaryOperation;
@@ -268,7 +284,11 @@ private:
         case Opcode::Label: out_ << arg(0) << ":\n"; return;
         case Opcode::StackAllocate: allocation(i); return;
         case Opcode::SoftMultiply: case Opcode::SoftDivide: software(i); return;
-        case Opcode::Fence: line("fence rw,rw"); return;
+        case Opcode::Fence: {
+            const auto rw = fence_operand(3);
+            line("fence " + rw + "," + rw);
+            return;
+        }
         case Opcode::Atomic: atomic(i); return;
         case Opcode::FloatSelect: {
             const auto done = label();
@@ -347,12 +367,8 @@ private:
             text = form.assembly_mnemonic;
             for (unsigned n = 1; n < i.operands.size(); ++n) {
                 text += n == 1 ? " " : ",";
-                if (form.assembly_mnemonic == "fence") {
-                    const auto mask = std::get<machine::ImmediateOperand>(i.operands[n]).value;
-                    if (!mask) text += "0";
-                    for (unsigned bit = 4; bit; --bit)
-                        if (mask & (1U << (bit - 1))) text += "wroi"[bit - 1];
-                } else text += arg(n);
+                text += form.assembly_mnemonic == "fence"
+                    ? fence_operand(std::get<machine::ImmediateOperand>(i.operands[n]).value) : arg(n);
             }
             line(text, false);
             return;

@@ -5123,11 +5123,13 @@ static ResolvedCpu resolve_cpu_properties(const ModelRegistry& registry, const C
         append_set_members(result.features, *item.features);
     };
     collect(collect, entry);
+    for (const auto& [cpu, depth] : graph) {
+        if (!cpu->operand_names.empty()) result.operand_names.push_back(&cpu->operand_names);
+    }
     // Other values come from the nearest entry that sets them, and loading
     // rejected nearest entries that disagree, so deeper entries apply first.
     for (auto item = graph.rbegin(); item != graph.rend(); ++item) {
         const auto& cpu = *item->first;
-        for (const auto& [name, number] : cpu.operand_names) result.operand_names[name] = number;
         for (const auto& [name, stage] : cpu.hazard_stages) result.hazard_stages[name] = stage;
         if (cpu.schedule) result.schedule = *cpu.schedule;
         if (cpu.issue_width) result.issue_width = *cpu.issue_width;

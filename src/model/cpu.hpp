@@ -7,8 +7,11 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <unordered_map>
 
 namespace cross {
+
+using OperandNames = std::unordered_map<std::string, unsigned>;
 
 enum class CacheKind { Instruction, Data, Unified };
 enum class CacheReplacement { Unknown, Lru, PseudoLru, Fifo, Random, Lrf };

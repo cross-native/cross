@@ -1410,8 +1410,6 @@ struct TargetInfo {
     // `instructions`, `instruction_costs`, and `form_instructions`; none
     // when the target's table is compiled in.
     const InstructionModel* instruction_model{};
-    std::optional<unsigned> (*named_instruction_immediate)(
-        std::string_view mnemonic, std::size_t index, std::string_view spelling){};
     // The registers that can hold the base of `data_base` model entries;
     // none when the target has no base-relative data addressing.
     std::vector<std::string_view> data_base_registers{};

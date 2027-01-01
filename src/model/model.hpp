@@ -377,7 +377,7 @@ struct CpuEntry {
     // Bytes, a power of two.
     std::optional<unsigned> function_alignment;
     HazardStages hazard_stages;
-    std::unordered_map<std::string, unsigned> operand_names;
+    OperandNames operand_names;
     std::vector<CpuInstructionEntry> instructions;
     std::vector<CpuCache> caches;
     std::vector<CpuMemory> memories;
@@ -428,7 +428,9 @@ struct ResolvedCpu {
     // By InstructionCostId; instructions no entry describes keep the
     // target's defaults.
     HazardStages hazard_stages;
-    std::unordered_map<std::string, unsigned> operand_names;
+    // Nearest first. Keep the CPU tables in the registry, even for a
+    // subtarget that never uses a named operand.
+    std::vector<const OperandNames*> operand_names;
     std::vector<InstructionCost> instructions;
     std::vector<CpuCache> caches;
     std::vector<CpuMemory> memories;

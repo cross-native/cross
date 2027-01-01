@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/riscv/assembler.hpp"
 #include "target/riscv/registers.hpp"
-#include "target/riscv/system.hpp"
 #include "target/riscv/floating.hpp"
 
 #include "assembler/assembler.hpp"
@@ -15,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
@@ -403,22 +403,23 @@ bool RiscV::operand(Assembler& as, Text name, const ModelOperand& spec, Text tex
         text = trim(text.substr(0,pos));
         if (text.empty()) text = "0";
     }
-    if (key == "rm") {
-        constexpr Text modes[] = {"rne","rtz","rdn","rup","rmm","","","dyn"};
-        for (int i = 0; i < 8; ++i) if (!text.empty() && text == modes[i]) {
-            arg.value = i;
-            return true;
-        }
-        return false;
+    const auto set_value = [&](std::int64_t n) {
+        if (name == "c.lui" && n >= 0xfffe0 && n <= 0xfffff) n -= 0x100000;
+        const int scale = type.kind == OperandKind::Label ? 2 : key == "prefetch" ? 32 :
+            name == "c.addi16sp" ? 16 : name == "c.addi4spn" ? 4 :
+            (key.starts_with("cm") || key.starts_with("sp")) && mem ? key.back() - '0' : 1;
+        if (n % scale) return false;
+        arg.value = n / scale;
+        if (!wide && key == "u6" && arg.value >= 32) return false;
+        if (key == "rlist" && state.has("e") && arg.value > 6) return false;
+        return mem ? arg.value >= type.offset_minimum && arg.value <= type.offset_maximum :
+                     arg.value >= type.minimum && arg.value <= type.maximum;
+    };
+    if (type.kind == OperandKind::Immediate && !text.empty() &&
+        (std::isalpha(static_cast<unsigned char>(text.front())) || text.front() == '_')) {
+        if (const auto number = cpu.operand_value(key, text)) return set_value(*number);
     }
-    if (key == "fence" || key == "csr") {
-        const auto value = key == "fence" ? fence_mask(text) : csr_number(text);
-        if (value) {
-            arg.value = *value;
-            return true;
-        }
-        if (key == "fence") return false;
-    }
+    if (key == "rm") return false;
     if (key == "fli") {
         auto n = fp_immediate(std::string(text), name.back());
         if (!n) return false;
@@ -439,7 +440,7 @@ bool RiscV::operand(Assembler& as, Text name, const ModelOperand& spec, Text tex
             else if (last < 8 || last > 9) return false;
             arg.value = last - 3;
         }
-        return !state.has("e") || arg.value <= 6;
+        return set_value(arg.value);
     }
     if (text.empty()) return false;
     if (text.starts_with('%')) {
@@ -472,15 +473,7 @@ bool RiscV::operand(Assembler& as, Text name, const ModelOperand& spec, Text tex
     else if (arg.relocation == LoI || arg.relocation == LoS) n = ((n & 4095) ^ 2048) - 2048;
     else if (arg.relocation) return false;
     arg.relocation = None;
-    if (name == "c.lui" && n >= 0xfffe0 && n <= 0xfffff) n -= 0x100000;
-    int scale = type.kind == OperandKind::Label ? 2 : key == "prefetch" ? 32 :
-        name == "c.addi16sp" ? 16 : name == "c.addi4spn" ? 4 :
-        (key.starts_with("cm") || key.starts_with("sp")) && mem ? key.back() - '0' : 1;
-    if (n % scale) return false;
-    arg.value = n / scale;
-    if (!wide && key == "u6" && arg.value >= 32) return false;
-    return mem ? arg.value >= type.offset_minimum && arg.value <= type.offset_maximum :
-                 arg.value >= type.minimum && arg.value <= type.maximum;
+    return set_value(n);
 }
 
 bool RiscV::legal(const ModelInstruction& form, std::span<const Argument> a) const {
@@ -725,7 +718,7 @@ void RiscV::assemble_line(Assembler& as, std::string n, Args a, bool compress) {
         else if (n == "unimp") {
             if (state.has("zca")) n = "c.unimp";
             else { n = "csrrw"; a = {"zero","cycle","zero"}; }
-        } else if (n == "fence") a = {"iorw","iorw"};
+        } else if (n == "fence") a = {"15","15"};
         else if (n == "scall") n = "ecall";
         else if (n == "sbreak") n = "ebreak";
     }

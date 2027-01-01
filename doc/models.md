@@ -2292,7 +2292,7 @@ With `--model=geometry.xm -target mipsel-unknown-elf -march=geometry`,
 control register 4. The transfers write `cp2-input` at the CPU's
 `cp2-write` stage. Stage 4 for the write and stage 1 for the command
 require two intervening instructions. The compiler supplies them for
-`$::_mtc2(x,4); $::_project(3);`. An interlocked result needs only its
+`$::_mtc2(x,"vertex"); $::_project(3);`. An interlocked result needs only its
 latency. The instruction entry applies to all MIPS CPUs in the loaded
 model unless its `features` or `excludes` restrict it.
 
@@ -2662,6 +2662,17 @@ entry's bases ([Inheritance](#inheritance)), whose properties and blocks the
 entry starts from; the entry replaces individual properties and
 `instruction`, `cache`, and `memory` blocks by name, and its `features`
 replace its bases' union.
+
+`operand_names` gives names to immediate operands. Each string pairs the
+operand type from an `instruction` entry and a name with a decimal value
+from 0 through 65535. For example, `"csr.mhartid=3860"` lets RISC-V
+assembly use `csrrsi a0,mhartid,0`. Machine instruction built-ins on
+every target accept the name as a string literal in an operand of that
+type, as in `$::_csrrsi(id,"mhartid",0)`. The value must fit that operand.
+Lookup uses the `-march` CPU and its bases, with a nearer definition
+taking precedence for the same type and name. The MIPS and RISC-V
+assemblers use the same tables.
+
 `features` lists target extensions and CPU facts by their names in
 `cc --print-features`, without the `$::feature::` prefix. Extensions enable
 their prerequisites as their `-m` options do. CPU facts such as MIPS `mips32r6`

@@ -92,5 +92,11 @@ Path('geometry.xm').write_text(example)
 custom = ('--model=geometry.xm', '-target', 'mipsel-unknown-elf', '-march=geometry')
 assert assemble('mtc2 $4,VERTEX\nctc2 $5,Scale\nproject 3', *custom) == (
     0x48842000, 0x48c52000, 0x4a000003)
-code = compile_unit('global void f(in u32 x) { $::_mtc2(x,4); $::_project(3); }', *custom, '-O2')
+code = compile_unit('global void f(in u32 x) { $::_mtc2(x,"vertex"); $::_project(3); }', *custom, '-O2')
 assert code[:4] == (0x48842000, 0, 0, 0x4a000003)
+
+assert compile_unit('global void f(in u32 x) { $::_mtc2(x,"vxy0"); }', ps1, '-O2')[0] == 0x48840000
+error = compile_unit('global void f(in u32 x) { $::_mtc2(x,"vertx"); }', *custom, reject=True)
+assert "operand type 'cp2'" in error and "did you mean 'vertex'?" in error, error
+error = compile_unit('global void f(in u32 x) { $::_ctc2(x,"vertex"); }', *custom, reject=True)
+assert "operand type 'cp2c'" in error and "did you mean" not in error, error

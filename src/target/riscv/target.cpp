@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/riscv/target.hpp"
 #include "target/riscv/registers.hpp"
-#include "target/riscv/system.hpp"
 #include "target/riscv/elf.hpp"
 
 #include "target/riscv/assembler.hpp"
@@ -143,12 +142,6 @@ TargetInfo make_target() {
     }
     t.subtargets = &extensions;
     t.instruction_model = &instructions;
-    t.named_instruction_immediate = [](std::string_view mnemonic, std::size_t index,
-                                       std::string_view spelling) -> std::optional<unsigned> {
-        if (index == 1 && mnemonic.starts_with("csrr")) return riscv::csr_number(spelling);
-        if (mnemonic == "fence") return riscv::fence_mask(spelling);
-        return {};
-    };
     t.address_spaces = {{0, 0, 0, 0, true, true, true, true, false, true, true}};
     t.elf_abi_tags = {{"single"}, {"double"}, {"embedded", 32}};
     t.data_base_registers = {"x3"};

@@ -100,6 +100,10 @@ public:
     [[nodiscard]] std::string_view abi() const { return abi_->canonical_name; }
     [[nodiscard]] const AbiEntry& abi_info() const { return *abi_; }
     [[nodiscard]] const auto& operand_names() const { return operand_names_; }
+    [[nodiscard]] std::string_view operand_type_name(
+        const InstructionEntry& form, std::size_t index) const;
+    [[nodiscard]] std::optional<unsigned> operand_value(
+        std::string_view type, std::string_view name, std::string_view* suggestion = nullptr) const;
     [[nodiscard]] const HazardStages& hazard_stages() const { return hazard_stages_; }
     [[nodiscard]] std::string_view cpu() const { return cpu_; }
     [[nodiscard]] std::string_view tune() const { return tune_; }
@@ -226,7 +230,7 @@ private:
     std::vector<std::pair<std::string_view, std::uint64_t>> known_registers_;
     std::vector<std::uint64_t> enabled_feature_words_;
     HazardStages hazard_stages_;
-    std::unordered_map<std::string, unsigned> operand_names_;
+    std::vector<const OperandNames*> operand_names_;
     std::vector<InstructionCost> instruction_costs_;
     bool lacks_instructions_{};
     std::vector<CpuCache> caches_;

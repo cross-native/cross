@@ -15,6 +15,54 @@
 
 namespace cross {
 
+std::string_view Subtarget::operand_type_name(const InstructionEntry& form, std::size_t index) const {
+    const auto* table = model_registry().instruction_table(target().architecture);
+    if (!table) return {};
+    const auto id = instruction_form_id(target(), form).value;
+    if (id >= table->builtin_entries.size()) return {};
+    const auto& row = table->entry(table->builtin_entries[id]);
+    const auto& entry = row.is_alias() ? table->entry(row.alias_entry) : row;
+    // Only string operands need the model spelling. Undo the omission of
+    // literals, implicit fields and repeated registers from the built-in.
+    for (unsigned slot = 0; slot < entry.operands.size(); ++slot) {
+        const auto& operand = entry.operands[slot];
+        if (operand.name.empty() || operand.type.implicit_builtin ||
+            std::ranges::find(form.repeated_registers, slot, &std::pair<unsigned, unsigned>::first) !=
+                form.repeated_registers.end()) continue;
+        if (!index) return operand.type_name;
+        --index;
+    }
+    return {};
+}
+
+std::optional<unsigned> Subtarget::operand_value(
+    std::string_view type, std::string_view name, std::string_view* suggestion) const {
+    if (operand_names().empty()) return {};
+    auto key = std::string(type) + ".";
+    const auto prefix = key.size();
+    key += name;
+    for (const auto* names : operand_names()) {
+        if (const auto it = names->find(key); it != names->end()) return it->second;
+    }
+    if (suggestion) {
+        key.resize(prefix);
+        std::size_t best = name.size() < 4 ? 1 : 2;
+        for (const auto* names : operand_names()) {
+            for (const auto& [candidate, value] : *names) {
+                if (!candidate.starts_with(key)) continue;
+                const auto spelling = std::string_view(candidate).substr(prefix);
+                if (spelling.size() + best < name.size() || name.size() + best < spelling.size()) continue;
+                const auto distance = edit_distance(name, spelling);
+                if (distance < best || (distance == best && (suggestion->empty() || spelling < *suggestion))) {
+                    *suggestion = spelling;
+                    best = distance;
+                }
+            }
+        }
+    }
+    return {};
+}
+
 ObjectFormat format_for_triple(std::string_view triple) {
     if (triple.find("darwin") != std::string_view::npos ||
         triple.find("macos") != std::string_view::npos ||

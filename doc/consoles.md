@@ -165,20 +165,21 @@ of the second. The three output words contain packed screen X and Y.
 
 ```text
 global void project(in u32 *vertices, in u32 *screen) {
-    $::_lwc2(0, vertices[0]);
-    $::_lwc2(1, vertices[1]);
-    $::_lwc2(2, vertices[2]);
-    $::_lwc2(3, vertices[3]);
-    $::_lwc2(4, vertices[4]);
-    $::_lwc2(5, vertices[5]);
+    $::_lwc2("vxy0", vertices[0]);
+    $::_lwc2("vz0", vertices[1]);
+    $::_lwc2("vxy1", vertices[2]);
+    $::_lwc2("vz1", vertices[3]);
+    $::_lwc2("vxy2", vertices[4]);
+    $::_lwc2("vz2", vertices[5]);
     $::_rtpt();
-    $::_swc2(12, screen[0]);
-    $::_swc2(13, screen[1]);
-    $::_swc2(14, screen[2]);
+    $::_swc2("sxy0", screen[0]);
+    $::_swc2("sxy1", screen[1]);
+    $::_swc2("sxy2", screen[2]);
 }
 ```
 
-Use register numbers in built-ins. In assembly, `lwc2 VXY0,0($4)`,
+Use a number or a register name in built-ins. For example,
+`$::_mtc2(x, "vxy0")` writes data register 0. In assembly, `lwc2 VXY0,0($4)`,
 `ctc2 $6,$H`, `mfc2 $2,SXY2` and `cfc2 $3,FLAG` use the names in
 the `ps1` CPU entry of `model/mips.xm`. Data and control registers
 are separate banks. Both accept `$0` through `$31`.

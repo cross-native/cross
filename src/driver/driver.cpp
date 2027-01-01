@@ -147,14 +147,7 @@ void install_evaluation_layout_queries(Program& current, const TargetInfo* targe
         std::span<const EvaluationInstructionOperand> operands) {
         return instruction_source_error(*target, subtarget, name, operands);
     };
-    if (target->named_instruction_immediate) {
-        current.named_instruction_immediate = [target](std::string_view name, std::size_t index, std::string_view text)
-            -> std::optional<unsigned> {
-            const auto* form = find_instruction(*target, name);
-            if (!form || index >= form->operands.size() || !form->operands[index].allow_immediate) return {};
-            return target->named_instruction_immediate(form->assembly_mnemonic, index, text);
-        };
-    }
+    current.instruction_subtarget = &subtarget;
     current.managed_read_only_register = [target](std::string_view name) {
         const auto* view = find_register(*target, name);
         return view && view->managed_read_only();

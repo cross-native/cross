@@ -32,6 +32,8 @@
 
 namespace cross {
 
+class Subtarget;
+
 struct Type;
 struct Expr;
 struct FunctionType;
@@ -1092,9 +1094,7 @@ struct Program {
         evaluation_patch_operand_capabilities;
     std::function<std::optional<std::string>(std::string_view,
         std::span<const EvaluationInstructionOperand>)> evaluation_instruction_source;
-    // Optional target spellings for constant instruction fields.
-    std::function<std::optional<unsigned>(std::string_view, std::size_t, std::string_view)>
-        named_instruction_immediate;
+    const Subtarget* instruction_subtarget{};
     std::function<bool(std::string_view)> managed_read_only_register;
     std::function<std::string_view(std::string_view)> register_storage;
     // Control effects known before overload resolution.

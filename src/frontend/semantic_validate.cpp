@@ -23,6 +23,7 @@
 #include "frontend/syntax.hpp"
 #include "frontend/token_tree.hpp"
 #include "frontend/vector_constraints.hpp"
+#include "target/subtarget.hpp"
 #include "target/target.hpp"
 
 #include <algorithm>
@@ -211,6 +212,41 @@ EvaluationTask<std::optional<SourceExpressionIssue>> source_patch_initial_error_
     co_return std::nullopt;
 }
 
+std::optional<SourceExpressionIssue> resolve_operand_name(
+    const Subtarget& cpu, const Expr& call, std::size_t index, Expr& source) {
+    const auto text = source.rare->string_value.empty() ? decode_string_literal(source.text)
+        : std::optional<std::string>(source.rare->string_value);
+    if (!text) return {};
+    std::optional<unsigned> value;
+    std::string_view type, suggestion;
+    for (const auto* form : find_instruction_forms(cpu.target(), call.left->text)) {
+        if (form->operands.size() != call.arguments.size() || !form->operands[index].allow_immediate ||
+            cpu.form_conflict(*form)) continue;
+        const auto field = cpu.operand_type_name(*form, index);
+        if (field.empty()) continue;
+        std::string_view near;
+        if (const auto number = cpu.operand_value(field, *text, &near)) {
+            if (value && *value != *number)
+                return SourceExpressionIssue{source.location, "ambiguous operand name '" + *text + "'"};
+            value = number;
+        } else if (type.empty() || (!near.empty() && suggestion.empty())) {
+            type = field;
+            suggestion = near;
+        }
+    }
+    if (value) {
+        const auto location = source.location;
+        source = Expr{};
+        source.location = location;
+        source.text = std::to_string(*value);
+    } else if (!type.empty()) {
+        auto message = "unknown name '" + *text + "' for operand type '" + std::string(type) + "'";
+        if (!suggestion.empty()) message += ", did you mean '" + std::string(suggestion) + "'?";
+        return SourceExpressionIssue{source.location, std::move(message)};
+    }
+    return {};
+}
+
 template<class TypeOf, class Lvalue, class Constant>
 EvaluationTask<std::optional<SourceExpressionIssue>> source_instruction_error_async(
     const Expr& call, Program& program, const FunctionDecl* caller,
@@ -252,17 +288,9 @@ EvaluationTask<std::optional<SourceExpressionIssue>> source_instruction_error_as
         if (facts.kind == Kind::Patch) continue; // Reuse the isolated initial proof.
         Expr* source = call.arguments[i].get();
         while (source->kind == Expr::Kind::Parenthesized && source->left) source = source->left.get();
-        if (source->kind == Expr::Kind::String && program.named_instruction_immediate) {
-            const auto text = source->rare->string_value.empty() ? decode_string_literal(source->text)
-                : std::optional<std::string>(source->rare->string_value);
-            if (text) {
-                if (const auto value = program.named_instruction_immediate(call.left->text, i, *text)) {
-                    const auto location = source->location;
-                    *source = Expr{};
-                    source->location = location;
-                    source->text = std::to_string(*value);
-                }
-            }
+        if (source->kind == Expr::Kind::String && program.instruction_subtarget) {
+            if (auto issue = resolve_operand_name(*program.instruction_subtarget, call, i, *source))
+                co_return issue;
         }
         facts.type = type_of(*source, false);
         facts.floating = is_floating(facts.type);
