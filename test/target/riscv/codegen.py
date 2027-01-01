@@ -34,6 +34,38 @@ for model, system in (("medlow", "elf"), ("medany", "linux-gnu")):
                 else:
                     assert ".table." in text
                 assert ".cfi_startproc" in text and ".loc " in text
+# Give the linked TLS block its own space and initialize through both
+# access models, without depending on a particular section order.
+Path("start.s").write_text(""".text
+.globl _start
+_start:
+  addi sp,sp,-32
+  mv tp,sp
+  call tls_address_entry
+  li a1,5
+  sw a1,0(a0)
+  sw zero,4(a0)
+  call tls_external_address_entry
+  li a1,11
+  sw a1,0(a0)
+  sw zero,4(a0)
+  call tls_models_entry
+  addi a0,a0,-17
+  li a7,93
+  ecall
+.section .tdata,"awT",@progbits
+.globl external_tls
+.type external_tls,@tls_object
+.balign 8
+external_tls:
+  .quad 11
+""")
+run(assembler, *target, "start.s", "-o", "start.o")
+run(cc, *target, "-O2", "-fcheck-machine-writes", "-c", root / "../../backend/native/tls_models.x", "-o", "test.o")
+run(ld, "-e", "_start", "start.o", "test.o", "-o", "test")
+if qemu:
+    run(qemu, "./test")
+
 for isa in ["i", "ia", "i_zmmul", "imac_zba_zbb_zbs"] + (["e", "ec"] if bits == "32" else []):
     target = ["-target", f"riscv{bits}-unknown-elf", f"-march=rv{bits}{isa}"]
     if isa == "e":

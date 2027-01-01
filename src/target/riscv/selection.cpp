@@ -3,6 +3,7 @@
 #include "target/riscv/machine.hpp"
 
 #include "backend/native/jump_tables.hpp"
+#include "backend/native/tls.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -308,12 +309,22 @@ private:
         define(Op::Address, to, {}).operands.push_back(block_operand(block));
     }
     bool calls_through_register(const hir::Function& f) const override { return f.fixed_address.has_value(); }
-    void thread_local_address(Register, hir::ObjectId) override { unsupported(location_, "thread-local storage"); }
+    void thread_local_address(Register to, hir::ObjectId id) override {
+        const auto& obj = hir_.object(id);
+        const auto model = native::elf_tls_model(obj, options_);
+        if (native::uses_tls_descriptor(model)) return unsupported(location_, "dynamic TLS models");
+        auto& i = define(model == native::TlsModel::LocalExec ? Op::LocalTLS : Op::InitialTLS, to, {});
+        i.uses.push_back(native::hard_register(4, word_bits_));
+        i.operands.push_back(machine::SymbolOperand{obj.link_symbol, 0, false, id});
+    }
     Address object_address(hir::ObjectId id, std::int64_t offset, unsigned) override {
         const auto& obj = hir_.object(id);
         const auto r = temp();
-        if (obj.is_thread_local) thread_local_address(r, id);
-        else symbol_address(r, {obj.link_symbol, offset, false, id}, obj.fixed_address);
+        if (obj.is_thread_local) {
+            thread_local_address(r, id);
+            return Address::at(r, offset);
+        }
+        symbol_address(r, {obj.link_symbol, offset, false, id}, obj.fixed_address);
         return Address::at(r);
     }
     Register address_register(const Address& a) override {

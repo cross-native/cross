@@ -2538,7 +2538,9 @@ The default `-mcmodel=medlow` (also `small`) uses absolute addresses
 with `%hi` and `%lo`. Use `-mcmodel=medany` (also `medium`) for
 PC-relative references with `%pcrel_hi` and an anchored `%pcrel_lo`.
 The displacement must fit the signed high and low parts. Both models
-use direct PC-relative calls. PIC and thread-local code are unsupported.
+use direct PC-relative calls. Thread-local objects use local-exec or
+initial-exec addressing with the thread pointer in `x4`. PIC and the
+dynamic TLS models are unsupported.
 
 The CPU models include `hazard3`, `sifive-u74`, `sifive-p550`,
 `rva20u64`, `rva22u64` and `rva23u64`. The RVA models describe user

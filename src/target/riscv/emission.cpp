@@ -218,6 +218,19 @@ private:
         case Opcode::Atomic: atomic(i); return;
         case Opcode::Constant: line("li " + dest() + "," + arg(0)); return;
         case Opcode::Address: address(dest(), arg(0)); return;
+        case Opcode::LocalTLS:
+            line("lui " + dest() + ",%tprel_hi(" + arg(0) + ")");
+            line("add " + dest() + "," + dest() + ",x4,%tprel_add(" + arg(0) + ")");
+            line("addi " + dest() + "," + dest() + ",%tprel_lo(" + arg(0) + ")");
+            return;
+        case Opcode::InitialTLS: {
+            const auto anchor = label();
+            place(anchor);
+            line("auipc " + dest() + ",%tls_ie_pcrel_hi(" + arg(0) + ")");
+            line((facts_.word_bits == 64 ? "ld " : "lw ") + dest() + ",%pcrel_lo(" + anchor + ")(" + dest() + ")");
+            line("add " + dest() + "," + dest() + ",x4");
+            return;
+        }
         case Opcode::Branch: {
             static constexpr const char* names[] = {"beq", "bne", "blt", "bge", "bltu", "bgeu"};
             line(std::string(names[immediate_at(i, 0)]) + " " + arg(1) + "," + arg(2) + "," + arg(3));
