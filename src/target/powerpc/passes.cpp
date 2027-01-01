@@ -483,6 +483,11 @@ bool count_loops(machine::Function& f, bool speed, bool updates) {
         if (i && i->opcode == Opcode::MovImmediate) return imm(*i, 0);
         return {};
     };
+    // A copy turns a signed count into an unsigned one.
+    const auto source_of = [&](machine::Register r) {
+        const auto* i = virt(r) ? def[r.id] : nullptr;
+        return i && i->kind == InstructionKind::Copy && i->uses.size() == 1 && virt(i->uses[0]) ? i->uses[0] : r;
+    };
     std::vector<std::vector<I>> setup(f.blocks.size());
     bool changed = false;
     for (auto& header : f.blocks) {
@@ -525,6 +530,22 @@ bool count_loops(machine::Function& f, bool speed, bool updates) {
                    std::get<machine::BlockOperand>(before.back().operands[condition == 6 ? 1 : 2]).target == header.id
                 ? &branch_test : nullptr;
         };
+        // A comparison with zero there or a block earlier lets it start too, and stays.
+        const auto above_zero = [&](machine::Register a) {
+            auto at = entry, to = header.id;
+            if (pre.instructions.back().kind == InstructionKind::Branch && pre.predecessors.size() == 1) {
+                to = at;
+                at = pre.predecessors.front();
+            }
+            const auto& before = f.blocks[at.value].instructions;
+            if (before.size() < 2 || before.back().kind != InstructionKind::ConditionalBranch) return false;
+            const auto& branch_test = before[before.size() - 2];
+            const auto condition = imm(before.back(), 0);
+            const bool differs = (condition & 3) == 2, greater = (condition & 3) == 1;
+            return (branch_test.opcode == Opcode::Cmpwi || branch_test.opcode == Opcode::Cmplwi) &&
+                   source_of(branch_test.uses[0]) == a && imm(branch_test, 1) == 0 && (differs || greater) &&
+                   std::get<machine::BlockOperand>(before.back().operands[condition == (differs ? 6U : 1U) ? 1 : 2]).target == to;
+        };
         const auto counters = inductions(header, latch);
         for (const auto& iv : counters) {
             if (cmp.uses.front() != (top ? iv.current : iv.next) || !virt(iv.first) || !iv.step) continue;
@@ -542,7 +563,7 @@ bool count_loops(machine::Function& f, bool speed, bool updates) {
                 const auto end = imm(cmp, 1);
                 if (first) distance = end - *first;
                 else if (down && end == 0) {
-                    span = iv.first;
+                    span = source_of(iv.first);
                     entered = top ? nullptr : guard(iv.first, {});
                 }
             } else {
@@ -577,7 +598,7 @@ bool count_loops(machine::Function& f, bool speed, bool updates) {
                 shift = static_cast<unsigned>(std::countr_zero(step));
             }
             // From zero, CTR and a unit count both take a full turn.
-            if (!top && step > 1 && (span ? !entered : !trips)) continue;
+            if (!top && step > 1 && (span ? !entered && !above_zero(*span) : !trips)) continue;
             auto& init = setup[entry.value];
             const auto make = [&](Opcode op, machine::Register dst, std::vector<machine::Register> inputs,
                                   std::vector<machine::Operand> operands) {

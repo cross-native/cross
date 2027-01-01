@@ -1251,7 +1251,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 const bool down = count_passes_down(
                            function, hir_module, analyses.loops().canonical_loops(),
                            native && options.compare_branch_fusion &&
-                               (costs.cheaper_zero_branch || !(costs.equality_branch || costs.count_register)),
+                               (costs.cheaper_zero_branch || !costs.equality_branch),
                            options.floating_environment);
                 const bool walking = native &&
                     count_byte_walks(function, hir_module, cpu, options, analyses.loops());
