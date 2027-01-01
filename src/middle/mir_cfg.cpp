@@ -55,8 +55,9 @@ std::vector<bool> reachable_blocks(
 void eliminate_unreachable_blocks(ManagedFunction& function) {
     // Labels are observable addresses even outside ordinary entry flow. A
     // block that no jump can enter keeps only its own address: a trap.
-    std::vector<bool> stubs(function.blocks.size());
+    std::vector<bool> stubs;
     if (!function.labels.empty() && std::ranges::none_of(function.labels, &ManagedLabel::external)) {
+        stubs.resize(function.blocks.size());
         const auto entered = reachable_blocks(function);
         for (const auto& label : function.labels) {
             auto& block = function.blocks[label.block.value];
@@ -81,7 +82,7 @@ void eliminate_unreachable_blocks(ManagedFunction& function) {
         return;
     }
     const auto left = [&](BlockId predecessor) {
-        return !reachable[predecessor.value] || stubs[predecessor.value];
+        return !reachable[predecessor.value] || (emptied && stubs[predecessor.value]);
     };
     for (auto& block : function.blocks) {
         if (!reachable[block.id.value]) continue;
@@ -194,15 +195,13 @@ bool fold_constant_branches(ManagedFunction& function) {
 
         const bool truth = condition.integer != 0 ||
                            condition.integer_high != 0;
-        const auto discarded = terminator.successors[truth ? 1U : 0U];
-        const auto prospective =
-            reachable_blocks(function, block.id, discarded);
-        const bool would_discard_label = std::any_of(
-            function.labels.begin(), function.labels.end(),
-            [&](const ManagedLabel& label) {
-                return !prospective[label.block.value];
-            });
-        if (would_discard_label) continue;
+        if (!function.labels.empty()) {
+            const auto discarded = terminator.successors[truth ? 1U : 0U];
+            const auto prospective = reachable_blocks(function, block.id, discarded);
+            if (std::ranges::any_of(function.labels, [&](const ManagedLabel& label) {
+                    return !prospective[label.block.value];
+                })) continue;
+        }
         keep_successor(function, block, !truth);
         changed = true;
     }
