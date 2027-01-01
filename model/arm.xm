@@ -433,6 +433,8 @@ cpu "cortex-a9" {
                 "multiply.use=4", "multiply.issue=2", "vload=2", "vmov.in=1", "vmov.out=4",
                 "fadd=4", "fmul=5", "fmla=8", "fp.double.extra=1", "fmul.accumulate=1",
                 "fmla.accumulate=4", "simd=3", "simd.mul=7"];
+    instruction "umull" { latency = 5; }
+    instruction "smull" { latency = 5; }
     instruction "vmov.32" { latency = 11; issue = 1; }
     instruction "vadd.i8" { latency = 3; issue = 1; }
     instruction "vadd.i16" { latency = 3; issue = 1; }
@@ -493,6 +495,8 @@ cpu "cortex-a53" {
                 "vload=3", "vmov.in=2", "vmov.out=2", "fadd=4",
                 "fmul=4", "fmla=8", "fmla.accumulate=5", "simd=2",
                 "simd.mul=4", "simd.accumulate=1", "fmul.accumulate=1", "pair.fp=1"];
+    instruction "umull" { latency = 3; }
+    instruction "smull" { latency = 3; }
 }
 cpu "cortex-a57" {
     architecture = "arm";
@@ -505,6 +509,8 @@ cpu "cortex-a57" {
                 "vload=5", "vmov.in=5", "vmov.out=5", "fadd=5",
                 "fmul=6", "fmla=10", "fmla.accumulate=4", "simd=3",
                 "simd.mul=4", "simd.accumulate=2", "fmul.accumulate=1", "pair.fp=1"];
+    instruction "umull" { latency = 3; }
+    instruction "smull" { latency = 3; }
 }
 cpu "cortex-a5" {
     architecture = "arm";
