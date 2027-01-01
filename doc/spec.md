@@ -5106,8 +5106,14 @@ Mandatory translation-time evaluation diagnoses a reached normal return or
 fallthrough from a `noreturn` function, including an ordinary helper. Failed
 evaluation retains its original failure; it is not a normal return.
 `[[returns_twice]]` requires a stable ABI and only `in` parameters.
-`interrupt` uses the complete entry/exit contract of its registered ABI and
-cannot use a dynamic ABI.
+`interrupt` uses the complete entry and exit contract of its registered
+ABI. All declarations of the function must select the same interrupt name.
+The function is managed, nonvariadic and returns `void`. Its parameters
+must match the entry's inputs in order. It cannot use a dynamic ABI,
+an explicit ordinary ABI, physical endpoints or additional clobbers.
+Taking its address is permitted. A direct call is an error. Entering it
+without establishing the machine state required by its ABI has undefined
+behavior.
 
 Function declarations cannot carry the object-storage attributes `noinit`,
 `thread_local`, or `tls_model`, or the return-statement attribute `musttail`.

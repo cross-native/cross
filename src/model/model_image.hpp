@@ -156,7 +156,8 @@ private:
            uniform_members, max_members, required_features, forbidden_features, arguments,
            fixed_arguments, variadic_arguments, variadic_functions, results, failure_override, failure,
            callee_copies)
-    RECORD(AbiEntry, id, canonical_name, source, aliases, architecture, address_bits,
+    RECORD(AbiEntry, interrupt, required_features, forbidden_features, entry_stack_residue,
+           interrupt_return, return_subtract, save_exception_state, frame_parameter, error_code, id, canonical_name, source, aliases, architecture, address_bits,
            address_bits_from_triple, llvm_calling_convention, gcc_calling_attribute,
            compilation_selectable, function_selectable, elf_abi_tag, bare_elf_traditional_format,
            features, private_carrier_bits, natural_alignment_limit, vector_alignment_limit, banks, rules, call_clobbers,

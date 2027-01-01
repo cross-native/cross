@@ -26,9 +26,11 @@ A function whose body emits no instruction, such as one that only reaches
 `$::unreachable()`, contains one trapping instruction: `ud2` on x86-64,
 `break 7` on MIPS, `brk #1000` on AArch64 and `trap` on PowerPC.
 
-None of the shipped targets registers an `interrupt` ABI or passes scalable
-vectors by value. The compiler diagnoses these interfaces on declarations
-as well as definitions.
+Use `[[interrupt("name")]]` for a hardware entry. See
+[Interrupt entries](models.md#interrupt-entries) for user models.
+A handler needs writable stack space for its frame and all its callees.
+Enable the register files it uses before entry. Shipped targets do not
+pass scalable vectors by value.
 
 Lane zero of a fixed vector occupies the lowest address. A vector access
 can use one memory operation per register-sized part or scalar lane, split
@@ -774,6 +776,26 @@ may be absent from the map. Treat missing samples as unknown unless the
 capture establishes that those PCs were observable.
 
 ## x86-64
+
+### Interrupt gates
+
+`interrupt` selects a gate without an error code. `exception` selects
+one where the processor also pushes a 64-bit error code. Both clear DF
+on entry and return with `iretq`. The first parameter points to the
+saved RIP. A handler may omit trailing parameters.
+
+```text
+struct frame { u64 ip; u64 cs; u64 flags; u64 sp; u64 ss; };
+[[interrupt("interrupt")]] global void clock_tick(struct frame* f) { }
+[[interrupt("exception")]] global void fault(struct frame* f, u64 code) { }
+```
+
+The handler uses no red zone. Compile code exposed to interrupts on
+its own stack with `-mno-red-zone`. Select a target with the vector
+width of the code being interrupted and of any callees. The handler
+saves the SIMD registers it can change and MXCSR when using SIMD.
+An x87 operation or a call that can overwrite the floating-point stack
+also requires saving and restoring the x87 environment and registers.
 
 | Profile | Triple | CPU | ABI |
 | --- | --- | --- | --- |

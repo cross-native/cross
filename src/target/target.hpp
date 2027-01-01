@@ -268,7 +268,18 @@ struct AbiRule {
     bool callee_copies{};
 };
 
+enum class InterruptReturn { Ordinary, Iretq, ArmMovs, ArmSubs, Eret, Rfe, Rfi };
+
 struct AbiEntry {
+    std::vector<std::string> interrupt;
+    std::vector<std::string> required_features;
+    std::vector<std::string> forbidden_features;
+    std::optional<unsigned> entry_stack_residue;
+    InterruptReturn interrupt_return{};
+    unsigned return_subtract{};
+    bool save_exception_state{};
+    bool frame_parameter{};
+    bool error_code{};
     AbiId id;
     std::string canonical_name;
     std::string source;  // "file:line" of the model declaration

@@ -64,6 +64,7 @@ Use `-emit-gimple=rtl` for optimized GIMPLE input to GCC's RTL passes.
 
 | Option | Default | Effect |
 | --- | --- | --- |
+| `-fstack-clash-protection` | on | Request the target's automatic stack probes. The target determines the probe interval and when a probe is necessary. The negative spelling does not suppress mandatory probes. |
 | `-fstack-usage` | off | With `-S` or `-c` write a GCC-style stack report beside the output with suffix `.su`. |
 
 `-fstack-usage` writes one line per emitted function, in output order:

@@ -1834,6 +1834,8 @@ private:
         if (!known_properties(
                 properties,
                 {"architecture", "address_bits", "aliases",
+                 "interrupt", "requires_features", "forbids_features", "entry_stack_residue",
+                 "interrupt_return", "save_exception_state", "interrupt_parameters",
                  "llvm_calling_convention", "gcc_calling_attribute",
                  "compilation_selectable", "function_selectable",
                  "elf_abi_tag", "bare_elf_traditional_format", "features", "private_carrier_bits",
@@ -2629,7 +2631,68 @@ private:
                        "a packed variadic ABI and no home bank");
             return std::nullopt;
         }
-        if (result.banks.empty() || result.rules.empty()) {
+        if (const auto names = list_property(properties, "interrupt")) {
+            if (names->empty() || std::ranges::any_of(*names, &std::string::empty)) {
+                fail(line, "interrupt requires nonempty names");
+                return std::nullopt;
+            }
+            result.interrupt = *names;
+            result.compilation_selectable = result.function_selectable = false;
+            result.entry_stack_residue = unsigned_property(properties, "entry_stack_residue");
+            if (result.entry_stack_residue && *result.entry_stack_residue >= result.stack_alignment) {
+                fail(line, "entry_stack_residue must be less than stack_alignment");
+                return std::nullopt;
+            }
+            result.save_exception_state = bool_property(properties, "save_exception_state").value_or(false);
+            result.required_features = list_property(properties, "requires_features").value_or(std::vector<std::string>{});
+            result.forbidden_features = list_property(properties, "forbids_features").value_or(std::vector<std::string>{});
+            if (auto problem = feature_problem(*target_info, result.required_features, "interrupt ABI")) {
+                fail(line, *problem);
+                return std::nullopt;
+            }
+            for (const auto& feature : result.forbidden_features)
+                if (auto problem = feature_problem(*target_info, {feature}, "interrupt ABI")) {
+                    fail(line, *problem);
+                    return std::nullopt;
+                }
+            using Words = std::vector<std::string>;
+            const auto parameters = list_property(properties, "interrupt_parameters").value_or(Words{});
+            result.frame_parameter = !parameters.empty();
+            result.error_code = parameters == Words{"frame", "error"};
+            if (result.frame_parameter && (result.architecture != "x86-64" ||
+                (!result.error_code && parameters != Words{"frame"}))) {
+                fail(line, "invalid interrupt_parameters for this architecture");
+                return std::nullopt;
+            }
+            const auto words = list_property(properties, "interrupt_return").value_or(Words{});
+            if (result.architecture == "x86-64" && words == Words{"iretq"})
+                result.interrupt_return = InterruptReturn::Iretq;
+            else if (result.architecture == "arm" && words == Words{"movs", "pc", "lr"})
+                result.interrupt_return = InterruptReturn::ArmMovs;
+            else if (result.architecture == "arm" && words.size() == 4 &&
+                     words[0] == "subs" && words[1] == "pc" && words[2] == "lr" &&
+                     (words[3] == "4" || words[3] == "8")) {
+                result.interrupt_return = InterruptReturn::ArmSubs;
+                result.return_subtract = words[3] == "4" ? 4 : 8;
+            } else if ((result.architecture == "aarch64" || result.architecture == "mips") &&
+                       words == Words{"eret"})
+                result.interrupt_return = InterruptReturn::Eret;
+            else if (result.architecture == "mips" && words == Words{"jr", "k0", "rfe"})
+                result.interrupt_return = InterruptReturn::Rfe;
+            else if (result.architecture == "powerpc" && words == Words{"rfi"})
+                result.interrupt_return = InterruptReturn::Rfi;
+            else if (!words.empty() || result.banks.empty()) {
+                fail(line, "invalid interrupt_return for this architecture");
+                return std::nullopt;
+            }
+        } else if (properties.contains("interrupt_return") || properties.contains("interrupt_parameters") ||
+                   properties.contains("entry_stack_residue") || properties.contains("save_exception_state") ||
+                   properties.contains("requires_features") || properties.contains("forbids_features")) {
+            fail(line, "interrupt ABI properties require interrupt names");
+            return std::nullopt;
+        }
+        if ((result.interrupt.empty() || result.frame_parameter) &&
+            (result.banks.empty() || result.rules.empty())) {
             fail(line, "ABI entries require at least one bank and one rule");
             return std::nullopt;
         }

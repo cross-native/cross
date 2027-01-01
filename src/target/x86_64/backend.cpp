@@ -967,7 +967,10 @@ public:
                                             (bits == 128 ||
                                              (bits == 256 && subtarget.has_feature(Feature::Avx)) ||
                                              (bits == 512 && subtarget.has_feature(Feature::Avx512f)));
-                                        return (!gpr && !simd) ||
+                                        const bool mask = bits == 64 && subtarget.has_feature(Feature::Avx512f) &&
+                                            item.reg.id >= find_register_view("k0")->storage_id &&
+                                            item.reg.id <= find_register_view("k7")->storage_id;
+                                        return (!gpr && !simd && !mask) ||
                                                ((push || pop) &&
                                                 (!gpr || item.offset != 0));
                                     }) ||

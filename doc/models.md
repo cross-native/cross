@@ -270,8 +270,8 @@ An ABI entry describes a calling convention: its register banks, the ordered
 rules that place each argument and result in registers or on the stack, the
 stack layout, the storage that a call may change, and how variadic functions
 work. ABI names have no built-in meaning; shipped and user entries are
-interpreted the same way. An entry cannot contain instructions or runtime
-calls.
+interpreted the same way. A hardware entry may specify an exception return.
+An entry cannot contain arbitrary code or runtime calls.
 
 Banks, rules, variadic states and variadic shadows are replaced as whole
 blocks by kind and name. Two nearest definitions of a bank, state, or
@@ -369,6 +369,12 @@ abi "example-regs" {
 | `stack_slot_bytes` | integer | | yes |
 | `promote_stack` | boolean | `true` | no |
 | `aliases` | list | `[]` | no |
+| `interrupt` | list | none | no |
+| `interrupt_return` | list | ordinary return | no |
+| `interrupt_parameters` | list | `[]` | no |
+| `entry_stack_residue` | integer | unknown | no |
+| `requires_features`, `forbids_features` | list | `[]` | no |
+| `save_exception_state` | boolean | `false` | no |
 | `compilation_selectable` | boolean | `true` | no |
 | `function_selectable` | boolean | `true` | no |
 | `stack_layout` | text | `"packed"` | no |
@@ -394,7 +400,8 @@ abi "example-regs" {
 | `gcc_calling_attribute` | text | `""` | no |
 | `type.NAME` | text | none | no |
 
-Every resolved entry needs at least one `bank` and one `rule` block. It may
+Except for hardware entries without inputs, each resolved entry needs
+at least one `bank` and one `rule` block. It may
 have `variadic_state` and `variadic_shadow` blocks and the properties
 described in [Variadic functions](#variadic-functions).
 
@@ -1073,6 +1080,35 @@ state before it that its alignment allows; its size is the end of the last
 field, rounded up to the larger of `variadic_va_list_alignment` and the
 largest field alignment, and 0 without states. Its pointer fields follow the
 entry's address width. These properties do not affect native code.
+
+### Interrupt entries
+
+`interrupt` lists one or more nonempty names for `[[interrupt("name")]]`.
+It disables both ordinary selectability flags. Exactly one entry must
+match the name, architecture, address width and processor features.
+`requires_features` lists features that must be present and
+`forbids_features` those that must be absent. These tests select the
+entry without enabling features.
+
+The entry preserves the state it changes except for `call_clobbers`,
+including changes made by calls. Include banked registers available as
+scratch in that list. `entry_stack_residue` gives the incoming stack
+pointer modulo `stack_alignment`. When the residue is unknown the
+handler must establish the alignment it needs. `interrupt_return`
+names the return instruction and its operands in order.
+
+On x86-64 the return is `["iretq"]`. `interrupt_parameters` may be
+`["frame"]` or `["frame", "error"]`. The latter specifies an extra
+eight-byte word below the frame even when the function omits the
+corresponding parameter. Bank rules place the requested inputs in
+integer registers after saving their incoming contents.
+
+```text
+abi "timer_gate" {
+    inherits = "hardware";
+    interrupt = ["timer"];
+}
+```
 
 ### Shipped ABIs
 

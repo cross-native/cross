@@ -250,6 +250,39 @@ mangling "msvc" {
     );
 }
 
+abi "hardware" {
+    architecture = "x86-64";
+    interrupt = ["interrupt"];
+    interrupt_return = ["iretq"];
+    interrupt_parameters = ["frame"];
+    entry_stack_residue = 8;
+    stack_alignment = 16;
+    stack_slot_bytes = 8;
+    return_address_bytes = 8;
+    call_clobbers = ["flags", "memory"];
+    bank "inputs" {
+        class = "integer";
+        register_bits = 64;
+        arguments = ["rdi", "rsi"];
+        results = [];
+    }
+    rule "word" {
+        applies_to = ["arguments"];
+        match = ["integer", "pointer"];
+        action = "direct";
+        bank = "inputs";
+        min_bits = 64;
+        max_bits = 64;
+    }
+}
+
+abi "hardware_error" {
+    inherits = "hardware";
+    interrupt = ["exception"];
+    interrupt_parameters = ["frame", "error"];
+    entry_stack_residue = 0;
+}
+
 abi "x" {
     architecture = "x86-64";
     address_bits = 64;

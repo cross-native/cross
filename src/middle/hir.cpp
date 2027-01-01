@@ -2035,7 +2035,8 @@ private:
 
             const auto abi_text = decode_attribute_string(representative->attribute("abi"));
             const auto selected = abi_text.empty() ? options_.abi : abi_text;
-            function.abi_explicit = !abi_text.empty();
+            const auto* interrupt = representative->attribute("interrupt");
+            function.abi_explicit = interrupt || !abi_text.empty();
             const bool twice = function.returns_twice();
             if (twice) {
                 for (const auto& parameter : function.parameters)
@@ -2051,7 +2052,53 @@ private:
                     : AbiContract::Registered;
             const auto* selected_abi =
                 find_abi(target_, selected, options_.target);
-            if (selected_abi) {
+            for (const auto* declaration : function.declarations) {
+                const auto* other = declaration->attribute("interrupt");
+                if (bool(other) != bool(interrupt) ||
+                    (other && decode_attribute_string(other) != decode_attribute_string(interrupt)))
+                    diagnostics_.error(declaration->location, "conflicting interrupt attributes");
+            }
+            if (interrupt) {
+                const auto name = decode_attribute_string(interrupt);
+                const AbiEntry* entry{};
+                std::string known;
+                const auto enabled = [&](const auto& feature) { return resolved_target_feature(options_, feature); };
+                for (const auto& abi : model_registry().abis()) {
+                    if (abi.interrupt.empty() || abi.architecture != target_.architecture ||
+                        abi.address_bits != target_.address_bits(options_.target) ||
+                        !std::ranges::all_of(abi.required_features, enabled) ||
+                        std::ranges::any_of(abi.forbidden_features, enabled)) continue;
+                    for (const auto& spelling : abi.interrupt) {
+                        if (!known.empty()) known += ", ";
+                        known += spelling;
+                        if (spelling != name) continue;
+                        if (entry) diagnostics_.error(interrupt->location, "ambiguous interrupt ABI '" + name + "'");
+                        entry = &abi;
+                    }
+                }
+                if (!entry) {
+                    diagnostics_.error(interrupt->location, "no registered interrupt ABI '" + name +
+                        "' for selected target" + (known.empty() ? "" : " (known names are " + known + ")"));
+                } else {
+                    function.abi = entry->id;
+                    if (!is_void(module_, function.result_type) || function.variadic ||
+                        function.result_location || twice || representative->attribute("naked") ||
+                        representative->attribute("raw_inline") || representative->attribute("clobber") ||
+                        (representative->attribute("abi") && !representative->attribute("abi")->implied))
+                        diagnostics_.error(interrupt->location,
+                            "interrupt requires a managed nonvariadic void function with its own ABI");
+                    for (std::size_t i = 0; i < function.parameters.size(); ++i) {
+                        const auto& p = function.parameters[i];
+                        const auto& type = module_.type(p.type);
+                        const bool frame = i == 0 && entry->frame_parameter && type.kind == Type::Kind::Pointer;
+                        const bool error = i == 1 && entry->error_code &&
+                            type.kind == Type::Kind::Builtin && type.builtin == BuiltinType::U64;
+                        if ((!frame && !error) || p.mode != ParameterMode::In || p.physical_location)
+                            diagnostics_.error(p.location, "interrupt ABI '" + name +
+                                "' has no rule for parameter " + std::to_string(i + 1));
+                    }
+                }
+            } else if (selected_abi) {
                 const auto* abi = selected_abi;
                 function.abi = abi->id;
                 const auto* abi_attribute = representative->attribute("abi");

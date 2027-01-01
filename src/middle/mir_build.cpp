@@ -464,7 +464,7 @@ bool eligible_function(const hir::Module& module, const hir::Function& function,
                        const TargetInfo& target) {
     if (!function.definition) return false;
     const auto* abi = find_abi(target, function.abi);
-    if (!abi || (!abi->function_selectable && abi->id != module.default_abi) ||
+    if (!abi || (!abi->function_selectable && abi->interrupt.empty() && abi->id != module.default_abi) ||
         (function.variadic && !abi->variadic_supported)) return false;
     if (!supported_call_type(module, function.result_type, CallTypeUse::Result)) return false;
     for (const auto& parameter : function.parameters) {
@@ -494,6 +494,7 @@ bool eligible_function(const hir::Module& module, const hir::Function& function,
             attribute.name != "noinline" &&
             attribute.name != "noreturn" &&
             attribute.name != "returns_twice" &&
+            attribute.name != "interrupt" &&
             attribute.name != "variadic" &&
             attribute.name != "stack_cleanup" &&
             attribute.name != "clobber" &&

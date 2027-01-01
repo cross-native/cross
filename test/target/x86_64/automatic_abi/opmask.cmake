@@ -42,3 +42,25 @@ foreach(case one all private)
         endforeach()
     endforeach()
 endforeach()
+
+file(WRITE "${OUTPUT}/call.x" [=[
+[[abi("sysv_abi")]] global void other();
+[[abi("mask-test")]] global void caller() { other(); }
+]=])
+foreach(width w q)
+    set(flags -target x86_64-unknown-linux-gnu -O2 -mavx512f "--model=${OUTPUT}/all.xm")
+    if(width STREQUAL "q")
+        list(APPEND flags -mavx512bw)
+    endif()
+    execute_process(COMMAND "${CC}" ${flags} -S "${OUTPUT}/call.x" -o "${OUTPUT}/call.s"
+                    COMMAND_ERROR_IS_FATAL ANY)
+    file(READ "${OUTPUT}/call.s" assembly)
+    foreach(mask RANGE 0 7)
+        if(NOT assembly MATCHES "kmov${width}[ \t]+%k${mask}," OR
+           NOT assembly MATCHES "kmov${width}[^\n]*,[ \t]*%k${mask}")
+            message(FATAL_ERROR "missing save or restore of k${mask} with kmov${width}")
+        endif()
+    endforeach()
+    execute_process(COMMAND "${CC}" ${flags} -c "${OUTPUT}/call.x" -o "${OUTPUT}/call.o"
+                    COMMAND_ERROR_IS_FATAL ANY)
+endforeach()

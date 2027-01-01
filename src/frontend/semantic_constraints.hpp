@@ -519,6 +519,10 @@ std::optional<EvaluationError> source_name_error(const Expr& node, Program& prog
     // Translation-only functions have no address, even in unselected or
     // unevaluated source. A local pointer with the same spelling is a different
     // entity; query the non-decayed bound type before resolving a function.
+    if (direct_callee && (!type || type->kind == Type::Kind::Function))
+        if (const auto* function = resolve_function(program, caller, node,
+                [](const FunctionDecl& candidate) { return candidate.attribute("interrupt") != nullptr; }))
+            return "cannot directly call interrupt function '" + function->name + "'";
     if (!direct_callee && (!type || type->kind == Type::Kind::Function))
         if (const auto* function = resolve_function(program, caller, node,
                 [](const FunctionDecl& candidate) { return evaluation_only(candidate); }))

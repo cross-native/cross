@@ -663,6 +663,10 @@ if(BUILD_TESTING)
             ARGS $<TARGET_FILE:cross_cc> "${CROSS_TEST_CLANG}")
     endif()
     if(Python3_Interpreter_FOUND)
+        cross_target_tests(cross_interrupt "${CMAKE_SOURCE_DIR}/test/backend/native/interrupt.py"
+            ARCHS x86_64
+            LABELS feature.attributes feature.abi feature.frame check.runtime check.diagnostic
+            ARGS $<TARGET_FILE:cross_cc>)
         cross_target_tests(cross_function_target "${CMAKE_SOURCE_DIR}/test/backend/native/function_target.py"
             ARCHS x86_64 arm aarch64 powerpc mips
             LABELS feature.attributes feature.codegen feature.assembler feature.inlining check.compile check.diagnostic

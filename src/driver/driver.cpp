@@ -308,6 +308,10 @@ void print_abis(const CompilerOptions& options) {
                 std::cout << ' ' << alias;
             }
         }
+        if (!abi.interrupt.empty()) {
+            std::cout << "  interrupt:";
+            for (const auto& name : abi.interrupt) std::cout << ' ' << name;
+        }
         std::cout << "  compilation-selectable: " << (abi.compilation_selectable ? "yes" : "no")
                   << "  function-selectable: " << (abi.function_selectable ? "yes" : "no")
                   << "  banks: " << abi.banks.size()
@@ -2364,12 +2368,6 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         hir::check_naked_declarations(hir_module, *subtarget, abi_endpoints, diagnostics);
         for (const auto& function : hir_module.functions) {
             if (function.ownership == hir::BodyOwnership::Discarded) continue;
-            // No native target has an interrupt entry or a scalable vector ABI.
-            // Check imports too, before the contract is reduced to MIR.
-            for (const auto* declaration : function.declarations) {
-                if (const auto* attribute = declaration->attribute("interrupt"))
-                    diagnostics.error(attribute->location, "selected target has no registered interrupt ABI");
-            }
             const auto check_vector = [&](hir::TypeId type, SourceLocation location) {
                 if (hir_module.type(type).scalable)
                     diagnostics.error(location,
