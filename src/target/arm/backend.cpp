@@ -1554,12 +1554,20 @@ private:
         const auto& options = lowering.options;
         const Encoding state(lowering.subtarget);
         optimize(lowering);
+        // Several extensions in one block can make the narrow inputs
+        // compete with their word copies at the same join. For isolated
+        // copies leave the allocator free to split the live range.
+        const bool merge = options.cprop_registers && options.register_allocation && !state.t16 &&
+            options.optimize_for == OptimizationGoal::Speed && !lowering.entity.naked &&
+            std::ranges::any_of(f.blocks, [](const auto& block) {
+                unsigned count = 0;
+                for (const auto& i : block.instructions)
+                    if (native::plain_copy(i) && i.uses[0].mode.bits < 32 &&
+                        i.defs[0].mode.bits == 32 && ++count == 2) return true;
+                return false;
+            });
         native::widen_integer_registers(f);
-        // Narrow loads and the words they feed now have the same
-        // mode even on phi edges and tied inputs.
-        if (options.cprop_registers && options.register_allocation && !state.t16 &&
-            options.optimize_for == OptimizationGoal::Speed && !lowering.entity.naked)
-            (void)native::propagate_word_copies(f, Op::Phi);
+        if (merge) (void)native::propagate_word_copies(f, Op::Phi);
         native::AllocationPolicy policy;
         policy.enabled = options.register_allocation || lowering.entity.naked;
         policy.track_fixed_operands = lowering.entity.naked;
