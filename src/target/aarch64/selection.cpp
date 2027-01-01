@@ -3876,7 +3876,8 @@ private:
         }
         const auto bytes = shape.element_bits / 8U;
         const auto [slot, base] = spilled_vector(vector, shape, item.location);
-        store(shape.floating ? reg(scalar) : zero_or_register(scalar),
+        const auto lane = shape.floating ? reg(scalar) : zero_or_register(scalar);
+        store(lane,
               Address::indexed(base, lane_index(item.operands[1]),
                                static_cast<unsigned>(std::countr_zero(bytes))),
               bytes);

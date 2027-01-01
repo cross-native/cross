@@ -914,9 +914,11 @@ bool shift_bytes_in_words(ManagedFunction& f, hir::Module& m, const Subtarget& t
             };
             const auto view = [&](TypeId type, ValueId from) { return add(make_cast(f, m, type, C::Reinterpret, from)); };
             const bool left = root.binary == B::ShiftLeft, sign = root.binary == B::ShiftRightArithmetic;
-            const auto shifted = apply(left ? B::ShiftLeft : B::ShiftRightLogical, words,
-                                       view(words, root.operands[0]), splat(words, word, *count));
-            auto result = apply(B::BitAnd, root.type, view(root.type, shifted),
+            const auto wide = view(words, root.operands[0]);
+            const auto shifted = apply(left ? B::ShiftLeft : B::ShiftRightLogical, words, wide,
+                                       splat(words, word, *count));
+            const auto bytes = view(root.type, shifted);
+            auto result = apply(B::BitAnd, root.type, bytes,
                                 splat(root.type, byte, left ? 255U << *count & 255U : 255U >> *count));
             if (sign) {
                 const auto top = splat(root.type, byte, 128U >> *count);

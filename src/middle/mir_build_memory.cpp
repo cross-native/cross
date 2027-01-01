@@ -1277,9 +1277,9 @@ std::optional<ValueId> ManagedLowerer::store_bit_field(
         }
         if (!previous) return std::nullopt;
         const auto clear = mask_to(bit_not(shift_left(value_mask_bits, field.offset)), storage_bits);
+        const auto stored = cast(*previous, type, location);
         const auto cleared = integer_binary(
-            BinaryOperation::BitAnd, type, cast(*previous, type, location),
-            constant(clear, type, location), location);
+            BinaryOperation::BitAnd, type, stored, constant(clear, type, location), location);
         inserted = integer_binary(BinaryOperation::BitOr, type,
                                   cleared, inserted, location);
     }

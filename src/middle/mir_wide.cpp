@@ -1308,8 +1308,10 @@ private:
                 negate = !greater;
             }
         }
-        const auto less = select(compare(B::Equal, a.high, b.high), compare(B::UnsignedLess, a.low, b.low),
-                                 compare(sign ? B::SignedLess : B::UnsignedLess, a.high, b.high));
+        const auto equal = compare(B::Equal, a.high, b.high);
+        const auto low_less = compare(B::UnsignedLess, a.low, b.low);
+        const auto high_less = compare(sign ? B::SignedLess : B::UnsignedLess, a.high, b.high);
+        const auto less = select(equal, low_less, high_less);
         return negate ? unary(UnaryOperation::IsZero, bool_, less) : less;
     }
 

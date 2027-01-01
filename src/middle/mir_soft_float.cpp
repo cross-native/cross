@@ -1541,7 +1541,8 @@ private:
             const auto right = shr(b, n(15));
             const auto high = wide_product(left, right);
             const auto carry = resize(count_, shr(high, n(117)));
-            const auto sig = choose(eq(carry, n(0)), shl(high, n(1)), high);
+            const auto below = eq(carry, n(0));
+            const auto sig = choose(below, shl(high, n(1)), high);
             return round(sig, add(base, carry), f, 117 - f.fraction, sign);
         }
         const bool split = f.width() > subtarget_.integer_register_bits();
@@ -1562,9 +1563,12 @@ private:
         // in the high half for the rounding increment.
         const auto rounded = [&](unsigned drop, ValueId start) {
             const auto half = 1U << (drop - 1);
-            const auto parity = band(resize(type(low), high), literal(type(low), {2 * half}));
-            const auto exact_even = eq(bor(low, parity), literal(type(low), 0));
-            const auto bias = choose(exact_even, n(half - 1), n(half));
+            const auto odd = resize(type(low), high);
+            const auto parity = band(odd, literal(type(low), {2 * half}));
+            const auto rest = bor(low, parity);
+            const auto exact_even = eq(rest, literal(type(low), 0));
+            const auto down = n(half - 1);
+            const auto bias = choose(exact_even, down, n(half));
             const auto value = add(high, resize(work_, bias));
             return add(start, shr(value, n(drop)));
         };
@@ -1765,9 +1769,11 @@ private:
         const auto base_field = sub(prefix, hidden);
         ValueId raised;
         if (f.width() == 32 && subtarget_.bit_operation_cost(CostedBitOperation::CountLeadingZeros, 32)) {
-            const auto extra = sub(clz(initial), n(31 - f.fraction));
+            const auto zeros = clz(initial);
+            const auto extra = sub(zeros, n(31 - f.fraction));
             const auto correction = shl(extra, n(f.fraction));
-            raised = add(sub(base_field, correction), shl(initial, extra));
+            const auto field = sub(base_field, correction);
+            raised = add(field, shl(initial, extra));
         } else {
             const auto check = new_block();
             const auto lift = new_block();
@@ -1868,7 +1874,8 @@ private:
         const auto done = new_block();
         const auto checked = [&](ValueId raw, BlockId other) {
             const auto shift = f.fraction + 33 - f.width();
-            const auto mag = shl(top_word(raw, f), n(1));
+            const auto top = top_word(raw, f);
+            const auto mag = shl(top, n(1));
             const auto diff = sub(mag, n(1U << shift));
             const auto limit = n(unsigned(2 * f.bias) << shift);
             divert(op(Binary::UnsignedGreaterEqual, diff, limit), other);
