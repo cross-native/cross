@@ -725,7 +725,7 @@ bool if_convert_one_diamond(ManagedFunction& function,
                             std::span<const sample::BlockCount> counts,
                             std::size_t owner_index, bool hoisted_constants,
                             bool price_size, bool packed_trial,
-                            std::optional<DominatorTree>& dominance,
+                            FunctionAnalysisManager& analyses,
                             const CompilerOptions& options,
                             std::unordered_map<std::uint32_t, EffectId>& forwarded) {
     auto& owner = function.blocks[owner_index];
@@ -828,8 +828,8 @@ bool if_convert_one_diamond(ManagedFunction& function,
                    const auto& value = function.values[id.value];
                    if (value.kind != ValueKind::PointerLoad && value.kind != ValueKind::GlobalLoad) return true;
                    if (price_size) return false;
-                   if (!dominance) dominance.emplace(function);
-                   return dereferenceable_load(value, function, hir_module, subtarget.target(), *dominance, owner.id);
+                   return dereferenceable_load(value, function, hir_module, subtarget.target(),
+                                               analyses.dominators(), owner.id);
                });
     };
     // A diamond has two arms. A triangle has one, which branches to the
@@ -1591,7 +1591,7 @@ bool combine_branch_conditions(
     const Subtarget& subtarget, std::size_t owner_index,
     const CompilerOptions& options,
     std::unordered_map<std::uint32_t, EffectId>& forwarded,
-    CombinedTests tests, std::optional<LoopForest>* loops = nullptr) {
+    CombinedTests tests, FunctionAnalysisManager& analyses) {
     const bool conditions = tests == CombinedTests::All;
     const auto& owner = function.blocks[owner_index];
     const auto boolean = hir_module.builtin(BuiltinType::Bool);
@@ -1610,7 +1610,6 @@ bool combine_branch_conditions(
                            });
     };
     constexpr unsigned cost_scale = 100;
-    std::optional<DominatorTree> dominance;
     // Side 0 combines `a && b` (the second test on the true edge), side 1
     // `a || b` (on the false edge).
     for (const unsigned side : {0U, 1U}) {
@@ -1695,7 +1694,7 @@ bool combine_branch_conditions(
         bool replaces_comparisons = false;
         std::optional<ValueId> replaced;
         if (bitwise && options.tree_dce) {
-            const UseLists uses(function);
+            const auto& uses = analyses.uses();
             replaces_comparisons = uses.uses(*owner.terminator.value).size() == 1 &&
                 uses.uses(*inner.terminator.value).size() == 1;
             if (factored && replaces_comparisons && uses.uses(second_test->tested).size() == 1)
@@ -1703,7 +1702,7 @@ bool combine_branch_conditions(
         }
         if (masked && masked->join == BinaryOperation::ShiftLeft && options.tree_dce) {
             const auto field = comparison_range(function, hir_module, *inner.terminator.value)->tested;
-            const UseLists uses(function);
+            const auto& uses = analyses.uses();
             if (uses.uses(*inner.terminator.value).size() == 1 && uses.uses(field).size() == 1) replaced = field;
         }
         unsigned cost = cost_scale;
@@ -1716,10 +1715,9 @@ bool combine_branch_conditions(
                 speculatable = false;
             } else if (value.kind == ValueKind::PointerLoad ||
                        value.kind == ValueKind::GlobalLoad) {
-                if (!dominance) dominance.emplace(function);
                 speculatable = dereferenceable_load(
                     value, function, hir_module, subtarget.target(),
-                    *dominance, owner_id);
+                    analyses.dominators(), owner_id);
             } else {
                 speculatable = safely_speculatable_for_if_conversion(
                                    value, function, hir_module) ||
@@ -1762,12 +1760,9 @@ bool combine_branch_conditions(
         if (conditions && balance && !range_test && !masked && !bitwise &&
             !options.if_conversion_limit_explicit && !options.if_conversion_memory_limit_explicit &&
             cost <= limit && limit <= options.if_conversion_limit * cost_scale) {
-            if (!*loops) {
-                if (!dominance) dominance.emplace(function);
-                loops->emplace(function, *dominance);
-            }
-            if (const auto loop = (*loops)->innermost_loop(owner_id)) {
-                const auto& members = (*loops)->loops()[*loop].blocks;
+            const auto& loops = analyses.loops();
+            if (const auto loop = loops.innermost_loop(owner_id)) {
+                const auto& members = loops.loops()[*loop].blocks;
                 if (members.contains(common_id.value) != members.contains(target_id.value))
                     limit = limit * (100U - balance) / 100U;
             }
@@ -1931,8 +1926,7 @@ bool if_convert_diamonds(
     // diamond whose arm was this one), so sweep until nothing changes.
     std::unordered_map<std::uint32_t, EffectId> forwarded;
     bool changed = false;
-    std::optional<DominatorTree> dominance;
-    std::optional<LoopForest> loops;
+    FunctionAnalysisManager analyses(function);
     for (bool converted = true; converted;) {
         converted = false;
         for (std::size_t index = 0; index < function.blocks.size(); ++index) {
@@ -1941,11 +1935,10 @@ bool if_convert_diamonds(
             }
             while (if_convert_one_diamond(function, hir_module, subtarget,
                                           counts, index, hoisted_constants, price_size,
-                                          packed_trial, dominance, options, forwarded) ||
+                                          packed_trial, analyses, options, forwarded) ||
                    (!price_size && combine_branch_conditions(
-                       function, hir_module, subtarget, index, options, forwarded, CombinedTests::All, &loops))) {
-                loops.reset();
-                dominance.reset();
+                       function, hir_module, subtarget, index, options, forwarded, CombinedTests::All, analyses))) {
+                analyses.invalidate(PreservedAnalyses::none());
                 converted = changed = true;
             }
         }
@@ -2117,10 +2110,12 @@ bool combine_tests(ManagedFunction& function,
                    const Subtarget& subtarget,
                    const CompilerOptions& options, CombinedTests tests) {
     std::unordered_map<std::uint32_t, EffectId> forwarded;
+    FunctionAnalysisManager analyses(function);
     bool changed = false;
     for (std::size_t index = 0; index < function.blocks.size(); ++index) {
         while (combine_branch_conditions(function, hir_module, subtarget,
-                                         index, options, forwarded, tests)) {
+                                         index, options, forwarded, tests, analyses)) {
+            analyses.invalidate(PreservedAnalyses::none());
             changed = true;
         }
     }
