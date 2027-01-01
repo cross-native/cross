@@ -1,0 +1,181 @@
+// Copyright (C) 2027 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Scalar reference for the two kernels and the random instruction streams.
+// Operate on the same big-endian bytes as the signal processor.
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+static uint8_t d[4096];
+
+static unsigned half(unsigned addr) {
+    return d[addr] * 256u + d[addr + 1];
+}
+
+static int sign16(unsigned x) {
+    return (int)(x & 32767) - (int)(x & 32768);
+}
+
+static int sample(unsigned start, unsigned i) {
+    return sign16(half(start + i * 2));
+}
+
+static uint32_t word(unsigned addr) {
+    return (uint32_t)half(addr) << 16 | half(addr + 2);
+}
+
+static void put(unsigned addr, unsigned value) {
+    d[addr] = value >> 8;
+    d[addr + 1] = value;
+}
+
+static void store(unsigned addr, uint32_t value) {
+    put(addr, value >> 16);
+    put(addr + 2, value);
+}
+
+static int clip(int64_t x) {
+    return x < -32768 ? -32768 : x > 32767 ? 32767 : (int)x;
+}
+
+static int64_t floor_div(int64_t x, int divisor) {
+    return x / divisor - (x % divisor < 0);
+}
+
+static int rounded(int64_t dot) {
+    return clip(floor_div(dot + 16384, 32768));
+}
+
+static void resample(void) {
+    uint32_t pos = word(16), pitch = word(20);
+    for (int i = 0; i < 8; i++, pos += pitch) {
+        unsigned phase = pos >> 10 & 63;
+        int64_t dot = 0;
+        for (int j = 0; j < 4; j++)
+            dot += sample(256, (pos >> 16) + j) * sample(1024, phase * 4 + j);
+        put(2048 + 2*i, rounded(dot));
+    }
+    store(16, pos);
+}
+
+static void matrix(void) {
+    unsigned mask = 0;
+    for (int i = 0; i < 8; i++) {
+        int v[4];
+        for (int row = 0; row < 4; row++) {
+            int64_t dot = 0;
+            for (int k = 0; k < 4; k++)
+                dot += sample(256, k*8+i) * sample(1024, row*4+k);
+            v[row] = rounded(dot);
+            put(2048 + 16*row + 2*i, v[row]);
+        }
+        if (v[2] > v[3]) mask |= 1u << i;
+    }
+    store(2112, mask);
+}
+
+static int element(int e, int i) {
+    if (e < 2) return i;
+    if (e < 4) return (i & 6) + (e & 1);
+    if (e < 8) return (i & 4) + (e & 3);
+    return e - 8;
+}
+
+static int64_t sign48(int64_t x) {
+    const int64_t top = INT64_C(1) << 47;
+    return (x & (top - 1)) - (x & top);
+}
+
+// A stream descriptor contains the six-bit function, source vector,
+// selector and destination lane. Record result and ACC_LO at each step,
+// then all three slices of the accumulator and the two flag registers.
+static int stream(void) {
+    int64_t acc[8] = {0};
+    unsigned vco = 0, vcc = 0;
+    int r[8];
+    for (int i = 0; i < 8; i++) r[i] = sample(256, i);
+    for (int step = 0; step < d[32]; step++) {
+        const uint8_t *p = d + 64 + 4*step;
+        unsigned op = p[0], carry = 0, cond = 0;
+        for (int i = 0; i < 8; i++) {
+            unsigned bit = 1u << i;
+            int x = r[i], y = sample(256 + 16*p[1], element(p[2], i));
+            unsigned u = x & 65535, v = y & 65535;
+            int c = !!(vco & bit), ne = !!(vco & (bit << 8));
+            int a, dst, select;
+            if (op < 16) {
+                int64_t term;
+                switch (op & 7) {
+                case 0: term = 2LL*x*y + (op == 0 ? 32768 : 0); break;
+                case 4: term = u*v >> 16; break;
+                case 5: term = (int64_t)x*v; break;
+                case 6: term = (int64_t)u*y; break;
+                case 7: term = 65536LL*x*y; break;
+                default: return 2;
+                }
+                acc[i] = sign48(term + (op >= 8 ? acc[i] : 0));
+                int64_t middle = floor_div(acc[i], 65536);
+                if (op == 4 || op == 6) dst = acc[i] & 65535;
+                else if (op == 12 || op == 14)
+                    dst = middle != clip(middle) ? (middle < 0 ? 0 : 65535) : acc[i] & 65535;
+                else dst = clip(middle);
+            } else {
+                switch (op) {
+                case 16: a = x+y+c; break;
+                case 17: a = x-y-c; break;
+                case 19: a = x < 0 ? -y : x > 0 ? y : 0; break;
+                case 20:
+                    a = x+y;
+                    if (u+v > 65535) carry |= bit;
+                    break;
+                case 21:
+                    a = x-y;
+                    if (u < v) carry |= bit;
+                    if (u != v) carry |= bit << 8;
+                    break;
+                case 32: case 33: case 34: case 35:
+                    select = op == 32 ? x < y || (x == y && c && ne) :
+                             op == 33 ? x == y && !ne :
+                             op == 34 ? x != y || ne : x > y || (x == y && !(c && ne));
+                    if (select) cond |= bit;
+                    a = select ? x : y;
+                    break;
+                case 39: a = vcc & bit ? x : y; break;
+                case 40: a = x & y; break;
+                case 41: a = ~(x & y); break;
+                case 42: a = x | y; break;
+                case 43: a = ~(x | y); break;
+                case 44: a = x ^ y; break;
+                case 45: a = ~(x ^ y); break;
+                case 51: a = y; break;
+                default: return 3;
+                }
+                acc[i] = acc[i] - (acc[i] & 65535) + (a & 65535);
+                dst = op == 51 && i != p[3] ? x : op <= 19 ? clip(a) : a;
+            }
+            r[i] = sign16(dst);
+            put(1536 + step*32 + i*2, dst);
+            put(1552 + step*32 + i*2, acc[i]);
+        }
+        if (op == 16 || op == 17 || op == 20 || op == 21 ||
+            (op >= 32 && op <= 35) || op == 39) vco = carry;
+        if (op >= 32 && op <= 35) vcc = cond;
+        put(512 + 4*step, vco);
+        put(514 + 4*step, vcc);
+    }
+    for (int i = 0; i < 8; i++)
+        for (int j = 0; j < 3; j++)
+            put(3584 + 16*j + 2*i, (uint64_t)acc[i] >> (32 - j*16));
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2 || fread(d, 1, sizeof d, stdin) != sizeof d) return 1;
+    if (!strcmp(argv[1], "resample")) resample();
+    else if (!strcmp(argv[1], "matrix")) matrix();
+    else if (!strcmp(argv[1], "stream")) {
+        if (stream()) return 2;
+    } else return 3;
+    return fwrite(d, 1, sizeof d, stdout) != sizeof d;
+}

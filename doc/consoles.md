@@ -165,6 +165,21 @@ Set `$sp` to the top of reserved DMEM space before calling a function
 with a frame. A scalar product, quotient or remainder that still needs
 a multiply or divide instruction after optimization is an error.
 
+For a vector example, [the four-tap resampler](../test/target/mips/assembler/rsp_resample.x)
+uses two words at DMEM offset 16 for the initial 16.16 sample position
+and step. Put the signed halfword samples at 256 and 64 rows of four
+signed Q15 coefficients at 1024. Keep all four taps in the sample buffer
+for each output. The eight outputs start at 2048.
+[The vertex transform](../test/target/mips/assembler/rsp_matrix.x)
+takes eight x, eight y, eight z and eight w values at 256, with a
+row-major 4 by 4 matrix at 1024. It writes the four output vectors
+at 2048 and the far-plane mask at 2112. Both programs use the same
+build commands as `add.x`.
+
+The optional execution test accepts `CROSS_RSP_RUNNER`, an executable
+called with IMEM, initial DMEM and output file names. Start at PC zero,
+run to `break` and write all 4096 bytes of DMEM in address order.
+
 Overlays can share an IMEM address. In a copy of the layout, select the
 resident text explicitly and add these images for sections `.filter`
 and `.transform`. Check that the resident code ends by 0x1800. Write
