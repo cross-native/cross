@@ -522,6 +522,12 @@ semihost:
 
 In `flash.ld`, changing the virtual address leaves the load address just
 after the code and constants. Reset copies the initial values from there.
+Copy the whole image through the closing brace in column one. From
+the source directory you can extract it with
+
+```sh
+awk '/^image app /,/^}$/' doc/targets.md > flash.ld
+```
 
 ```text
 image app [[format(binary)]] (.v = 0, .p = 0) {

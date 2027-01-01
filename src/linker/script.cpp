@@ -2101,7 +2101,7 @@ private:
             if (!expect("{") || !image_section_items(section, keep) || !expect(";")) return false;
             script_.commands.push_back(std::move(section));
         }
-        if (!included && !image.empty() && !failed_) error(pos_, "expected '}'");
+        if (!included && !image.empty() && !failed_) error(pos_, "expected '}' to close image '" + image + "'");
         return !failed_;
     }
 
