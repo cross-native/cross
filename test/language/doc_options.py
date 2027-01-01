@@ -263,8 +263,10 @@ for flag, (kind, _, detail) in baseline.items():
 # Check references as well as definitions. GNU ld options and COFF
 # directives in the format notes belong to other command languages.
 for name, text in docs.items():
+    continuation = False
     for number, line in enumerate(text.splitlines(), 1):
-        if line.startswith(("awk ", "qemu-system-arm ")):
+        if continuation or line.startswith(("awk ", "qemu-system-arm ", "xcrun ")):
+            continuation = line.endswith("\\")
             continue
         for flag in spelling.findall(line):
             if flag in mentioned or positive(flag) in mentioned or flag in families:

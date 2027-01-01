@@ -8908,6 +8908,10 @@ if(BUILD_TESTING)
             ARCHS aarch64 LABELS feature.abi feature.macho feature.unwind feature.dwarf check.run
             SKIP_RETURN_CODE 77
             ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_ld>)
+        cross_target_tests(cross_darwin_libsystem "${aarch64_darwin}/libsystem.py"
+            ARCHS aarch64 LABELS feature.macho feature.abi check.link
+            SKIP_RETURN_CODE 77
+            ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as>)
         foreach(mode IN ITEMS objects llvm)
             cross_target_tests(cross_darwin_${mode} "${aarch64_darwin}/objects.py"
                 ARCHS aarch64 LABELS feature.assembler feature.macho feature.relocation check.compile

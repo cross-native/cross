@@ -1357,6 +1357,16 @@ and the syntax for each target.
 | `-W`, `--no-warn` | Suppress warnings. |
 | `--help`, `--version` | Print usage or version information. |
 
+On Apple Silicon, use the Cross assembler for `cc -S` output as follows.
+You can also use `cc -c` to assemble in the compiler.
+
+```sh
+cc -target aarch64-apple-darwin -S hello.x -o hello.s
+as -target aarch64-apple-darwin hello.s -o hello.o
+```
+
+Continue with [Linking on Apple Silicon](#linking-on-apple-silicon).
+
 ### MIPS assembler options
 
 | Option | Effect |
@@ -1402,6 +1412,40 @@ general- and local-dynamic resolver sequences relax to local-exec.
 See [Windows](#windows-executables), [static PIE](#static-position-independent-executables),
 [dynamic linking](#dynamic-elf-linking) and [RPX](#rpx-output)
 for format-specific limits.
+
+### Linking on Apple Silicon
+
+Use Cross `cc` to make the Mach-O object. Cross `ld` accepts ELF on
+AArch64. For Mach-O, link with Apple's `cc` driver or Apple's `ld` from
+the command line tools. On macOS, `xcrun` selects those tools even when
+the Cross tools come first on `PATH`.
+
+Save this as `hello.x`. Both `main` and `puts` use the platform C ABI.
+The system library `libSystem` provides `puts`.
+
+```text
+[[abi("aapcs64_darwin")]] i32 puts(const u8 *line);
+[[abi("aapcs64_darwin")]] global i32 main() {
+    puts("Hello from Cross on Apple Silicon!");
+    return 0;
+}
+```
+
+```sh
+cc -target aarch64-apple-darwin -c hello.x -o hello.o
+xcrun cc -arch arm64 hello.o -o hello
+./hello
+```
+
+The program prints `Hello from Cross on Apple Silicon!` and a newline.
+To invoke Apple's linker directly for the same object, pass the SDK path,
+the deployment target and the SDK version.
+
+```sh
+xcrun ld -arch arm64 -e _main -o hello hello.o \
+    -platform_version macos 11.0 "$(xcrun --sdk macosx --show-sdk-version)" \
+    -syslibroot "$(xcrun --sdk macosx --show-sdk-path)" -lSystem
+```
 
 ### Link inputs and symbols
 
