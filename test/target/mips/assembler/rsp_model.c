@@ -47,9 +47,9 @@ static int rounded(int64_t dot) {
     return clip(floor_div(dot + 16384, 32768));
 }
 
-static void resample(void) {
+static void resample(unsigned blocks) {
     uint32_t pos = word(16), pitch = word(20);
-    for (int i = 0; i < 8; i++, pos += pitch) {
+    for (unsigned i = 0; i < 8*blocks; i++, pos += pitch) {
         unsigned phase = pos >> 10 & 63;
         int64_t dot = 0;
         for (int j = 0; j < 4; j++)
@@ -84,22 +84,24 @@ static void filter(void) {
     }
 }
 
-static void predict(void) {
-    int first = sample(256, 6), last = sample(256, 7);
+static void predict(unsigned block) {
+    unsigned history = block ? 2048 + 16*(block-1) : 256;
+    unsigned residual = 272 + 16*block;
+    int first = sample(history, 6), last = sample(history, 7);
     for (int i = 0; i < 8; i++) {
         int64_t dot = (int64_t)first * sample(1024, i) + (int64_t)last * sample(1040, i);
         for (int j = 0; j < i; j++)
-            dot += (int64_t)sample(272, j) * sample(1040, i-j-1);
-        put(2048 + 2*i, clip(rounded(dot) + sample(272, i)));
+            dot += (int64_t)sample(residual, j) * sample(1040, i-j-1);
+        put(2048 + 16*block + 2*i, clip(rounded(dot) + sample(residual, i)));
     }
 }
 
-static void mix(void) {
+static void mix(unsigned src, unsigned dst) {
     for (int channel = 0; channel < 4; channel++) {
         int gain = sample(272, channel);
-        unsigned base = 2048 + 16*channel;
+        unsigned base = dst + 16*channel;
         for (int i = 0; i < 8; i++) {
-            int scaled = rounded(gain * sample(256, i));
+            int scaled = rounded(gain * sample(src, i));
             put(base + 2*i, clip(scaled + sample(base, i)));
         }
     }
@@ -265,11 +267,16 @@ static int stream(void) {
 
 int main(int argc, char **argv) {
     if (argc != 2 || fread(d, 1, sizeof d, stdin) != sizeof d) return 1;
-    if (!strcmp(argv[1], "resample") || !strcmp(argv[1], "RESAMPLE")) resample();
+    if (!strcmp(argv[1], "resample") || !strcmp(argv[1], "RESAMPLE")) resample(1);
     else if (!strcmp(argv[1], "filter")) filter();
-    else if (!strcmp(argv[1], "PREDICT")) predict();
-    else if (!strcmp(argv[1], "MIX")) mix();
-    else if (!strcmp(argv[1], "matrix")) matrix();
+    else if (!strcmp(argv[1], "PREDICT")) predict(0);
+    else if (!strcmp(argv[1], "MIX")) mix(256, 2048);
+    else if (!strcmp(argv[1], "blocks_RESAMPLE")) resample(word(24));
+    else if (!strcmp(argv[1], "blocks_PREDICT")) {
+        for (unsigned i = 0; i < word(24); i++) predict(i);
+    } else if (!strcmp(argv[1], "blocks_MIX")) {
+        for (unsigned i = 0; i < word(24); i++) mix(320 + 16*i, 2048 + 64*i);
+    } else if (!strcmp(argv[1], "matrix")) matrix();
     else if (!strcmp(argv[1], "divider")) divider();
     else if (!strcmp(argv[1], "stream")) {
         if (stream()) return 2;

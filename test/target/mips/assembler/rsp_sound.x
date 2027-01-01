@@ -42,6 +42,7 @@ typedef i32 L [[ext_vector_type(8)]];
 #define PUT(i,r) { \
     SAVE(i,r); \
 }
+#ifndef BLOCKS
 global void run() {
     u32 *control=(u32 *)16;
     u32 pos=control[0], pitch=control[1];
@@ -63,7 +64,9 @@ global void run() {
     control[0]=pos;
     $::_break();
 }
+#endif
 #elif defined(PREDICT)
+#ifndef BLOCKS
 // Two rows describe the response to the last two samples. At lane i,
 // residual j < i contributes with tap i-j-1 of the second row. Shift
 // that row into a zero vector to start each contribution at j+1.
@@ -100,6 +103,7 @@ global void run() {
     *(V *)2048=result;
     $::_break();
 }
+#endif
 #elif defined(MIX)
 // Mix one block into four buses and advance the Q15 gains for the next.
 #ifdef BUILTINS
@@ -116,6 +120,7 @@ global void run() {
     a=CLIP(sum); \
 }
 #endif
+#ifndef BLOCKS
 global void run() {
     V *src=(V *)256, *dst=(V *)2048;
     V x=src[0], gain=src[1], step=src[2];
@@ -135,4 +140,5 @@ global void run() {
     src[1]=gain;
     $::_break();
 }
+#endif
 #endif

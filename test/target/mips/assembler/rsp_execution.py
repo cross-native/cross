@@ -315,3 +315,20 @@ if mode == 'execute':
             data[144:154] = b'\x80\x00' * 5
             data[256:768] = b'\x80\x00' * 256
         check('filter', data, case)
+
+
+# Exercise both the peeled passes and the repeated back edge. Check
+# the state after the last store, including all eight wrapping gains.
+for kernel in ('RESAMPLE', 'PREDICT', 'MIX'):
+    asm = build(here / 'rsp_blocks.x', defines=['-D' + kernel], data_limit=16)
+    assert '\tmfc2\t' not in asm and '\tmtc2\t' not in asm
+    if mode == 'execute':
+        rng = random.Random(0x6405)
+        pool = Path('dmem').read_bytes()
+        for case in range(64):
+            data = bytearray(rng.randbytes(4096))
+            data[:len(pool)] = pool
+            blocks = 16 - case % 16
+            struct.pack_into('>III', data, 16, rng.randrange(64 << 16),
+                             rng.randrange(2 << 16), blocks)
+            check('blocks_' + kernel, data, case)
