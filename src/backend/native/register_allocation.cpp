@@ -1132,6 +1132,14 @@ std::size_t color_degree(machine::Function& function, const RegisterFile& file,
                     }
                     weight = key;
                     best = color;
+                    // An intact, free color with no save or encoding cost
+                    // cannot lose a tie unless a partner or endpoint can
+                    // distinguish the remaining colors.
+                    if (!held_by.any && !splits[color.first] &&
+                        value.ranked_endpoints.empty() && value.backedges.empty() &&
+                        problem.copies_of[id].empty() && value.destructive.empty() &&
+                        (!policy.encoding_cost || (value.affinities.empty() && !policy.encoding_cost(id, color))) &&
+                        !fresh_save_cost(color)) break;
                 }
                 if (!best) return;
                 preferred.assign(1, *best);

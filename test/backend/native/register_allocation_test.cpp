@@ -2261,9 +2261,11 @@ bool home_register_effect_test() {
     unsigned priced = 0;
     policy.priority = native::AllocationPriority::Degree;
     policy.prioritize_spill_cost = true;
-    policy.encoding_cost = [&](std::uint32_t id, native::RegisterCandidate color) {
-        // The final encoding pass also prices each winner. Count only alternatives.
-        if (id > n && color.first == 1) ++priced;
+    // Count pricing once per choice, even if the first color wins
+    // without comparing any alternatives.
+    policy.encoding_cost = [](std::uint32_t, native::RegisterCandidate) { return 0U; };
+    policy.copy_move_bytes = [&](std::uint32_t id) {
+        if (id > n) ++priced;
         return 0U;
     };
     native::settle_home_register_effects(f, file, own, policy, chain);
