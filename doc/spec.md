@@ -5178,6 +5178,8 @@ a managed `[[noreturn]]` function returning `void`, with only `in`
 parameters in automatic locations. It may be variadic. A `return`
 statement or a reachable closing brace is an error. If the compiler
 cannot determine reachability and execution reaches the brace, it traps.
+The entry also traps if a direct call to an external `noreturn` function
+returns unexpectedly.
 The entry has no return address. Using `$::return_address()` in its
 body, calling the entry, taking its address or using its ABI on a
 function pointer is an error. Its link name has no effect on these rules.

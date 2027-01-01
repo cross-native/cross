@@ -80,6 +80,26 @@ def diagnostics(flags):
                            capture_output=True, text=True, timeout=30)
         assert p.returncode and "bad.x:1:" in p.stderr and expected in p.stderr, (source, p.stderr)
 
+    Path("end.x").write_text('[[noreturn]] global void stop(); ' + entry + ' { stop(); }')
+    run(cc, *flags, "-O2", "-S", "end.x", "-o", "end.s")
+    trap = {"x86_64": "ud2", "aarch64": "brk", "arm": ".inst 0xe7f000f0",
+            "mips": "break", "powerpc": "trap", "riscv": "ebreak"}[arch]
+    assert trap in Path("end.s").read_text().split("stop", 1)[1]
+
+    if arch == "x86_64":
+        # The contract also applies to a user model with another name.
+        model = 'abi "boot" { architecture = "x86-64"; inherits = "linux-start"; '
+        Path("boot.x").write_text(entry.replace("linux-start", "boot") + ' { $::trap(); }')
+        for option, reason in (("", ""), ("return_address_bytes = 8;", "no_caller ABI")):
+            Path("boot.xm").write_text(model + option + "}")
+            p = subprocess.run([cc, *flags, "--model=boot.xm", "-g", "-S", "boot.x", "-o", "boot.s"],
+                               capture_output=True, text=True, timeout=30)
+            if reason:
+                assert p.returncode and reason in p.stderr, p.stderr
+            else:
+                p.check_returncode()
+                assert ".cfi_undefined %rip" in Path("boot.s").read_text()
+
 
 missing = []
 for machine in targets[arch]:

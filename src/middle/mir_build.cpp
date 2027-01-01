@@ -1024,13 +1024,8 @@ std::optional<ManagedFunction> ManagedLowerer::lower_function(const hir::Functio
             !function.noreturn()) {
             copy_out_parameters(function.location);
             terminate(TerminatorKind::Return, function.location, std::nullopt, {});
-        } else if (find_abi(target_, function.abi)->no_caller) {
-            const auto end = function.definition->body->scope_end;
-            const auto trap = add_effectful(ValueKind::Intrinsic, *hir_.builtin(BuiltinType::Void), end);
-            current_.values[trap.value].intrinsic = IntrinsicOperation::Trap;
-            terminate(TerminatorKind::Trap, end, std::nullopt, {});
         } else {
-            terminate(TerminatorKind::Unreachable, function.location, std::nullopt, {});
+            terminate_no_return(function.location);
         }
     }
     if (failed_) {
@@ -1255,6 +1250,19 @@ ValueId ManagedLowerer::add_effectful(ValueKind kind, hir::TypeId type,
     operation.effect_output = output;
     current_effect_ = output;
     return value;
+}
+
+// An entry has nowhere to return to, even if an external function
+// violates its noreturn contract.
+void ManagedLowerer::terminate_no_return(SourceLocation location) {
+    const auto& function = hir_.function(current_.source);
+    if (find_abi(target_, function.abi)->no_caller) {
+        const auto trap = add_effectful(ValueKind::Intrinsic, *hir_.builtin(BuiltinType::Void), location);
+        current_.values[trap.value].intrinsic = IntrinsicOperation::Trap;
+        terminate(TerminatorKind::Trap, location, std::nullopt, {});
+    } else {
+        terminate(TerminatorKind::Unreachable, location, std::nullopt, {});
+    }
 }
 
 void ManagedLowerer::terminate(TerminatorKind kind, SourceLocation location,

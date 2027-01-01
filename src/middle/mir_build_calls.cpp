@@ -1708,8 +1708,7 @@ ContinuationTask<std::optional<ValueId>> ManagedLowerer::lower_resolved_call_asy
         if (argument.value) call.operands.push_back(*argument.value);
     }
     if (callee && callee->noreturn() && &expression != musttail_call_) {
-        terminate(TerminatorKind::Unreachable, expression.location,
-                  std::nullopt, {});
+        terminate_no_return(expression.location);
         co_return result;
     }
     for (const auto& copyout : copyouts) {

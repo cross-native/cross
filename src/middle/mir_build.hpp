@@ -181,6 +181,8 @@ private:
     ValueId add_effectful(ValueKind kind, hir::TypeId type,
                           SourceLocation location);
 
+    void terminate_no_return(SourceLocation location);
+
     void terminate(TerminatorKind kind, SourceLocation location,
                    std::optional<ValueId> value, std::vector<BlockId> successors,
                    bool naked_must_tail = false);
