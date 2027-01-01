@@ -2,7 +2,7 @@
 
 Building produces four executables: `cc`, the compiler, `cpp`, the
 standalone preprocessor, `as`, the assembler, and `ld`, the x86-64, MIPS,
-AArch64, ARM, and PowerPC ELF linker.
+AArch64, ARM, PowerPC, and RISC-V ELF linker.
 All are self-contained; the shipped compiler models are built into them.
 
 ## Requirements
@@ -99,6 +99,7 @@ run the output natively or under emulation. They use these external tools:
 | `powerpc-linux-gnu-as`, `powerpc-linux-gnu-ld` (or `powerpc-eabi-as`) | Cross-checking PowerPC encodings and links with GNU binutils. Skipped when missing. |
 | `qemu-ppc` | Running linked PowerPC programs; skipped when missing. |
 | `arm-none-eabi-as`, `arm-none-eabi-ld`, `qemu-arm` | Cross-checking ARM encodings and links with GNU binutils, and running the linked programs. Skipped when missing. |
+| `riscv64-linux-gnu-as`, `riscv64-linux-gnu-ld`, `riscv64-linux-gnu-gcc`, `qemu-riscv32`, `qemu-riscv64` | Cross-checking RISC-V encodings, links and calling conventions with GNU binutils and GCC, and running the linked programs. Skipped when missing. |
 | Python 3.11 or later with pytest | Benchmark-driver tests; omitted when Python is missing. |
 | PPSSPPHeadless | Allegrex runtime tests, with `CROSS_PPSSPP_HEADLESS`. |
 

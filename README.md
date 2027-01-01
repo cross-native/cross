@@ -26,8 +26,9 @@ This repository contains the compiler `cc`, the preprocessor `cpp`, the
 assembler `as`, ELF linker `ld`, compiler models, tests, and benchmarks. One
 `cc` build targets x86-64 (ELF, COFF, and Mach-O), MIPS (MIPS I to MIPS64,
 including the VR4300 and Allegrex), AArch64 (ELF and Mach-O), [32-bit ARM and
-Thumb](doc/targets.md#arm) from ARMv4T to ARMv7-A and Cortex-M (ELF), and
-[32-bit big-endian PowerPC](doc/targets.md#powerpc) (ELF). `ld` also writes
+Thumb](doc/targets.md#arm) from ARMv4T to ARMv7-A and Cortex-M (ELF),
+[32-bit big-endian PowerPC](doc/targets.md#powerpc) (ELF), and
+[RISC-V](doc/targets.md#risc-v) with 32 and 64 bits (ELF). `ld` also writes
 [images for ten game consoles](doc/consoles.md). Cross is a pre-1.0 draft: the
 compiler implements part of the current specification draft
 ([doc/spec.md](doc/spec.md), 0.9), `cc --version` reports the draft it
@@ -49,9 +50,9 @@ build/bin/cc -c -O2 -target x86_64-unknown-linux-gnu example.x -o example.o
 
 `cc` produces assembly or object files, or runs a file's `$::eval` items as a
 script ([doc/invoke.md](doc/invoke.md#scripts)), and does not link; `ld`
-links x86-64, MIPS, AArch64, ARM, and PowerPC objects, with a linker script
-or a layout of its own. Without `-target`, `cc` compiles for the host it was
-built on.
+links x86-64, MIPS, AArch64, ARM, PowerPC, and RISC-V objects, with a linker
+script or a layout of its own. Without `-target`, `cc` compiles for the host it
+was built on.
 
 ## Documentation
 
