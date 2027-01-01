@@ -6,6 +6,10 @@
 
 #include "target/subtarget.hpp"
 #include "target/target.hpp"
+#include "middle/mir.hpp"
+#include "middle/abi_value.hpp"
+#include "middle/data_ir.hpp"
+#include "middle/mir_cleanup.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -407,6 +411,18 @@ bool share_immutable_aggregate_slots(ManagedFunction& function, hir::Module& hir
         if (variable.slot) variable.constant_storage = objects[variable.slot->value];
     remove_effectful_values(function, removed);
     return true;
+}
+
+void share_immutable_aggregates(ManagedModule& module, hir::Module& hir_module,
+                                data::Module& data_module, const Subtarget& subtarget,
+                                const CompilerOptions& options) {
+    if (!options.tree_sra || !options.tree_dce) return;
+    if (options.emit != EmitKind::Assembly && options.emit != EmitKind::Object &&
+        options.emit != EmitKind::Link) return;
+    for (auto& function : module.functions)
+        if (share_immutable_aggregate_slots(function, hir_module, data_module,
+                                            subtarget, options))
+            eliminate_dead_values(function, hir_module, options.floating_environment);
 }
 
 } // namespace cross::mir

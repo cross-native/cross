@@ -7,7 +7,10 @@
 #include "middle/mir_analysis.hpp"
 #include "target/subtarget.hpp"
 #include "target/target.hpp"
+#include "middle/mir.hpp"
 
+#include <cstdint>
+#include <utility>
 #include <algorithm>
 #include <cassert>
 #include <limits>
@@ -3268,6 +3271,46 @@ bool repeat_comparisons(ManagedFunction& function, const hir::Module& module, co
         if (block.terminator.value == test) block.terminator.value = id;
     }
     return !copies.empty();
+}
+
+// Gives the edge from `from` to `to`, which `from` takes once, a block of
+// its own, last in function order, that branches to `to`, whose phis and
+// effect merge then read the new block where they read `from`. Returns the
+// block.
+BlockId insert_edge_block(ManagedFunction& function, BlockId from, BlockId to) {
+    const BlockId id{static_cast<std::uint32_t>(function.blocks.size())};
+    const EffectId effect{static_cast<std::uint32_t>(function.effects.size())};
+    auto& source = function.blocks[from.value];
+    ManagedEffect merge;
+    merge.id = effect;
+    merge.location = source.terminator.location;
+    merge.kind = EffectKind::Phi;
+    merge.incoming = {{from, source.terminator.effect}};
+    ManagedBlock block;
+    block.id = id;
+    block.location = source.terminator.location;
+    block.predecessors = {from};
+    block.effect = effect;
+    block.terminator.kind = TerminatorKind::Branch;
+    block.terminator.location = source.terminator.location;
+    block.terminator.successors = {to};
+    block.terminator.effect = effect;
+    block.terminator.inline_site = source.terminator.inline_site;
+    std::replace(source.terminator.successors.begin(),
+                 source.terminator.successors.end(), to, id);
+    auto& target = function.blocks[to.value];
+    std::replace(target.predecessors.begin(), target.predecessors.end(), from, id);
+    for (auto& incoming : function.effects[target.effect.value].incoming) {
+        if (incoming.predecessor == from) incoming = {id, effect};
+    }
+    for (const auto value : target.values) {
+        for (auto& incoming : function.values[value.value].incoming) {
+            if (incoming.predecessor == from) incoming.predecessor = id;
+        }
+    }
+    function.effects.push_back(std::move(merge));
+    function.blocks.push_back(std::move(block));
+    return id;
 }
 
 } // namespace cross::mir

@@ -4,7 +4,11 @@
 #include "middle/mir_analysis.hpp"
 #include "middle/mir_slot_liveness.hpp"
 #include "common/integer_semantics.hpp"
+#include "middle/mir.hpp"
+#include "middle/mir_definitions.hpp"
 
+#include <optional>
+#include <vector>
 #include <algorithm>
 #include <limits>
 #include <utility>
@@ -1036,6 +1040,17 @@ bool copies_channels_only(const mir::ManagedFunction& function, hir::FunctionId 
         }
     }
     return true;
+}
+
+std::vector<std::optional<BlockId>> value_definition_blocks(
+    const ManagedFunction& function) {
+    std::vector<std::optional<BlockId>> result(function.values.size());
+    for (const auto& block : function.blocks) {
+        for (const auto value : block.values) {
+            result[value.value] = block.id;
+        }
+    }
+    return result;
 }
 
 } // namespace cross::mir
