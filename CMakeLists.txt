@@ -293,6 +293,14 @@ add_library(cross_middle
     src/middle/machine_ir.cpp
     src/middle/frame_ir.cpp
     src/middle/mir.cpp
+    src/middle/mir_build.cpp
+    src/middle/mir_build_calls.cpp
+    src/middle/mir_build_expr.cpp
+    src/middle/mir_build_init.cpp
+    src/middle/mir_build_memory.cpp
+    src/middle/mir_build_types.cpp
+    src/middle/mir_types.cpp
+    src/middle/mir_verify.cpp
     src/middle/mir_analysis.cpp
     src/middle/mir_call_liveness.cpp
     src/middle/mir_calls.cpp
