@@ -809,7 +809,7 @@ with `-ffixed-REG` leaves fewer available.
 | Option | Default | Effect |
 | --- | --- | --- |
 | `-fcombine-addresses` | Og O1 O2 O3 Os Oz | Fold address calculations into memory operands. On AArch64, a large constant displacement can adjust the base while the load or store scales and extends the index. Reverse indexing by `-i - 1` can use the bitwise complement of a pointer-width index. |
-| `-fcompare-branch-fusion` | Og O1 O2 O3 Os Oz | Combine comparisons with branches or reuse condition flags. |
+| `-fcompare-branch-fusion` | Og O1 O2 O3 Os Oz | Combine comparisons with branches or reuse condition flags. AArch64 can test an unsigned value against a variable power of two by shifting right and branching on zero. |
 | `-fcompare-select-fusion` | O2 O3 Os Oz | Combine comparisons with conditional selects. |
 | `-fcprop-registers` | Og O1 O2 O3 Os Oz | Give copies the same register where possible and remove redundant register moves. |
 | `-fcrossjumping` | O2 O3 Os Oz | Share identical instruction tails after register allocation. A shared tail can cost an extra jump. |

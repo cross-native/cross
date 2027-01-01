@@ -5168,6 +5168,21 @@ private:
         }
         const auto known = constant_of(right);
         if (!known) {
+            // x < 2^n iff a logical right shift by n leaves no set bits.
+            const auto power = [&](mir::ValueId input, mir::ValueId bound, Condition relation) {
+                if ((relation != Condition::Lo && relation != Condition::Hs) ||
+                    !binary_is(bound, mir::BinaryOperation::ShiftLeft)) return false;
+                const auto& shift = value(bound);
+                const auto bits = bits_of(bound);
+                if ((bits != 32 && bits != 64) || constant_of(shift.operands[0]) != 1 ||
+                    constant_of(shift.operands[1]) || claimed(shift.operands[1]) ||
+                    !foldable(bound, compare)) return false;
+                const auto count = amount(shift.operands[1], bits);
+                const auto high = compute(Opcode::Lsrv, bits, {reg(input), count});
+                return on_zero(high, relation == Condition::Hs);
+            };
+            if (options_.machine_dce &&
+                (power(left, right, holds) || power(right, left, swapped(holds)))) return true;
             // An unsigned value and its masked version differ exactly when
             // a cleared bit was set. For a one-element remainder, test that
             // bit directly, even when the rounded bound is also live.

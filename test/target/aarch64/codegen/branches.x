@@ -37,6 +37,13 @@ volatile u64 zero = 0u64;
     return bits;
 }
 
+[[noinline]] static u32 power_limit(in u32 x, in u64 y, in u32 n, in u32 m) {
+    u32 bits = 0;
+    if (x >= (1u32 << n)) bits = mark(bits, 1u32);
+    if ((1u64 << m) > y) bits = mark(bits, 2u32);
+    return bits;
+}
+
 [[noinline]] static u32 sign32(in i32 a) {
     u32 bits = 0u32;
     if (a < 0i32) bits = mark(bits, 1u32);
@@ -230,6 +237,10 @@ global u32 test_main() {
         inside(4u32 + z32, 5u32 + z32, 9u32 + z32) != 0u32) {
         return 20u32;
     }
+    if (power_limit(z32, z, 0, 0) != 2u32 ||
+        power_limit(z32 + 1u32, z + 1u64, 0, 0) != 1u32 ||
+        power_limit(0x80000000u32, 0x7fffffffffffffffu64, z32 + 31, z32 + 63) != 3u32 ||
+        power_limit(63u32, 0x8000000000000000u64, z32 + 6, z32 + 63) != 0u32) return 23u32;
     u32 mixed[5] = {4u32, 2u32, 7u32, 1u32, 3u32};
     u32 descending[5] = {5u32, 4u32, 3u32, 2u32, 1u32};
     if (earlier(&source[0], z32) != 0u32 || earlier(&source[0], z32 + 1u32) != 0u32 ||
