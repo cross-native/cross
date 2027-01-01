@@ -47,9 +47,15 @@ struct HazardAccess {
     bool writes{};
 };
 
+// The high doubleword of an EE GPR is live only for a quadword
+// operand. Scalar writes leave it untouched.
+inline constexpr unsigned hi1_storage = 67, lo1_storage = 68, sa_storage = 69;
+inline constexpr unsigned high_gpr = 70;
+using IssuedUnits = std::bitset<high_gpr + 32>;
+
 struct WordEffects {
     std::bitset<5> events;
-    std::bitset<67> reads, writes;
+    IssuedUnits reads, writes;
     std::optional<machine::PhysicalRegisterId> delayed_result;
     std::optional<machine::PhysicalRegisterId> forwarded_merge_input;
     std::vector<HazardAccess> resources;

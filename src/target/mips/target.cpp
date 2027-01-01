@@ -134,6 +134,8 @@ std::vector<RegisterEntry> target_registers() {
     }
     result.push_back({"hi", "hi", 64, "special", "mips1", false, {}});
     result.push_back({"lo", "lo", 64, "special", "mips1", false, {}});
+    for (const auto name : {"hi1", "lo1", "sa"})
+        result.push_back({name, name, 64, "special", "mmi", false, {}});
     for (const auto name : {"vfpu0", "vfpu1", "vfpu2", "vfpu3", "vfpu4", "vfpu5", "vfpu6", "vfpu7"})
         result.push_back({name, name, 512, "vfpu", "vfpu", false, {}});
     return result;
@@ -525,13 +527,13 @@ const SubtargetTable subtargets{
         {"crc", false, false, {"mips64r6"}, {}},
         {"ginv", false, false, {"mips64r6"}, {}},
         {"gpr-mult", false, false, {"mips1"}, {}},
-        {"mmi", false, false, {"mips3"}, {}},
         {"r5900-mult", false, false, {"gpr-mult"}, {}},
         {"vr41-macc", false, false, {"mips3"}, {}},
         {"vr4181-madd", false, false, {"mips3"}, {}},
         {"vr54-macc", false, false, {"mips4"}, {}},
         {"loongson-int", false, false, {"mips3"}, {}},
         {"loongson-fma", false, false, {"mips3", "hard-float"}, {}},
+        {"mmi", false, false, {"mips3"}, {}},
         {"ee-fpu", false, false, {"mips3"}, {}},
         {"non-ieee-float", false, true, {"hard-float", "fp32", "odd-spreg", "single-float"},
          {}, {{"ee-fpu"}}, {}, {"hard-float"}},

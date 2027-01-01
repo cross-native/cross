@@ -266,7 +266,7 @@ void MachineLowerer::create_registers(const mir::ManagedFunction& source) {
         current_.virtual_register_assignments.push_back(std::nullopt);
         current_.rematerialized_immediates.push_back(std::nullopt);
         current_.virtual_register_classes.push_back(
-            is_aggregate(hir_, value.type)
+            is_aggregate(hir_, value.type) && value.kind != mir::ValueKind::MachineInstruction
                 ? machine::VirtualRegisterClass::Memory
             : in_fpr(value.type)
                 ? machine::VirtualRegisterClass::Floating
@@ -603,11 +603,12 @@ void MachineLowerer::create_stack_slots(const mir::ManagedFunction& source) {
         spill.kind = machine::StackSlotKind::Spill;
         const bool aggregate = current_.virtual_register_classes[index] ==
                                machine::VirtualRegisterClass::Memory;
-        spill.size = aggregate        ? (mode.bits + 7U) / 8U
+        const bool quad = !aggregate && mode.bits == 128;
+        spill.size = quad ? 16U : aggregate        ? (mode.bits + 7U) / 8U
                      : floating       ? std::max(4U, (mode.bits + 7U) / 8U)
                      : mode.bits > 32 ? 8U
                                       : 4U;
-        spill.alignment = spill.size >= 8 ? 8U : 4U;
+        spill.alignment = quad ? 16U : spill.size >= 8 ? 8U : 4U;
         spill.location = source.location;
         spill.name = "$v" + std::to_string(index);
         spill.spill_for = machine::VirtualRegisterId{
@@ -726,6 +727,8 @@ machine::Instruction MachineLowerer::register_instruction(
 bool MachineLowerer::unsupported_vector_operation(const mir::ManagedValue& value) const {
     using mir::ValueKind;
     switch (value.kind) {
+    case ValueKind::MachineInstruction:
+        return false;
     case ValueKind::Parameter:
     case ValueKind::Call:
     case ValueKind::Phi:

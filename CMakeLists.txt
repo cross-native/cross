@@ -389,6 +389,7 @@ add_library(cross_middle
     src/middle/mir_transform.cpp
     src/middle/mir_wide.cpp
     src/middle/mir_vector_lowering.cpp
+    src/target/mips/mmi.cpp
     src/target/mips/vfpu.cpp
     src/middle/mir_lane_lists.cpp
     src/middle/mir_share.cpp
@@ -769,6 +770,11 @@ if(BUILD_TESTING)
             ARCHS x86_64 arm aarch64 powerpc mips
             LABELS feature.vectors feature.codegen check.compile check.diagnostic
             ARGS $<TARGET_FILE:cross_cc>)
+        cross_target_tests(cross_mmi_runtime "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/mmi_runtime.py"
+            ARCHS mips
+            LABELS feature.vectors feature.calls feature.frame feature.codegen isa.r5900 check.runtime
+            SKIP_RETURN_CODE 77
+            ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as>)
         cross_target_tests(cross_mmi "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/mmi.py"
             ARCHS mips
             LABELS feature.assembler feature.codegen feature.model feature.vectors isa.r5900 check.compile

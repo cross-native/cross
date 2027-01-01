@@ -188,7 +188,7 @@ bool FunctionPlanner::writes_hilo(std::string_view opcode) const {
 bool FunctionPlanner::memory_load(std::string_view opcode) {
     return opcode == "lb" || opcode == "lbu" || opcode == "lh" ||
            opcode == "lhu" || opcode == "lw" || opcode == "lwu" ||
-           opcode == "ld" || opcode == "lwc1" || opcode == "ldc1" ||
+           opcode == "ld" || opcode == "lq" || opcode == "lwc1" || opcode == "ldc1" ||
            opcode == "ll" || opcode == "lld" ||
            opcode == "lwpc" || opcode == "lwupc" || opcode == "ldpc";
 }
@@ -529,7 +529,7 @@ bool FunctionPlanner::hazard_load(std::string_view opcode) {
 
 bool FunctionPlanner::hazard_store(std::string_view opcode) {
     return opcode == "sb" || opcode == "sh" || opcode == "sw" ||
-           opcode == "sd" || opcode == "swc1" || opcode == "sdc1" ||
+           opcode == "sd" || opcode == "sq" || opcode == "swc1" || opcode == "sdc1" ||
            opcode == "sc" || opcode == "scd" || opcode == "swl" ||
            opcode == "swr" || opcode == "sdl" || opcode == "sdr";
 }
@@ -637,6 +637,7 @@ WordEffects FunctionPlanner::word_effects(const machine::Instruction& selected, 
         for (auto reg : regs)
             allocated_register_units(subtarget_, *plan_.issued_function, reg, true, [&](unsigned unit) {
                 if (unit < units.size()) units.set(unit);
+                if (unit < fpr_physical_base && reg.mode == machine::i128) units.set(high_gpr + unit);
             });
     };
     collect(selected.uses, effects.reads);
@@ -707,6 +708,15 @@ IssuedInstruction FunctionPlanner::issued_word(std::string_view opcode, std::str
     return word;
 }
 
+static std::optional<machine::PhysicalRegisterId> issued_storage(std::string_view name) {
+    if (name == "hi") return hi_storage;
+    if (name == "lo") return lo_storage;
+    if (name == "hi1") return machine::PhysicalRegisterId{hi1_storage};
+    if (name == "lo1") return machine::PhysicalRegisterId{lo1_storage};
+    if (name == "sa") return machine::PhysicalRegisterId{sa_storage};
+    return physical_register_id(name);
+}
+
 // Read the encoded form's effects independently of the scheduler's
 // Machine IR effects, including implicit registers and paired FPRs.
 IssuedRegisters issued_registers(const Subtarget& subtarget, const IssuedInstruction& word,
@@ -720,10 +730,10 @@ IssuedRegisters issued_registers(const Subtarget& subtarget, const IssuedInstruc
             if (auto id = gpr_id(reg.substr(1)); id && id->value != 0) result.writes.set(id->value);
     }
     const auto add = [&](std::string_view name, unsigned bits, auto& units) {
-        const auto id = name == "hi" ? std::optional{hi_storage} :
-                        name == "lo" ? std::optional{lo_storage} : physical_register_id(name);
+        const auto id = issued_storage(name);
         if (!id || id->value == 0 || id->value >= units.size()) return;
         units.set(id->value);
+        if (bits == 128 && id->value < fpr_physical_base) units.set(high_gpr + id->value);
         if (bits == 64 && id->value >= fpr_physical_base && id->value < fcc0.value &&
             (id->value & 1U) == 0 && occupies_fpr_pair(subtarget, bits))
             units.set(id->value + 1U);
@@ -814,8 +824,8 @@ void FunctionPlanner::instruction(const machine::Instruction& selected, std::str
             if (form) for (auto name : form->implicit_writes) {
                 // Registry builtins retain these resources on their typed
                 // form instead of adding allocator register operands.
-                if (name == "hi") declared.set(hi_storage.value);
-                if (name == "lo") declared.set(lo_storage.value);
+                if (const auto id = issued_storage(name); id && id->value >= hi_storage.value)
+                    declared.set(id->value);
                 if (name == "fcsr") declared.set(fcc0.value);
             }
             auto extra = issued_registers(subtarget_, word, *actual_form).writes & ~declared;
@@ -861,9 +871,7 @@ void FunctionPlanner::instruction(const machine::Instruction& selected, std::str
         }
         const auto implicit = [](const auto& resources, auto& units) {
             for (auto name : resources) {
-                if (name == "hi") units.set(hi_storage.value);
-                else if (name == "lo") units.set(lo_storage.value);
-                else if (const auto id = physical_register_id(name)) units.set(id->value);
+                if (const auto id = issued_storage(name)) units.set(id->value);
             }
         };
         implicit(form->implicit_reads, word.effects.reads);

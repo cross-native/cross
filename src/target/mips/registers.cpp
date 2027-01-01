@@ -27,6 +27,7 @@ namespace cross::mips {
 namespace detail {
 
 std::optional<machine::PhysicalRegisterId> gpr_id(std::string_view name) {
+    if (name == "q0") return machine::PhysicalRegisterId{0};
     const auto found = std::find(gpr_names.begin(), gpr_names.end(), name);
     if (found == gpr_names.end()) return std::nullopt;
     return machine::PhysicalRegisterId{
@@ -298,6 +299,10 @@ native::RegisterFile MachineLowerer::register_file(const machine::Function& func
     for (unsigned id = 0; hard_units_.any() && id < hard_units_.size(); ++id)
         if (hard_units_.test(id)) file.reserved.insert(id);
     file.class_rules.push_back({machine::VirtualRegisterClass::Integer, 1, gpr_bits, 0});
+    // Both views require the same low unit. Keep that as the color
+    // and its width as the maximum preserved by an ordinary call.
+    if (subtarget_.has_feature(Feature::Mmi))
+        file.class_rules.push_back({machine::VirtualRegisterClass::Integer, 128, 128, 0});
     if (colorable_floating(subtarget_, 32)) {
         file.class_rules.push_back({machine::VirtualRegisterClass::Floating, 1, 32, 1});
     }

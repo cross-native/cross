@@ -515,7 +515,7 @@ void fill_issued_load_delays(HazardPass& hazards, const Subtarget& subtarget);
 // The registers that an issued word itself reads and writes. Its effects
 // cover the whole expansion that it belongs to.
 struct IssuedRegisters {
-    std::bitset<lo_storage.value + 1> reads, writes;
+    IssuedUnits reads, writes;
 };
 IssuedRegisters issued_registers(const Subtarget& subtarget, const IssuedInstruction& word,
                                  const ModelInstruction& form);

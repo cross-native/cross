@@ -398,6 +398,29 @@ least three instructions after any other access to SA.
     sq      $8,0($6)
 ```
 
+The instruction built-ins use ordinary 16-byte vectors. A packed
+operation interprets the bits according to the named instruction.
+For example, `paddub` adds sixteen unsigned bytes with saturation.
+
+```x
+typedef u8 pixels [[vector_size(16)]];
+
+global void brighten(in pixels *left, in pixels *right, in pixels *dst) {
+    pixels sum;
+    $::_paddub(sum, *left, *right);
+    *dst = sum;
+}
+```
+
+Each packed value occupies both doublewords of one GPR. A scalar
+instruction writes only the low doubleword. The o32 ABI gives no
+preservation guarantee for the high doubleword, even in a saved
+register. A packed value that crosses a call can spill to a 16-byte
+aligned slot. The compiler uses two doubleword transfers when it
+cannot prove quadword alignment, with merge loads or stores for an
+unaligned doubleword. Interrupt functions save the full GPRs they
+change and preserve both accumulator pairs and SA.
+
 The FPU has 32 single-precision registers and a separate accumulator.
 It rounds toward zero, treats subnormals as zero and has no infinities
 or NaNs. Exponent 255 represents finite numbers. Avoid depending on

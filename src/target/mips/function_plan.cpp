@@ -425,6 +425,9 @@ std::optional<mir::FunctionAssembly> FunctionPlanner::emit_function(
                     missing = id < fpr_physical_base ? gpr_name({id}) : fpr_name({id});
             if (effects.writes.test(hi_storage.value) && !special("hi")) missing = "hi";
             if (effects.writes.test(lo_storage.value) && !special("lo")) missing = "lo";
+            if (effects.writes.test(hi1_storage) && !special("hi1")) missing = "hi1";
+            if (effects.writes.test(lo1_storage) && !special("lo1")) missing = "lo1";
+            if (effects.writes.test(sa_storage) && !special("sa")) missing = "sa";
             if ((effects.writes_fcc || effects.writes_fcsr) && !special("flags")) missing = "flags";
             if (!missing.empty()) {
                 diagnostics_.error(entity.location, "manual MIPS function writes '" +
@@ -895,7 +898,7 @@ public:
     unsigned cycle() const { return cycle_; }
 
 private:
-    std::array<unsigned, lo_storage.value + 1> ready_{};
+    std::array<unsigned, IssuedUnits{}.size()> ready_{};
     unsigned cycle_{}, cache_{}, last_ready_{};
 };
 

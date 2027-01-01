@@ -14448,7 +14448,7 @@ instruction "maddu1/accumulator" {
 
 instruction "mfhi1" {
     architecture = "mips";
-    operands = ["rd:gpr32"];
+    operands = ["rd:gpr"];
     encoding = "011100 00000 00000 rd:5 00000 010000";
     features = ["r5900-mult"];
     reads = ["hi1"];
@@ -14458,7 +14458,7 @@ instruction "mfhi1" {
 
 instruction "mthi1" {
     architecture = "mips";
-    operands = ["rs:gpr32"];
+    operands = ["rs:gpr"];
     encoding = "011100 rs:5 00000 00000 00000 010001";
     features = ["r5900-mult"];
     reads = ["rs"];
@@ -14468,7 +14468,7 @@ instruction "mthi1" {
 
 instruction "mflo1" {
     architecture = "mips";
-    operands = ["rd:gpr32"];
+    operands = ["rd:gpr"];
     encoding = "011100 00000 00000 rd:5 00000 010010";
     features = ["r5900-mult"];
     reads = ["lo1"];
@@ -14478,7 +14478,7 @@ instruction "mflo1" {
 
 instruction "mtlo1" {
     architecture = "mips";
-    operands = ["rs:gpr32"];
+    operands = ["rs:gpr"];
     encoding = "011100 rs:5 00000 00000 00000 010011";
     features = ["r5900-mult"];
     reads = ["rs"];

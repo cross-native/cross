@@ -4,7 +4,7 @@
 from pathlib import Path
 import shutil
 
-from units import assemble, compile_unit, run, words
+from units import assemble, cc, compile_unit, run, words
 
 profile = '-mprofile=ps2-ee'
 groups = {
@@ -86,3 +86,33 @@ global u64 counts(in u64 a) {
 """
 assert any(w & 0xfc1f07ff == 0x70000004 for w in compile_unit(code, profile, '-O2'))
 compile_unit(code, '-mprofile=vr4300-o32', reject=True)
+
+# A normal vector lvalue can stand in any of the 128-bit positions.
+source = 'typedef i16 V [[vector_size(16)]];\n'
+for instruction, _ in cases(2, 5, 7, 3):
+    mnemonic, operands = instruction.split()
+    name = mnemonic.replace('.', '_')
+    arguments = operands.replace('$2', 'd').replace('$5', '*a').replace('$7', '*b')
+    if mnemonic in ('mfsa', 'mtsa', 'plzcw', 'mtsab', 'mtsah'):
+        continue
+    if mnemonic in ('lq', 'sq'):
+        arguments = 'd,*a' if mnemonic == 'lq' else '*a,*b'
+    store = '*dst = d;' if arguments.startswith('d') else ''
+    source += f"""
+global void test_{name}(in V *a, in V *b, in V *dst) {{
+    V d;
+    $::_{name}({arguments});
+    {store}
+}}
+"""
+compile_unit(source, profile, '-O2')
+
+irq = """
+global void callee();
+[[interrupt("irq")]] global void tick() { callee(); }
+"""
+Path('irq.x').write_text(irq)
+run(cc, profile, '-O2', '-S', '-fcheck-machine-writes', 'irq.x', '-o', 'irq.s')
+code = Path('irq.s').read_text()
+for op in ('sq', 'lq', 'mfhi1', 'mthi1', 'mflo1', 'mtlo1', 'mfsa', 'mtsa', 'eret'):
+    assert op in code, op

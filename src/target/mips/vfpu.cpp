@@ -306,8 +306,10 @@ private:
 } // namespace
 
 std::unique_ptr<VectorUnit> vector_unit_for(VectorEmitter& emitter, const ManagedFunction& f,
-                                            const hir::Module& m, const Subtarget& target) {
-    if (target.target().architecture != "mips" || !target.has_feature(mips::Feature::Vfpu) ||
+                                            hir::Module& m, const Subtarget& target) {
+    if (target.target().architecture != "mips") return {};
+    if (target.has_feature(mips::Feature::Mmi)) return mmi_unit(emitter, f, m, target);
+    if (!target.has_feature(mips::Feature::Vfpu) ||
         !target.vector_float_allowed()) return {};
     // A raw prefix or register can stay live across arbitrary source
     // expressions. Leave the unit entirely to such a function.

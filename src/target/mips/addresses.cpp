@@ -616,7 +616,7 @@ machine::Register MachineLowerer::create_integer_temporary(
     machine::StackSlot spill;
     spill.id = {static_cast<std::uint32_t>(function.stack_slots.size())};
     spill.kind = machine::StackSlotKind::Spill;
-    spill.size = mode.bits > 32 ? 8U : 4U;
+    spill.size = mode.bits > 64 ? 16U : mode.bits > 32 ? 8U : 4U;
     spill.alignment = spill.size;
     spill.location = location;
     spill.name = "$" + std::string(purpose) + "." +

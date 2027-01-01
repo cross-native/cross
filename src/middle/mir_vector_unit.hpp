@@ -16,6 +16,10 @@ public:
     virtual ValueId constant(hir::TypeId type, std::uint64_t bits) = 0;
     virtual ValueId cast(hir::TypeId type, ValueId value, CastOperation op = CastOperation::Reinterpret) = 0;
     virtual ValueId lane(ValueId value, unsigned i) = 0;
+    virtual ValueId reinterpret_lane(ValueId value, hir::TypeId type, unsigned i) = 0;
+    virtual ValueId instruction(ManagedValue value) = 0;
+    virtual ValueId piece(const ManagedValue& access, ValueId base, hir::TypeId type, unsigned index,
+                          unsigned alignment, std::optional<ValueId> store, bool last) = 0;
     virtual ValueId address(const ManagedValue& access) = 0;
     virtual ValueId binary(BinaryOperation op, hir::TypeId type, ValueId a, ValueId b) = 0;
     virtual ValueId emit(const InstructionEntry& form, hir::TypeId result,
@@ -32,7 +36,10 @@ public:
     virtual void flush() = 0;
 };
 
+bool vector_unit_instruction(const InstructionEntry& form);
+std::unique_ptr<VectorUnit> mmi_unit(VectorEmitter& emitter, const ManagedFunction& function,
+                                     hir::Module& module, const Subtarget& target);
 std::unique_ptr<VectorUnit> vector_unit_for(VectorEmitter& emitter, const ManagedFunction& function,
-                                            const hir::Module& module, const Subtarget& target);
+                                            hir::Module& module, const Subtarget& target);
 
 } // namespace cross::mir

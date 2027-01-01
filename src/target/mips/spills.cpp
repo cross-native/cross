@@ -34,10 +34,14 @@ namespace cross::mips {
 
 namespace detail {
 
+static machine::IntegerMode spill_mode(machine::Register reg) {
+    return reg.mode.bits > 64 ? machine::i128 : reg.mode.bits > 32 ? machine::i64 : machine::i32;
+}
+
 machine::Instruction MachineLowerer::spill_access(machine::StackSlotId home, machine::Register reg,
                                    bool floating, bool load, const machine::Instruction& near,
                                    machine::VirtualRegisterId owner) const {
-    const auto mode = reg.mode.bits > 32 ? machine::i64 : machine::i32;
+    const auto mode = spill_mode(reg);
     const auto opcode = load ? (floating ? Opcode::Fload : Opcode::LoadSigned)
                              : (floating ? Opcode::Fstore : Opcode::Store);
     auto value = target_instruction(opcode, near.location);
@@ -847,7 +851,7 @@ bool MachineLowerer::materialize_scalar_spills(machine::Function& function,
                     if (wider) work = other;
                 }
                 const bool floating = unit >= fpr_physical_base;
-                const auto mode = work.mode.bits > 32 ? machine::i64 : machine::i32;
+                const auto mode = spill_mode(work);
                 auto& cell = eviction_slots[work.id];
                 if (!cell) {
                     machine::StackSlot slot;
@@ -1297,10 +1301,7 @@ bool MachineLowerer::store_split_definitions(machine::Function& function) const 
                 auto store = target_instruction(floating ? Opcode::Fstore : Opcode::Store,
                                                 location);
                 store.inline_site = site;
-                // An integer fills the word or doubleword that the
-                // reloads read.
-                const machine::IntegerMode mode{static_cast<std::uint16_t>(
-                    floating ? definition.mode.bits : definition.mode.bits > 32 ? 64U : 32U)};
+                const auto mode = floating ? definition.mode : spill_mode(definition);
                 store.spill_value = machine::VirtualRegisterId{definition.id};
                 store.operands.push_back(stack_operand(*homes[definition.id], mode));
                 store.operands.push_back(machine::RegisterOperand{definition});

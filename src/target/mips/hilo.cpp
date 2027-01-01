@@ -101,13 +101,16 @@ bool MachineLowerer::atomic_hilo_operation(const machine::Instruction& instructi
 // among its clobbers.
 void MachineLowerer::preserve_hilo(machine::Function& function, std::size_t entry_copies) {
     if (release6(subtarget_)) return;
-    const auto resource_mask = [](const auto& names) {
+    static constexpr std::array<std::string_view, 5> resources{"hi", "lo", "hi1", "lo1", "sa"};
+    const auto count = subtarget_.has_feature(Feature::Mmi) ? resources.size() : 2U;
+    const auto mask = [&](auto test) {
         unsigned result = 0;
-        for (auto name : names) {
-            if (name == "hi") result |= 1;
-            if (name == "lo") result |= 2;
-        }
+        for (unsigned i = 0; i < count; ++i)
+            if (test(resources[i])) result |= 1U << i;
         return result;
+    };
+    const auto resource_mask = [&](const auto& names) {
+        return mask([&](auto name) { return std::ranges::find(names, name) != names.end(); });
     };
     const auto form = [&](const machine::Instruction& op) -> const InstructionEntry* {
         if (op.opcode != Opcode::Machine) return nullptr;
@@ -116,14 +119,14 @@ void MachineLowerer::preserve_hilo(machine::Function& function, std::size_t entr
     };
     const auto compiler_clobber = [&](const machine::Instruction& op) -> unsigned {
         if (op.kind == machine::InstructionKind::Call)
-            return (call_changes(hir_, op, "hi") ? 1U : 0U) | (call_changes(hir_, op, "lo") ? 2U : 0U);
+            return mask([&](auto name) { return call_changes(hir_, op, name); });
         return op.opcode != Opcode::Machine && atomic_hilo_operation(op) ? 3U : 0U;
     };
     const auto& entity = hir_.function(function.source);
     unsigned kept = 0;
     if (!naked_ && !entity.dynamic_registers && !managed_fully_custom(hir_, entity)) {
         const auto& abi = *abi_model(function.abi);
-        kept = (abi_clobbers(abi, "hi", false) ? 0U : 1U) | (abi_clobbers(abi, "lo", false) ? 0U : 2U);
+        kept = mask([&](auto name) { return !abi_clobbers(abi, name, false); });
     }
     bool reads = false, writes = false, clobbers = false;
     machine::for_each_instruction(function, [&](const machine::Instruction& op) {
@@ -165,14 +168,17 @@ void MachineLowerer::preserve_hilo(machine::Function& function, std::size_t entr
         (save ? op.defs : op.uses).push_back(reg);
         return op;
     };
-    static constexpr std::array<std::string_view, 2> loads{"$::_mfhi", "$::_mflo"}, stores{"$::_mthi", "$::_mtlo"};
+    static constexpr std::array<std::string_view, resources.size()> loads{
+        "$::_mfhi", "$::_mflo", "$::_mfhi1", "$::_mflo1", "$::_mfsa"};
+    static constexpr std::array<std::string_view, resources.size()> stores{
+        "$::_mthi", "$::_mtlo", "$::_mthi1", "$::_mtlo1", "$::_mtsa"};
     // Where the source writes them itself, or compiled code changes them
     // more often than the function runs, the caller's values wait in
     // registers from the entry to each return.
     if (writes || (kept && clobbers && repeated())) {
         auto& code = function.blocks[function.entry.value].instructions;
         const auto first = code[entry_copies];
-        std::array<std::optional<machine::Register>, 2> incoming;
+        std::array<std::optional<machine::Register>, resources.size()> incoming;
         auto at = static_cast<std::ptrdiff_t>(entry_copies);
         for (unsigned index = 0; index < incoming.size(); ++index) {
             if ((kept & (1U << index)) == 0) continue;
@@ -221,12 +227,12 @@ void MachineLowerer::preserve_hilo(machine::Function& function, std::size_t entr
             needs[i] = live & compiler_clobber(block.instructions[i]);
             live = before(block.instructions[i], live);
         }
-        if (std::ranges::none_of(needs, [](unsigned mask) { return mask != 0; }))
+        if (std::ranges::none_of(needs, [](unsigned needed) { return needed != 0; }))
             continue;
         std::vector<machine::Instruction> code;
         for (std::size_t i = 0; i < block.instructions.size(); ++i) {
             auto& op = block.instructions[i];
-            std::array<std::optional<machine::Instruction>, 2> restores;
+            std::array<std::optional<machine::Instruction>, resources.size()> restores;
             for (unsigned index = 0; index < restores.size(); ++index) {
                 if ((needs[i] & (1U << index)) == 0) continue;
                 const auto reg = create_integer_temporary(function, mode, op.location, "hilo.save");

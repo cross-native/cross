@@ -269,6 +269,13 @@ private:
         chain(id);
         return id;
     }
+    ValueId instruction(ManagedValue v) override {
+        const auto& form = instruction_form(target_.target(), v.instruction_form);
+        const bool effect = v.effect_output || !pure_instruction_form(form);
+        const auto id = add(std::move(v));
+        if (effect) chain(id);
+        return id;
+    }
     void bind(ValueId value, unsigned i, ValueId scalar) override {
         if (parts_[value.value].empty()) {
             replacements_.add(value, cast(type(value), scalar));
@@ -282,37 +289,46 @@ private:
         if (f_.values[id.value].effect_output) chain(id);
     }
 
+    ValueId piece(const ManagedValue& v, ValueId base, TypeId part, unsigned number, unsigned alignment,
+                  std::optional<ValueId> store, bool last) override {
+        const auto space = m_.type(type(base)).address_space;
+        const auto pointee = *m_.type(type(base)).pointee;
+        const auto offset = number * (type_bits(m_, part) / 8);
+        const auto t = m_.add_qualifiers(part, false, v.is_volatile_access, m_.type(pointee).may_alias);
+        const auto ptr = m_.pointer_to(t, space);
+        auto at = cast(ptr, base);
+        if (offset) {
+            const auto index = constant(index_, number);
+            at = make(K::IndexedAddress, ptr, {at, index});
+        }
+        ManagedValue access;
+        access.kind = store ? K::PointerStore : K::PointerLoad;
+        access.type = store ? v.type : t;
+        access.operands = {at};
+        if (store) access.operands.push_back(*store);
+        access.memory_alignment = alignment;
+        access.is_volatile_access = v.is_volatile_access;
+        access.access_record = v.access_record;
+        access.access_begin = v.access_begin;
+        access.access_end = v.access_end;
+        if (v.access_offset) access.access_offset = *v.access_offset + offset;
+        access.type_classes = v.type_classes;
+        if (last) access.effect_output = v.effect_output;
+        const auto id = add(std::move(access));
+        chain(id);
+        return id;
+    }
+
     void transfer(const ManagedValue& v, ValueId vector, bool store) {
         const auto base = address(v);
-        const auto space = m_.type(type(base)).address_space;
         const auto pointee = *m_.type(type(base)).pointee;
         const auto alignment = v.memory_alignment ? v.memory_alignment :
             static_cast<unsigned>(hir::natural_alignment(m_, pointee, target_.target()).value_or(1));
         const auto stride = type_bits(m_, *m_.type(type(vector)).element) / 8;
         for (const auto& p : parts_[vector.value]) {
             const auto offset = p.first * stride;
-            const auto t = m_.add_qualifiers(p.type, false, v.is_volatile_access, m_.type(pointee).may_alias);
-            const auto ptr = m_.pointer_to(t, space);
-            auto at = cast(ptr, base);
-            if (offset) {
-                const auto index = constant(index_, p.first / p.count);
-                at = make(K::IndexedAddress, ptr, {at, index});
-            }
-            ManagedValue access;
-            access.kind = store ? K::PointerStore : K::PointerLoad;
-            access.type = store ? v.type : t;
-            access.operands = {at};
-            if (store) access.operands.push_back(p.value);
-            access.memory_alignment = std::gcd(alignment, offset);
-            access.is_volatile_access = v.is_volatile_access;
-            access.access_record = v.access_record;
-            access.access_begin = v.access_begin;
-            access.access_end = v.access_end;
-            if (v.access_offset) access.access_offset = *v.access_offset + offset;
-            access.type_classes = v.type_classes;
-            if (&p == &parts_[vector.value].back()) access.effect_output = v.effect_output;
-            const auto id = add(std::move(access));
-            chain(id);
+            const auto id = piece(v, base, p.type, p.first / p.count, std::gcd(alignment, offset),
+                                  store ? std::optional(p.value) : std::nullopt, &p == &parts_[vector.value].back());
             if (!store) replacements_.add(p.value, cast(p.type, id));
         }
     }
@@ -323,7 +339,7 @@ private:
         return *m_.builtin(bits == 8 ? BuiltinType::U8 : bits == 16 ? BuiltinType::U16 :
                            bits == 32 ? BuiltinType::U32 : bits == 64 ? BuiltinType::U64 : BuiltinType::U128);
     }
-    ValueId reinterpret_lane(ValueId source, TypeId to, unsigned i) {
+    ValueId reinterpret_lane(ValueId source, TypeId to, unsigned i) override {
         const auto in = type_bits(m_, *m_.type(type(source)).element);
         const auto out = type_bits(m_, to);
         const bool big = target_.target().data_layout.byte_order == ByteOrder::Big;
@@ -1006,6 +1022,7 @@ void lower_fixed_vectors(ManagedFunction& function, hir::Module& module,
     }
     for (const auto& v : function.values) {
         if (v.kind != K::MachineInstruction) continue;
+        if (vector_unit_instruction(instruction_form(subtarget.target(), v.instruction_form))) continue;
         if (split(module, subtarget, v.type) || std::ranges::any_of(v.operands, [&](ValueId id) {
                 return split(module, subtarget, function.values[id.value].type);
             })) return;

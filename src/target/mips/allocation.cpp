@@ -115,7 +115,9 @@ bool MachineLowerer::save_register(machine::Function& function, machine::Physica
     const auto name = floating_name.empty() ? gpr_name(physical) : floating_name;
     // A GPR's save keeps what its callers assume it keeps, as an o32
     // callee saves the low words of its s-registers.
-    const auto size = split_fpr_save(physical) ? 4U : !floating_name.empty()
+    const bool interrupt_quad = physical.value < fpr_physical_base &&
+        subtarget_.has_feature(Feature::Mmi) && !abi_model(function.abi)->interrupt.empty();
+    const auto size = interrupt_quad ? 16U : split_fpr_save(physical) ? 4U : !floating_name.empty()
         ? subtarget_.has_feature(Feature::Fp64) ||
                   (subtarget_.has_feature(Feature::Mips2) &&
                    !subtarget_.has_feature(Feature::SingleFloat)) ? 8U : 4U
@@ -160,6 +162,11 @@ native::DenseSet MachineLowerer::call_required_saves(const machine::Function& fu
     for (const auto& block : function.blocks) for (const auto& instruction : block.instructions) {
         if (instruction.kind == machine::InstructionKind::Call && paths.contains(block.id)) {
             saves.unite(own.required_saves(native::instruction_preservation(file, instruction)));
+            // Even a callee that keeps a scalar can use its upper half.
+            if (subtarget_.has_feature(Feature::Mmi) && !abi_model(function.abi)->interrupt.empty()) {
+                for (unsigned id = 1; id < 32; ++id)
+                    if (id != 26 && id != 27 && id != 29) saves.insert(id);
+            }
         }
     }
     return saves;

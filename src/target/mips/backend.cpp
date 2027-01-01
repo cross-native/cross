@@ -685,7 +685,9 @@ public:
                             [&](const machine::FrameTransfer& transfer) {
                                 return transfer.reg.id >= 64 ||
                                        (transfer.reg.mode.bits != 32 &&
-                                        transfer.reg.mode.bits != 64) ||
+                                        transfer.reg.mode.bits != 64 &&
+                                        !(transfer.reg.id < 32 && transfer.reg.mode.bits == 128 &&
+                                          subtarget.has_feature(Feature::Mmi))) ||
                                        (transfer.reg.id < 32 &&
                                         transfer.reg.mode.bits == 64 &&
                                         !subtarget.has_feature(Feature::Mips3)) ||

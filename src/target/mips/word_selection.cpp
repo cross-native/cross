@@ -348,6 +348,7 @@ private:
         if (dst.id == src.id) return;
         if (fp(dst) && !fp(src)) word(wide(dst) ? O::DataDmtc1 : O::DataMtc1, {src, dst});
         else if (!fp(dst) && fp(src)) word(wide(src) ? O::DataDmfc1 : O::DataMfc1, {dst, src});
+        else if (dst.mode == machine::i128) word(O::DataPor, {dst, src, zero()});
         else word(!fp(dst) ? O::DataMove : wide(dst) ? O::DataMovD : O::DataMovS, {dst, src});
     }
 
@@ -631,6 +632,7 @@ private:
     static O access_opcode(unsigned bits, bool load, bool floating, bool sign) {
         if (floating)
             return load ? (bits <= 32 ? O::DataLwc1 : O::DataLdc1) : (bits <= 32 ? O::DataSwc1 : O::DataSdc1);
+        if (bits == 128) return load ? O::DataLq : O::DataSq;
         if (!load) return bits <= 8 ? O::DataSb : bits <= 16 ? O::DataSh : bits <= 32 ? O::DataSw : O::DataSd;
         return bits <= 8 ? (sign ? O::DataLb : O::DataLbu) : bits <= 16 ? (sign ? O::DataLh : O::DataLhu) :
                bits <= 32 ? O::DataLw : O::DataLd;
