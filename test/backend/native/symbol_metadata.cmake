@@ -11,7 +11,7 @@ endforeach()
 
 function(compile_assembly output_var source target suffix)
     execute_process(
-        COMMAND "${CC}" -S -O2 -target "${target}" "${source}"
+        COMMAND "${CC}" -S -O2 -target "${target}" ${ARGN} "${source}"
                 -o "${OUTPUT}-${suffix}.s"
         RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
     if(NOT status EQUAL 0)
@@ -46,22 +46,33 @@ foreach(pair IN LISTS pairs_${TEST_ARCH})
 endforeach()
 
 if(TEST_ARCH STREQUAL "x86_64")
-    compile_assembly(visibility_elf "${VISIBILITY}" x86_64-unknown-linux-gnu visibility-elf)
+    set(elf_target x86_64-unknown-linux-gnu)
 elseif(TEST_ARCH STREQUAL "mips")
-    compile_assembly(visibility_mips "${VISIBILITY}" mips64el-unknown-elf visibility-mips)
+    set(elf_target mips64el-unknown-elf)
 endif()
-set(variables_x86_64 visibility_elf)
-set(variables_mips visibility_mips)
-foreach(variable IN LISTS variables_${TEST_ARCH})
-    foreach(kind hidden protected internal)
-        if(NOT "${${variable}}" MATCHES
-           "[.]${kind} cross_${kind}_function" OR
-           NOT "${${variable}}" MATCHES "[.]${kind} cross_${kind}_object")
-            message(FATAL_ERROR
-                "${variable} lacks ${kind} symbol directives\n${${variable}}")
-        endif()
+if(elf_target)
+    foreach(mode default hidden)
+        compile_assembly(assembly "${VISIBILITY}" "${elf_target}" "visibility-${mode}" -fvisibility=${mode})
+        foreach(kind hidden protected internal)
+            foreach(symbol function object)
+                if(NOT assembly MATCHES "[.]${kind} cross_${kind}_${symbol}")
+                    message(FATAL_ERROR "${mode} lost ${kind} on ${symbol}\n${assembly}")
+                endif()
+            endforeach()
+        endforeach()
+        foreach(symbol function object)
+            if(NOT assembly MATCHES "[.]protected declared_protected_${symbol}" OR
+               assembly MATCHES "[.](hidden|internal|protected) (imported|public|declared_public)_${symbol}" OR
+               NOT assembly MATCHES "imported_${symbol}")
+                message(FATAL_ERROR "${mode} changed a ${symbol} declaration or attribute\n${assembly}")
+            endif()
+            if((mode STREQUAL "hidden" AND NOT assembly MATCHES "[.]hidden plain_${symbol}") OR
+               (mode STREQUAL "default" AND assembly MATCHES "[.]hidden plain_${symbol}"))
+                message(FATAL_ERROR "${mode} visibility missing on plain_${symbol}\n${assembly}")
+            endif()
+        endforeach()
     endforeach()
-endforeach()
+endif()
 
 if(TEST_ARCH STREQUAL "x86_64")
     compile_assembly(hidden_macho "${HIDDEN}" x86_64-apple-darwin hidden-macho)
