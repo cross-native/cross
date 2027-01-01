@@ -209,6 +209,7 @@ struct Map {
     std::vector<Induction> inductions{};
     // Scalar address computations shared by nonconsecutive loads.
     std::vector<ValueId> subscripts{};
+    std::optional<ValueId> scatter_index{}, scalar_cast{};
     std::vector<Progression> sequences{};
     std::vector<Stream> streams{}; // Outputs first, then inputs in execution order.
     std::vector<std::pair<unsigned, unsigned>> checks{};
@@ -760,6 +761,19 @@ struct Map {
         for (const auto id : writes)
             if ((id != store && width_of(get(get(id).operands[1]).type) != bits) || !stream(id)) return false;
         outputs = static_cast<unsigned>(streams.size());
+        if (scatter_index && cast.kind == K::Cast && bits == 32 && real_width(cast.operands[0]) == bits &&
+            (cast.cast == C::FloatToSignedInteger || cast.cast == C::FloatToUnsignedInteger)) {
+            if (!allow_conversion()) return false;
+            // When the packed conversion differs on overflow, keep the
+            // original conversion next to each scalar store.
+            const auto op = cast.cast == C::FloatToSignedInteger ? O::SaturatingFloatToSigned : O::SaturatingFloatToUnsigned;
+            const auto cost = target.vector_operation({op, bits, 128, true});
+            if (!cost || cost->empty()) {
+                scalar_cast = result;
+                result = cast.operands[0];
+                fp = true;
+            }
+        }
         return outputs <= 1 || outputs == writes.size();
     }
 
@@ -988,6 +1002,33 @@ struct Map {
         return true;
     }
 
+    // A table supplies one destination index per iteration. Keep the
+    // addresses scalar, including the original extensions on both sides
+    // of the load. The table and output must be separate objects.
+    bool indirect_store(ValueId id) {
+        if (!native() || !trips || search() || writes.size() != 1 || !folds.empty() ||
+            store_arm || bits != 32 || !conversions.empty() || uses.uses(id).size() != 1) return false;
+        auto index_load = id;
+        if (get(id).kind == K::Cast) index_load = get(id).operands[0];
+        const auto& read = get(index_load);
+        if (read.kind != K::PointerLoad || !inside(index_load) || read.partial_update_read ||
+            read.bit_field_region || read.lane_access || read.access_offset.value_or(0) ||
+            !integer_bits(m, read.type) || uses.uses(index_load).size() != 1) return false;
+        const auto& addr = get(read.operands[0]);
+        if (addr.kind != K::IndexedAddress || !invariant(addr.operands[0])) return false;
+        auto cursor = addr.operands[1];
+        if (get(cursor).kind == K::Cast) cursor = get(cursor).operands[0];
+        const auto iv = std::ranges::find(inductions, cursor, &Induction::phi);
+        if (iv == inductions.end() || iv->pointer) return false;
+        scatter_index = index_load;
+        subscripts.push_back(cursor);
+        if (cursor != addr.operands[1]) subscripts.push_back(addr.operands[1]);
+        subscripts.push_back(addr.id);
+        subscripts.push_back(index_load);
+        if (id != index_load) subscripts.push_back(id);
+        return true;
+    }
+
     // Two adjacent unsigned elements shifted together form one lane.
     // The scalar loads still have to pass the ordinary memory checks.
     struct Joined {
@@ -1091,6 +1132,11 @@ struct Map {
         } else {
             if (!sub || !invariant(base)) return false;
             const auto original = *sub;
+            if (v.kind == K::PointerStore && indirect_store(original)) {
+                streams.push_back({id, base, v.memory_alignment ? v.memory_alignment : bytes, 0, bytes, {}});
+                streams.back().subscript = original;
+                return true;
+            }
             // Traverse exactly the same range in reverse, including the
             // scalar tail. Both ends must be known in the index domain.
             const auto& at = get(*sub);
@@ -1155,11 +1201,13 @@ struct Map {
                 // Sign-extend the starting subscript only once. Every
                 // original increment must be a nonwrapping signed +1.
                 const auto next = incoming_from(get(iv->phi), latch);
-                if (!sign || !next || get(*next).kind != K::Binary || options.wrapv ||
+                const bool full = scatter_index && !extended && width == m.address_bits;
+                if ((!sign && !full) || !next || get(*next).kind != K::Binary || options.wrapv ||
                     narrow_sum || displacement || offset || !hir::is_signed_integer(m, get(iv->phi).type) ||
                     get(*next).type != get(iv->phi).type ||
                     (iv->stride && (!constant(*iv->stride) || get(*iv->stride).integer != 1))) return false;
-                offset = Offset{{{iv->start, false}}, input.type, 0, ext.cast};
+                offset = Offset{{{iv->start, false}}, input.type};
+                if (sign) offset->extension = ext.cast;
             } else if (iv->stride) return false;
             else if (narrow_sum) {
                 // The sum has to grow by one with every pass. A signed one
@@ -2303,6 +2351,10 @@ struct Map {
                     if (std::ranges::find(writes, id) == writes.end()) return false;
                     ++written;
                 } else if (v.kind == K::PointerLoad || v.kind == K::IndexedLoad) {
+                    if (id == scatter_index) {
+                        if (block != body || written) return false;
+                        continue;
+                    }
                     const auto read_bits = partial || conversions.contains(id.value) ? bits :
                         real_width(id) ? real_width(id) : integer_bits(m, v.type);
                     if ((!search() && block != body) || (written && !records && writes.size() < 2) ||
@@ -2360,6 +2412,9 @@ struct Map {
             })) return false;
         if (!subscripts.empty() && (records || group_bits != bits || !conversions.empty() ||
             !sequences.empty() || partial)) return false;
+        if (scatter_index && (previous || streams.size() < 2 ||
+            std::ranges::any_of(std::span(streams).subspan(1), [](const Stream& s) { return s.subscript.has_value(); })))
+            return false;
         if (previous && (widths || !subscripts.empty() || !conversions.empty())) return false;
         if (records && !plan_records()) return false;
         if (outputs > 1 && !records) {
@@ -2398,6 +2453,11 @@ struct Map {
             const auto dst = memory(out);
             if (!dst) return false;
             const auto to = access.decompose(out.base);
+            if (scatter_index) {
+                const auto& addr = get(get(*scatter_index).operands[0]);
+                if (to.base != MemoryAddress::Base::Slot ||
+                    access.decompose(addr.operands[0]).base != MemoryAddress::Base::Object) return false;
+            }
             const auto root = parameter(out.base);
             const bool restricted = root && m.type(m.function(f.source).parameters[*root].type).is_restrict;
             for (unsigned i = w + 1; i < streams.size(); ++i) {
@@ -2412,7 +2472,7 @@ struct Map {
                 // Bringing a later load ahead of this write also
                 // reverses the order within one iteration. Require
                 // disjoint storage, not just a safe forward distance.
-                if (w < read.prior_writes) {
+                if (out.subscript || w < read.prior_writes) {
                     if ((to.base == from.base && to.id == from.id) || access.may_alias(*dst, *src)) return false;
                     continue;
                 }
@@ -2531,9 +2591,10 @@ struct Prices {
         sum += count * lanes * static_cast<unsigned>(map.subscripts.size());
         for (const auto& s : map.streams) {
             if (s.subscript) {
-                const auto cost = target.memory_access_instructions(options, {s.bytes, s.alignment, false});
+                const bool store = map.get(s.access).kind == K::PointerStore;
+                const auto cost = target.memory_access_instructions(options, {s.bytes, s.alignment, store});
                 if (!cost) return 0;
-                sum += count * lanes * (cost + vector);
+                sum += count * lanes * (cost + vector + (store && map.scalar_cast));
                 continue;
             }
             if (vector && map.store_condition && s.access == map.store) {
@@ -4401,13 +4462,14 @@ struct Emit {
 
     // Load only the original scalar elements. Build vectors lane by
     // lane so that one lane's address dies before computing the next.
-    void gather(BlockId body, EffectId& effect, ValueId pos, unsigned vf, Group& values) {
-        const auto iv = std::ranges::find(map.inductions, map.index, &Induction::phi);
+    void gather(BlockId body, EffectId& effect, ValueId pos, unsigned vf, Group& values,
+                std::vector<ValueId>& destinations) {
         std::unordered_map<std::uint32_t, ValueId> scalar;
         for (unsigned i = 0; i < vf; ++i) {
             const auto lane_id = b.constant(body, word, i);
             for (auto id : map.subscripts) {
-                if (id == map.index) {
+                if (map.get(id).kind == K::Phi) {
+                    const auto iv = std::ranges::find(map.inductions, id, &Induction::phi);
                     const auto at = i ? b.binary(body, word, B::Add, pos, lane_id) : pos;
                     scalar[id.value] = induction(*iv, body, at);
                     continue;
@@ -4415,8 +4477,11 @@ struct Emit {
                 auto v = map.get(id);
                 for (auto& x : v.operands)
                     x = map.invariant(x) ? invariant(x) : scalar.at(x.value);
-                scalar[id.value] = b.append(body, std::move(v));
+                scalar[id.value] = id == map.scatter_index ? b.operation(body, std::move(v), effect)
+                                                          : b.append(body, std::move(v));
             }
+            if (map.scatter_index)
+                destinations.push_back(scalar.at(map.streams.front().subscript->value));
             for (unsigned j = map.outputs; j < map.streams.size(); ++j) {
                 const auto& stream = map.streams[j];
                 if (!stream.subscript) continue;
@@ -4709,7 +4774,8 @@ struct Emit {
                 return b.append(body, std::move(v));
             });
         };
-        if (!map.subscripts.empty()) gather(body, effect, pos, s.vf, groups.front());
+        std::vector<ValueId> destinations;
+        if (!map.subscripts.empty()) gather(body, effect, pos, s.vf, groups.front(), destinations);
         for (unsigned j = map.outputs; j < map.streams.size(); ++j) {
             const auto& stream = map.streams[j];
             if (stream.subscript) continue;
@@ -5045,6 +5111,19 @@ struct Emit {
             if (map.transfers(output) > 1) {
                 for (unsigned j = 0; j < map.transfers(output); ++j) {
                     v.operands = {address(0, i, j), values.at(part(map.result, j))};
+                    b.operation(body, v, effect);
+                }
+                continue;
+            }
+            if (map.scatter_index) {
+                // Repeated indices are valid. Write in source order.
+                for (unsigned j = 0; j < s.vf; ++j) {
+                    auto x = extract(body, values.at(map.result.value), j);
+                    if (map.scalar_cast) {
+                        const auto& cast = map.get(*map.scalar_cast);
+                        x = b.cast(body, cast.type, cast.cast, x);
+                    }
+                    v.operands = {indexed(body, bases.front(), destinations[j]), x};
                     b.operation(body, v, effect);
                 }
                 continue;

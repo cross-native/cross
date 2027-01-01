@@ -760,6 +760,12 @@ requires independent destinations and proves that the indexed inputs
 cannot overlap them. Several inputs can share one subscript calculation
 per lane, including a column clamped to the edge of a row.
 
+For a fixed trip count, a table of destination indices can direct
+32-bit results into a local array. The inputs and table must be separate
+from the destination. Arithmetic runs in lanes, with scalar stores in
+the original order even when an index repeats. A conversion that would
+give a different result on overflow stays scalar.
+
 The loop vectorizer skips explicitly unlikely paths and loops that the
 [profile](#sample-profiles) saw entered less than once per eight calls.
 With `dynamic`, checks can select a vector path that skips cleanup when

@@ -180,7 +180,44 @@ static i32 verify_rows() {
     return 0;
 }
 
+// The last store wins when two iterations use the same index.
+static const u8 order[16] = {7, 1, 1, 2, 0, 3, 4, 6, 3, 5, 7, 6, 2, 0, 5, 4};
+
+[[noinline]] global i32 scatter(const f32 *x, const f32 *w, i32 pitch) {
+    i32 results[8];
+    i32 j = 0;
+    for (i32 y = 0; y < 2; ++y) {
+        for (i32 i = 0; i < 8; ++i, ++j) {
+            f32 a = x[y*pitch+i] * w[j];
+            results[order[j]] = (i32)(a < 0 ? a - 0.5f32 : a + 0.5f32);
+        }
+    }
+    if (j != 16) return 1;
+    const volatile f32 *v = x;
+    i32 reference[8];
+    for (i32 k = 0; k < 16; ++k) {
+        f32 a = v[(k/8)*pitch+k%8] * w[k];
+        reference[order[k]] = (i32)(a < 0 ? a - 0.5f32 : a + 0.5f32);
+    }
+    for (i32 i = 0; i < 8; ++i) if (results[i] != reference[i]) return 2;
+    return 0;
+}
+
+
 global i32 test_main() {
+    union representation special;
+    f32 input[16], weights[16];
+    for (i32 k = 0; k < 16; ++k) {
+        input[k] = (f32)(k - 9);
+        weights[k] = 0.5f32;
+    }
+    if (scatter(input, weights, 8)) return 11;
+    special.bits = 0x7fc00001u32;
+    input[8] = special.number;
+    input[9] = -0.0f32;
+    input[10] = 1.0e20f32;
+    input[11] = -1.0e20f32;
+    if (scatter(input, weights, 8)) return 12;
     if (verify_rows() != 0) return 10;
     u8 bytes[64];
     for (i32 i = 0; i < 64; ++i) bytes[i] = (u8)(255-i*73);
