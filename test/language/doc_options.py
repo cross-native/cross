@@ -14,6 +14,7 @@ targets = {
     "aarch64": ("AArch64", "aarch64-unknown-linux-gnu"),
     "mips": ("MIPS", "mips-unknown-elf"),
     "powerpc": ("PowerPC", "powerpc-none-eabi"),
+    "riscv": ("RISC-V", "riscv64-unknown-elf"),
     "arm": ("ARM", "arm-none-eabi"),
 }
 cpu, triple = targets[arch]

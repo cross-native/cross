@@ -829,7 +829,7 @@ if(BUILD_TESTING)
         ARGS -DCC=$<TARGET_FILE:cross_cc>)
     if(Python3_Interpreter_FOUND)
         cross_target_tests(cross_doc_options "${CMAKE_SOURCE_DIR}/test/language/doc_options.py"
-            ARCHS x86_64 aarch64 mips powerpc arm
+            ARCHS x86_64 aarch64 mips powerpc arm riscv
             LABELS feature.documentation feature.options check.compile
             ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_cpp> $<TARGET_FILE:cross_as>
                  $<TARGET_FILE:cross_ld> "${CMAKE_SOURCE_DIR}/doc")

@@ -2534,21 +2534,58 @@ compute `(f32)*p * 0.25f32` from an `i8` and a store compute
 
 ## RISC-V
 
-Use a little-endian `riscv32-*` or `riscv64-*` triple. The ELF profiles
-are `riscv32-elf`, `riscv64-elf`, `riscv32-linux` and `riscv64-linux`.
-The defaults are RV32IMAC or RV64IMAFDC with Zicsr and Zifencei.
-`cc` emits assembly and ELF objects for integer and floating-point code. The width of an
-integer register follows the triple. The compiler uses the M extension
-for division and either M or Zmmul for multiplication. It can use Zba,
-Zbb and Zbs instructions where enabled. For example, inspect the
-extensions with
+| Profile | Triple | CPU | ABI |
+| --- | --- | --- | --- |
+| `riscv32-elf` | `riscv32-unknown-elf` | `generic-rv32` | `auto` |
+| `riscv32-linux` | `riscv32-unknown-linux-gnu` | `generic-rv32` | `auto` |
+| `riscv64-elf` | `riscv64-unknown-elf` | `generic-rv64` | `auto` |
+| `riscv64-linux` | `riscv64-unknown-linux-gnu` | `generic-rv64` | `auto` |
+
+The target is little-endian RISC-V with 32 or 64 bits. The triple gives
+the width of an integer register. The defaults are RV32IMAC and
+RV64IMAFDC with Zicsr and Zifencei. `cc -S` emits
+[GNU assembly](assembly.md#risc-v-assembly), `cc -c` and `as` produce
+ELF32 or ELF64. `-march` takes the name of a CPU or an ISA string:
 
 ```sh
 cc -target riscv32-unknown-elf -march=rv32imac_zba_zbb --print-features
 ```
 
-The default `-mcmodel=medlow` (also `small`) uses absolute addresses
-with `%hi` and `%lo`. Use `-mcmodel=medany` (also `medium`) for
+The CPU models include `hazard3`, `sifive-u74`, `sifive-p550`,
+`rva20u64`, `rva22u64` and `rva23u64`. The RVA models describe user
+mode. A feature in a profile does not guarantee an instruction form.
+The table covers scalar instructions. It has no vector forms.
+
+### RISC-V options
+
+The defaults are those of `generic-rv64`. `generic-rv32` has neither F
+nor D.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `-mcmodel=MODEL` medlow, medany, small, medium | medlow | Choose how code forms addresses. `small` is another name for `medlow`, `medium` for `medany`. |
+| `-mi` | on | Base integer instructions with 32 registers. |
+| `-me` | off | Base integer instructions with 16 registers. |
+| `-mm`, `-mzmmul` | on | Multiplication and division, or multiplication alone. |
+| `-ma`, `-mzaamo`, `-mzalrsc` | on | Atomic instructions: both groups, read-modify-write operations, or `lr` and `sc`. |
+| `-mf`, `-md` | on | Floating-point registers and arithmetic in `f32`, and in `f64` as well. |
+| `-mc`, `-mzca` | on | 16-bit instruction forms, with or without those for floating-point registers. |
+| `-mzicsr`, `-mzifencei` | on | Control and status registers, and `fence.i`. |
+| `-mg` | off | The letter G of an ISA string: I, M, A, F, D, Zicsr and Zifencei. |
+| `-mb`, `-mzba`, `-mzbb`, `-mzbs` | off | Address sums with a scaled index, common bit operations, and single bits. `-mb` enables the three. |
+| `-mzbc`, `-mzbkb`, `-mzbkc` | off | Carry-less products and bit operations for cryptography. |
+| `-mzicond` | off | Conditional zeros, used for selections without a branch. |
+| `-mzfa`, `-mzfh`, `-mzfhmin` | off | Further floating-point instructions and constants, and half precision in assembly and built-ins. |
+| `-mzawrs`, `-mzacas`, `-mzabha` | off | Waits on a reservation, compare-and-swap, and atomic bytes and halfwords. |
+| `-mzcb`, `-mzcmp`, `-mzcmt`, `-mzcmop`, `-mzcf`, `-mzcd` | off | Further 16-bit forms. At size goals Zcmp saves and restores registers in one instruction. |
+| `-mzicbom`, `-mzicbop`, `-mzicboz` | off | Cache block management, prefetches and zeroing. |
+| `-mzicntr`, `-mzihpm`, `-mzihintpause`, `-mzihintntl`, `-mzimop` | off | Counters, hints and operations reserved for later use. |
+| `-mh`, `-msmctr`, `-mssctr`, `-msmrnmi`, `-msmstateen`, `-msvinval`, `-msupm` | off | Extensions of the privileged architecture, as facts for `$::has_feature` and the assembler. |
+| `-mza64rs`, `-mzic64b`, `-mziccamoa`, `-mziccif`, `-mzicclsm`, `-mziccrse`, `-mzkt`, `-mztso` | off | Guarantees about memory and timing that a profile makes. They add no instruction. |
+| `-mv`, `-mzvbb`, `-mzvfhmin`, `-mzvkt`, `-mzvl128b` | off | Vector extensions, accepted in ISA strings. No vector instruction is available. |
+
+With `-mcmodel=medlow` the compiler uses absolute addresses
+with `%hi` and `%lo`, with `medany`
 PC-relative references with `%pcrel_hi` and an anchored `%pcrel_lo`.
 The displacement must fit the signed high and low parts. Both models
 use direct PC-relative calls. Use `-fpic` or `-fPIC` for shared
@@ -2562,12 +2599,9 @@ Explicit `global-dynamic` and `local-dynamic` access use TLS descriptors.
 The Cross linker relaxes these to initial-exec, which requires static
 TLS space from the loader.
 
-The CPU models include `hazard3`, `sifive-u74`, `sifive-p550`,
-`rva20u64`, `rva22u64` and `rva23u64`. The RVA models describe user
-mode. A feature in a profile does not guarantee an instruction form.
-The table covers scalar instructions. It has no vector forms.
+### RISC-V interfaces
 
-The default ABI follows the selected extensions. D selects `ilp32d` or
+The default ABI, `auto`, follows the selected extensions. D selects `ilp32d` or
 `lp64d`, F alone selects `ilp32f` or `lp64f`, and E selects `ilp32e`.
 Otherwise the compiler uses the integer convention for the selected
 width. An explicit `-mabi=x` selects that integer convention too.
@@ -2578,6 +2612,18 @@ Larger integer-convention values travel indirectly. The stack alignment
 is 16 bytes. On RV32E `x` selects `ilp32e` with x10
 through x15 and four-byte alignment. Select that convention explicitly
 with `-march=rv32e -mabi=ilp32e`.
+
+Integer conventions carry floating-point values as bit patterns even
+when arithmetic uses floating-point registers. For the hardware
+conventions, the suffixes `f` and `d` select
+`ilp32f`, `ilp32d`, `lp64f` and `lp64d`. Named arguments and results use
+f10 through f17 and f10 through f11 respectively for eligible values
+up to 32 or 64 bits per floating-point member. A record of at most
+two such members, or one such member and an integer or pointer fitting
+a word, can use both banks. If a bank lacks space, the whole argument
+uses the integer convention. Unnamed arguments use that convention too.
+
+### RISC-V code generation
 
 On RV64 the compiler keeps 32-bit integers sign-extended in registers,
 including unsigned integers. Unsigned widening clears the upper word.
@@ -2593,14 +2639,16 @@ instructions, `-Os` and `-Oz` prefer the short register encodings in
 saves and returns into `cm.push` and `cm.popret`. Absolute symbol
 accesses can use the low twelve address bits as a load or store
 displacement. For distant frame slots the compiler splits the offset
-between the base adjustment and the access itself. A register holding
-a constant or the high address bits
+between the base adjustment and the access itself. A register that
+holds a constant or the high bits of an address serves later uses.
 
 Without M the compiler expands division and remainder in integer code.
 Without M or Zmmul it also expands multiplication. These operations
 need no external support library. A enables lock-free atomic access
 through the register width. The compiler uses word reservations for
 bytes and halfwords, preserving the other bytes in the word.
+
+### RISC-V registers and system instructions
 
 Registers accept their numbered and ABI names in parameter locations,
 `register`, `clobber`, model register lists and `-ffixed-REG` options.
@@ -2648,16 +2696,6 @@ Conversions to integers truncate toward zero. As elsewhere, a finite
 result outside the integer range is undefined. The compiler can fuse
 multiply-add operations when contraction is enabled and use Zfa to
 materialize floating-point constants.
-
-Integer conventions carry floating-point values as bit patterns even
-when arithmetic uses floating-point registers. For the hardware
-conventions, the suffixes `f` and `d` select
-`ilp32f`, `ilp32d`, `lp64f` and `lp64d`. Named arguments and results use
-f10 through f17 and f10 through f11 respectively for eligible values
-up to 32 or 64 bits per floating-point member. A record of at most
-two such members, or one such member and an integer or pointer fitting
-a word, can use both banks. If a bank lacks space, the whole argument
-uses the integer convention. Unnamed arguments use that convention too.
 
 ## Bit-fields
 
