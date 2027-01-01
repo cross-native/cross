@@ -146,6 +146,14 @@ void MachineLowerer::allocate_naked() {
     policy.preferred_uses = [](const auto& op) {
         return op.uses.empty() ? std::vector<std::size_t>{} : std::vector<std::size_t>{0};
     };
+    policy.constraints = [](const machine::Instruction& op) {
+        native::InstructionConstraints result;
+        if (!variable_shift(op.opcode).empty())
+            result.distinct.emplace_back(op.defs.front(), op.uses.back());
+        if (op.opcode == Opcode::Popcount)
+            result.distinct.emplace_back(op.defs.front(), op.uses.front());
+        return result;
+    };
     auto problem = native::build_allocation_problem(current_, file, policy);
     for (unsigned i = 0; i < count; ++i) {
         auto& value = problem.values[i];
@@ -171,6 +179,8 @@ void MachineLowerer::allocate_naked() {
             }
         }
     }
+    resolve_fixed_scalar_memory();
+    materialize_scalar_spills();
     materialize_simd_operands();
     prepare_edge_programs();
 }

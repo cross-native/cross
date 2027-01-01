@@ -615,6 +615,11 @@ const InstructionEntry* ManagedLowerer::select_machine_form(const Expr& call) {
     } else if (!arity) {
         message = prefix + "has no form accepting " +
                   std::to_string(call.arguments.size()) + " operands";
+    } else if (naked_ && call.arguments.size() == 1 &&
+               std::ranges::any_of(forms, [](const auto* form) {
+                   return form->operands.size() == 1 && form->operands.front().allow_label;
+               }) && without_parentheses(*call.arguments.front()).kind == Expr::Kind::Name) {
+        message = "unknown same-function raw label '" + without_parentheses(*call.arguments.front()).text + "'";
     } else {
         message = "no typed form of " + prefix + "matches these operands";
     }

@@ -234,6 +234,17 @@ void SimdSelection::bit_operation(Diagnostics& diagnostics) {
         using I = x86_64::Instruction;
         if (path.front() == I::Bsrl || path.front() == I::Bsrq ||
             path.front() == I::Bsfl || path.front() == I::Bsfq) {
+            if (constrained_) {
+                const auto done = new_label();
+                wide_form(leading ? (bits == 32 ? Op::ScalarBsrl : Op::SimdBsrq)
+                                  : (bits == 32 ? Op::ScalarBsfl : Op::ScalarBsfq), {r(input)}, r(dest));
+                branch(Op::FlagsNe, done);
+                form(Op::SimdMovl, {imm(high_bit ? UINT32_MAX : leading ? 2 * bits - 1 : bits)}, r(view(dest, 32)));
+                place_label(done);
+                if (leading && !high_bit) wide_form(Op::SimdXorl, {imm(bits - 1)}, r(view(dest, 32)), true);
+                store_integer(target, dest);
+                return;
+            }
             const auto rcx = gpr("rcx", bits);
             const auto scratch = dest == rcx ? gpr("rax", bits) : rcx;
             wide_form(leading ? (bits == 32 ? Op::ScalarBsrl : Op::SimdBsrq)

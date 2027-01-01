@@ -206,7 +206,7 @@ void MachineLowerer::select_fixed_scalar_operands() {
                 selected.push_back(std::move(operation));
                 continue;
             }
-            if (!variable_shift(operation.opcode).empty() &&
+            if (!hir_.function(current_.source).naked && !variable_shift(operation.opcode).empty() &&
                 operation.uses.front().mode.bits <= 64) {
                 const auto mode = operation.uses.front().mode;
                 const auto opcode = operation.opcode;

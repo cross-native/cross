@@ -2212,7 +2212,7 @@ private:
             choose(upward, [&] { direction(false, width, from, to); },
                            [&] { direction(true, width, from, to); });
         };
-        if (amount.kind == ValueKind::ConstantInteger) {
+        if (amount.kind == ValueKind::ConstantInteger || module_.function(function_.source).naked) {
             move(1, source_alignment, destination_alignment);
             return;
         }

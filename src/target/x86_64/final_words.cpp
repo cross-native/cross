@@ -103,7 +103,22 @@ bool selects_register(unsigned bits, const machine::ImmediateOperand& mask);
 bool SimdSelection::run(Diagnostics& diagnostics) {
     const auto start = code_.size();
     const auto shape = vector_shape(value_);
-    if (packed_vector_compare_predicate(value_.opcode)) {
+    if (constrained_ && !variable_shift(value_.opcode).empty()) {
+        // No implicit use of the count register. Each bit selects a
+        // shift by a power of two, preserving the source count.
+        const auto target = value_.defs.front();
+        const auto dest = *color(target);
+        const auto count = *color(value_.uses.back());
+        load_integer(value_.uses.front(), dest);
+        const auto opcode = alu_form(decode_opcode(value_.opcode), dest.mode.bits);
+        for (unsigned step = 1; step < dest.mode.bits; step *= 2) {
+            const auto next = new_label();
+            form(Op::SimdTestb, {imm(step), r(view(count, 8))}).defs = {flags()};
+            branch(Op::FlagsEq, next);
+            wide_form(opcode, {imm(step)}, r(dest), true);
+            place_label(next);
+        }
+    } else if (packed_vector_compare_predicate(value_.opcode)) {
         compare(shape);
     } else if (value_.opcode == Op::Vbswap16 || value_.opcode == Op::Vbswap16Mask) {
         shuffle();

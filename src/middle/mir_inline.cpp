@@ -2379,6 +2379,13 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             compact(state);
             return;
         }
+        if (naked) {
+            // Only calls which survive simplification require a frame.
+            promote_scalar_slots(caller, hir_module);
+            (void)fold_constants(caller, hir_module, options.floating_environment,
+                                 caller.processor(subtarget).nan_encoding());
+            (void)fold_constant_branches(caller);
+        }
         for (const auto& block : caller.blocks) {
             for (const auto value_id : block.values) {
                 const auto& value = caller.values[value_id.value];

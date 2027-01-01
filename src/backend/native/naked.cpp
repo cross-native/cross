@@ -138,6 +138,15 @@ std::uint64_t verify_naked(const mir::ManagedFunction& body, const hir::Module& 
                 work.push_back(next);
                 continue;
             }
+            if (previous->bytes != state.bytes || previous->depth != state.depth) {
+                // Non-addressed branch labels have left the entry list.
+                const auto at = body.blocks[next.value].location;
+                for (const auto label : entity.labels) {
+                    const auto& source = hir.label(label);
+                    if (source.location.file == at.file && source.location.offset == at.offset)
+                        labels[next.value] = &source;
+                }
+            }
             const auto* label = labels[next.value];
             const auto where = label ? "label '" + label->source_name + "'" : "control-flow join";
             const auto at = label ? label->location : body.blocks[next.value].location;
