@@ -1402,11 +1402,21 @@ An operand such as `coefficients[3]` in `coefficients[3] * samples`
 can use the element selector directly. So can a lane list such as
 `{x[1],x[1],x[3],x[3],x[5],x[5],x[7],x[7]}` or
 `{x[2],x[2],x[2],x[2],x[6],x[6],x[6],x[6]}`. The compiler can exchange
-the inputs of a commutative operation to use a selector. Broadcast
-constants share 16-byte vectors in the read-only part of DMEM.
+the inputs of a commutative operation to use a selector.
 A scalar broadcast can use one `mtc2` and a `vor` with a zero vector.
 When the low accumulator must survive, separate transfers preserve it.
-Load the linked data image even for code without named global objects.
+
+Lane lists of numbers such as `{1,2,3,4}`, whole vectors that the code
+reads from `const` objects, and the numbers of broadcasts, eight to a
+vector, are constants in the section `.rodata.cst16` of DMEM. Equal ones
+stand there once, also those of several files, and a `static const`
+vector that the program only reads keeps no copy of its own. A broadcast
+can take its number from a lane of any constant at hand. A loop takes
+its constants from registers loaded ahead of it while enough vector
+registers are free, and otherwise loads them where it reads them, as it
+does around calls. A zero vector is a `vxor` where the low accumulator
+is dead and a load elsewhere. Load the linked data image even for code
+without named global objects.
 
 Whole vectors use `lqv` and `sqv`. A pointer to a vector typedef with
 `[[aligned(1)]]` selects pairs with `lrv` and `srv` for arbitrary byte

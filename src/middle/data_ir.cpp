@@ -2055,14 +2055,8 @@ Module lower(hir::Module& hir_module, const Subtarget& subtarget,
         }
         const bool noinit =
             marker_attribute(*declaration, "noinit", diagnostics);
-        const auto recursively_const = [&](auto&& self,
-                                           hir::TypeId id) -> bool {
-            const auto& type = hir_module.type(id);
-            return type.is_const || (type.kind == hir::Type::Kind::Array &&
-                                     type.element && self(self, *type.element));
-        };
         object.read_only = !object.is_thread_local &&
-                           recursively_const(recursively_const, entity.type) &&
+                           hir::is_const_storage(hir_module, entity.type) &&
                            !noinit && !atomic_load_writes(atomic_load_writes, entity.type);
         if (!entity.definition) {
             object.initializer = InitializerKind::Declaration;

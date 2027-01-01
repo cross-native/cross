@@ -8,7 +8,10 @@
 #include "target/mips/features.hpp"
 
 #include <array>
+#include <functional>
+#include <map>
 #include <ranges>
+#include <set>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
@@ -33,6 +36,99 @@ unsigned resources(const std::vector<std::string_view>& names) {
     return result;
 }
 
+bool halfwords(const hir::Module& m, TypeId id) {
+    const auto& t = m.type(id);
+    return t.kind == hir::Type::Kind::Vector && !t.scalable && t.lanes == 8 &&
+           type_bits(m, *t.element) == 16 && !is_floating(m, *t.element);
+}
+
+bool big_endian(const TargetInfo& target) { return target.data_layout.byte_order == ByteOrder::Big; }
+
+// The lanes of a vector constant in memory order, and its bits as one
+// integer in the target's byte order.
+using Lanes = std::array<std::uint16_t, 8>;
+
+UInt128 lane_bits(const Lanes& lanes, bool big) {
+    UInt128 result;
+    for (unsigned i = 0; i < 8; ++i) {
+        const auto n = big ? 7 - i : i;
+        (n < 4 ? result.low : result.high) |= std::uint64_t{lanes[i]} << (16 * (n % 4));
+    }
+    return result;
+}
+
+Lanes bit_lanes(UInt128 bits, bool big) {
+    Lanes lanes;
+    for (unsigned i = 0; i < 8; ++i) {
+        const auto n = big ? 7 - i : i;
+        lanes[i] = static_cast<std::uint16_t>((n < 4 ? bits.low : bits.high) >> (16 * (n % 4)));
+    }
+    return lanes;
+}
+
+// What a vector holds in every execution. Lanes that nothing wrote are
+// zero, and a chain of inserts counts from its last one.
+std::optional<Lanes> constant_lanes(const ManagedFunction& f, const hir::Module& m, ValueId id, bool big) {
+    if (!halfwords(m, f.values[id.value].type)) return {};
+    Lanes lanes{};
+    unsigned filled = 0;
+    const auto through = [&](ValueId x) -> const ManagedValue& {
+        while (f.values[x.value].kind == K::Cast && f.values[x.value].cast == C::Reinterpret)
+            x = f.values[x.value].operands.front();
+        return f.values[x.value];
+    };
+    const auto fill = [&](unsigned i, std::uint64_t n) {
+        if (!(filled & (1U << i))) lanes[i] = static_cast<std::uint16_t>(n);
+        filled |= 1U << i;
+    };
+    const auto* v = &through(id);
+    for (unsigned steps = 0; v->kind == K::InsertElement && steps < 32; ++steps) {
+        const auto& lane = through(v->operands[1]);
+        const auto& x = through(v->operands[2]);
+        if (lane.kind != K::ConstantInteger || lane.integer >= 8 || x.kind != K::ConstantInteger ||
+            !halfwords(m, v->type)) return {};
+        fill(static_cast<unsigned>(lane.integer), x.integer);
+        v = &through(v->operands[0]);
+    }
+    if (v->kind == K::Undefined && filled) return lanes;
+    if (v->kind == K::Splat && halfwords(m, v->type)) {
+        const auto& x = through(v->operands.front());
+        if (x.kind != K::ConstantInteger) return {};
+        for (unsigned i = 0; i < 8; ++i) fill(i, x.integer);
+        return lanes;
+    }
+    if (v->kind != K::ConstantInteger || type_bits(m, v->type) != 128) return {};
+    const auto rest = bit_lanes({v->integer, v->integer_high}, big);
+    for (unsigned i = 0; i < 8; ++i) fill(i, rest[i]);
+    return lanes;
+}
+
+bool uniform(const Lanes& lanes) {
+    return std::ranges::all_of(lanes, [&](auto n) { return n == lanes[0]; });
+}
+
+ValueId add_value(ManagedFunction& f, ManagedBlock& block, ManagedValue v) {
+    v.id = {static_cast<std::uint32_t>(f.values.size())};
+    block.values.push_back(v.id);
+    f.values.push_back(std::move(v));
+    return block.values.back();
+}
+
+// A constant at the place of `like`: one broadcast number, or all bits.
+ValueId add_constant(ManagedFunction& f, hir::Module& m, ManagedBlock& block, const ManagedValue& like,
+                     TypeId type, const Lanes& lanes, bool big) {
+    const bool splat = uniform(lanes);
+    auto bits = like, result = like;
+    const auto n = splat ? UInt128{lanes[0]} : lane_bits(lanes, big);
+    bits.type = splat ? *m.type(type).element : *m.builtin(BuiltinType::U128);
+    bits.integer = n.low;
+    bits.integer_high = n.high;
+    result.kind = splat ? K::Splat : K::Cast;
+    result.type = type;
+    result.operands = {add_value(f, block, std::move(bits))};
+    return add_value(f, block, std::move(result));
+}
+
 // The incoming accumulator and flags belong to the explicit instruction
 // stream, including a consumer in a successor or the next loop iteration.
 class Rsp final : public VectorUnit {
@@ -40,7 +136,7 @@ public:
     Rsp(VectorEmitter& out, ManagedFunction& f, hir::Module& m, const Subtarget& target, bool packed)
         : out_(out), packed_(packed), f_(f), m_(m), target_(target.target()), uses_(f), live_(f.values.size()),
           word_(*m.builtin(BuiltinType::U32)), half_(*m.builtin(BuiltinType::U16)),
-          vec_(m.vector_of(half_, 8)), void_(*m.builtin(BuiltinType::Void)) {
+          vec_(m.vector_of(half_, 8)), void_(*m.builtin(BuiltinType::Void)), big_(big_endian(target_)) {
         if (packed_) for (const auto& block : f.blocks) transfers(block);
         std::vector<unsigned> entry(f.blocks.size());
         bool changed;
@@ -89,6 +185,16 @@ public:
             return false;
         }
         if (v.kind == K::Call) carry_clear_ = false;
+        if (packed_ && v.kind == K::InsertElement) {
+            if (const auto lanes = constant_lanes(f_, m_, v.id, big_)) {
+                // Only the last insert of a chain needs a register.
+                if (!std::ranges::all_of(uses_.uses(v.id), [&](auto use) {
+                        return use.user && !use.index && value(*use.user).kind == K::InsertElement &&
+                               constant_lanes(f_, m_, *use.user, big_);
+                    })) out_.bind(v.id, 0, literal(*lanes));
+                return true;
+            }
+        }
         pending_ = live_[v.id.value];
         if (packed_ && v.kind == K::Binary && v.binary == B::Multiply &&
             m_.type(v.type).kind == hir::Type::Kind::Builtin && !is_floating(m_, v.type) &&
@@ -114,11 +220,7 @@ public:
 private:
     const ManagedValue& value(ValueId id) const { return f_.values[id.value]; }
 
-    bool vector(ValueId id) const {
-        const auto& t = m_.type(value(id).type);
-        return t.kind == hir::Type::Kind::Vector && !t.scalable && t.lanes == 8 &&
-               type_bits(m_, *t.element) == 16 && !is_floating(m_, *t.element);
-    }
+    bool vector(ValueId id) const { return halfwords(m_, value(id).type); }
 
     ValueId bits(ValueId id) const {
         while (value(id).kind == K::Cast && value(id).cast == C::Reinterpret)
@@ -242,6 +344,17 @@ private:
         const auto id = out_.instruction(std::move(v));
         constants_.emplace(n, id);
         return id;
+    }
+
+    ValueId literal(const Lanes& lanes) {
+        if (uniform(lanes)) return scale(lanes[0]);
+        const auto bits = lane_bits(lanes, big_);
+        ManagedValue v;
+        v.type = *m_.builtin(BuiltinType::U128);
+        v.integer = bits.low;
+        v.integer_high = bits.high;
+        const auto source = out_.instruction(std::move(v));
+        return out_.cast(vec_, source);
     }
 
     const InstructionEntry& instruction(const std::string& op) const {
@@ -716,6 +829,7 @@ private:
     std::vector<unsigned> live_;
     std::unordered_map<unsigned, Transfer> transfers_;
     TypeId word_, half_, vec_, void_;
+    bool big_;
     std::unordered_map<unsigned, ValueId> constants_;
     unsigned pending_{};
     std::optional<ValueId> high_, middle_, low_;
@@ -733,84 +847,298 @@ std::unique_ptr<VectorUnit> rsp_unit(VectorEmitter& emitter, ManagedFunction& fu
     return std::make_unique<Rsp>(emitter, function, module, target, packed);
 }
 
-// Bundle broadcast constants in first-use order. Each block loads only
-// the bundles it needs. Register selection sees ordinary constant vectors.
-void pack_vector_constants(ManagedModule& module, hir::Module& m, const Subtarget& target,
-                           const CompilerOptions& options) {
-    if (target.target().architecture != "mips") return;
-    const auto scale = [&](const ManagedFunction& f, const ManagedValue& v) -> unsigned {
-        if (v.kind != K::MachineInstruction || v.operands.size() != 3) return 0;
-        const auto& form = instruction_form(target.target(), v.instruction_form);
-        if (form.feature != "rsp" || form.operands.size() != 4 ||
-            form.operands[1].register_class != "floating" ||
-            form.operands[2].register_class != "floating") return 0;
-        const auto& b = f.values[v.operands[1].value];
-        if (b.kind != K::Splat) return 0;
-        const auto& x = f.values[b.operands[0].value];
-        return x.kind == K::ConstantInteger ? x.integer & 65535 : 0;
+// A private object that only whole vectors read becomes literals. Equal
+// ones then share their storage, and nothing names the object any more.
+void fold_vector_objects(ManagedModule& module, hir::Module& m, const Subtarget& target,
+                         const ConstantObjects& objects) {
+    const auto rsp = [&](const ManagedFunction& f) { return f.processor(target).has_feature(mips::Feature::Rsp); };
+    if (std::ranges::none_of(module.functions, rsp)) return;
+    struct Read {
+        std::size_t function;
+        ValueId load;
+        UInt128 bits;
     };
-    std::unordered_map<unsigned, unsigned> index;
-    std::vector<unsigned> scales;
-    for (const auto& f : module.functions) {
-        if (!f.processor(target).has_feature(mips::Feature::Rsp)) continue;
-        for (const auto& block : f.blocks)
-            for (auto id : block.values)
-                if (auto n = scale(f, f.values[id.value]); n &&
-                    index.emplace(n, static_cast<unsigned>(scales.size())).second) scales.push_back(n);
+    std::map<std::uint32_t, std::vector<Read>> reads;
+    std::unordered_set<std::uint32_t> kept;
+    for (std::size_t i = 0; i < module.functions.size(); ++i) {
+        const auto& f = module.functions[i];
+        const AccessAnalysis analysis(f, m, target.target());
+        const UseLists uses(f);
+        // Follows an address to its reads.
+        const auto whole = [&](const auto& self, hir::ObjectId object, ValueId id) -> bool {
+            const auto& v = f.values[id.value];
+            if (load_kind(v.kind)) {
+                const auto access = analysis.access(v);
+                if (!access || !halfwords(m, v.type) || access->address.index ||
+                    access->address.base != MemoryAddress::Base::Object) return false;
+                const auto bits = objects.read(object, access->address.offset, 16);
+                if (bits) reads[object.value].push_back({i, id, *bits});
+                return bits.has_value();
+            }
+            return (v.kind == K::GlobalAddress || v.kind == K::IndexedAddress ||
+                    (v.kind == K::Cast && m.type(v.type).kind == hir::Type::Kind::Pointer)) &&
+                std::ranges::all_of(uses.uses(id), [&](const auto& use) {
+                    return use.kind == UseKind::Operand && use.user && !use.index && self(self, object, *use.user);
+                });
+        };
+        for (const auto& block : f.blocks) for (const auto id : block.values)
+            if (const auto object = f.values[id.value].object;
+                object && (!rsp(f) || !m.object(*object).managed_only || !whole(whole, *object, id)))
+                kept.insert(object->value);
     }
-    if (scales.empty()) return;
-    const auto quad = *m.builtin(BuiltinType::U128), word = *m.builtin(BuiltinType::U32);
-    const auto vec = m.vector_of(*m.builtin(BuiltinType::U16), 8);
-    const bool big = target.target().data_layout.byte_order == ByteOrder::Big;
-    for (auto& f : module.functions) {
-        if (!f.processor(target).has_feature(mips::Feature::Rsp)) continue;
-        bool changed = false;
-        for (auto& block : f.blocks) {
-            std::unordered_map<unsigned, ValueId> loads;
-            for (auto id : std::exchange(block.values, {})) {
-                const auto n = scale(f, f.values[id.value]);
-                if (!n) {
-                    block.values.push_back(id);
-                    continue;
-                }
-                const auto add = [&](K kind, TypeId type, unsigned number, std::initializer_list<ValueId> args) {
-                    ManagedValue v;
-                    v.kind = kind;
-                    v.type = type;
-                    v.integer = number;
-                    v.operands = args;
-                    v.location = f.values[id.value].location;
-                    v.inline_site = f.values[id.value].inline_site;
-                    v.id = {static_cast<std::uint32_t>(f.values.size())};
-                    block.values.push_back(v.id);
-                    f.values.push_back(std::move(v));
-                    return block.values.back();
-                };
-                const auto lane = index.at(n), base = lane & ~7U;
-                if (!loads.contains(base)) {
-                    const auto x = add(K::ConstantInteger, quad, 0, {});
-                    auto& literal = f.values[x.value];
-                    for (unsigned i = 0; i < 8 && base + i < scales.size(); ++i) {
-                        const auto lane_index = big ? 7 - i : i;
-                        auto& part = lane_index < 4 ? literal.integer : literal.integer_high;
-                        part |= std::uint64_t{scales[base + i]} << (16 * (lane_index % 4));
-                    }
-                    const auto reg = add(K::Cast, vec, 0, {x});
-                    f.values[reg.value].cast = C::Reinterpret;
-                    loads.emplace(base, reg);
-                }
-                const auto e = add(K::ConstantInteger, word, 8 + lane % 8, {});
-                auto& op = f.values[id.value];
-                op.operands[1] = loads.at(base);
-                op.operands[2] = e;
+    std::vector<std::unordered_map<std::uint32_t, UInt128>> folded(module.functions.size());
+    for (const auto& [object, list] : reads)
+        if (!kept.contains(object))
+            for (const auto& read : list) folded[read.function].emplace(read.load.value, read.bits);
+    for (std::size_t i = 0; i < folded.size(); ++i) {
+        if (folded[i].empty()) continue;
+        auto& f = module.functions[i];
+        ValueReplacements replacements;
+        std::unordered_set<std::uint32_t> removed;
+        for (auto& block : f.blocks) for (const auto id : std::exchange(block.values, {})) {
+            block.values.push_back(id);
+            const auto read = folded[i].find(id.value);
+            if (read == folded[i].end()) continue;
+            ManagedValue v;
+            v.location = f.values[id.value].location;
+            v.inline_site = f.values[id.value].inline_site;
+            const bool big = big_endian(target.target());
+            const auto lanes = bit_lanes(read->second, big);
+            replacements.add(id, add_constant(f, m, block, v, f.values[id.value].type, lanes, big));
+            removed.insert(id.value);
+        }
+        replacements.apply(f);
+        remove_effectful_values(f, removed);
+        refresh_debug_bindings(f);
+    }
+}
+
+namespace {
+
+// The number that every lane of a computation's second source holds.
+std::optional<std::uint16_t> broadcast(const ManagedFunction& f, const hir::Module& m, const TargetInfo& target,
+                                       const ManagedValue& v) {
+    if (v.kind != K::MachineInstruction || v.operands.size() != 3) return {};
+    const auto& form = instruction_form(target, v.instruction_form);
+    if (form.feature != "rsp" || form.operands.size() != 4 || form.operands[1].register_class != "floating" ||
+        form.operands[2].register_class != "floating") return {};
+    const auto lanes = constant_lanes(f, m, v.operands[1], big_endian(target));
+    return lanes && uniform(*lanes) ? std::optional(lanes->front()) : std::nullopt;
+}
+
+// The broadcast numbers of a module other than zero, eight to a vector in
+// the order of their first use.
+struct Broadcasts {
+    std::unordered_map<unsigned, std::size_t> index;
+    std::vector<Lanes> vectors;
+
+    void add(std::uint16_t n) {
+        const auto at = index.size();
+        if (!n || !index.emplace(n, at).second) return;
+        if (at % 8 == 0) vectors.push_back({});
+        vectors.back()[at % 8] = n;
+    }
+};
+
+// One definition of a vector constant serves the readers of a block: one
+// that lives into it from no further out than its loops, or its own. The
+// back end takes a definition out of the loops that leave a register free.
+// A call changes the registers, so that the readers behind it get another.
+// A phi and an instruction that overwrites part of its input would copy a
+// shared one, and get their own. A broadcast second source is one lane of
+// a constant at hand, or of the module's vectors of such numbers.
+class ConstantPlacement {
+public:
+    ConstantPlacement(ManagedFunction& f, hir::Module& m, const TargetInfo& target, const Broadcasts& broadcasts)
+        : f_(f), m_(m), target_(target), broadcasts_(broadcasts), uses_(f), dominators_(f),
+          loops_(f, dominators_), held_(f.blocks.size()) {
+        for (const auto& block : f.blocks) for (const auto id : block.values) {
+            if (constant(id) && whole(id)) whole_.insert(id.value);
+            calls_ |= f.values[id.value].kind == K::Call;
+        }
+    }
+
+    bool run() {
+        const auto live = block_liveness(f_);
+        for (auto& block : f_.blocks) {
+            block_ = &block;
+            const auto& entering = live.live_in[block.id.value];
+            for (const auto id : std::set<std::uint32_t>(entering.begin(), entering.end()))
+                if (const auto lanes = constant({id}); lanes && !calls_ && !outside({id})) hold(*lanes, {id});
+            for (const auto id : std::exchange(block.values, {})) {
+                const auto lanes = constant(id);
+                at(f_.values[id.value]);
+                if (!lanes && f_.values[id.value].kind != K::Phi) read(id);
                 block.values.push_back(id);
-                changed = true;
+                if (lanes) hold(*lanes, id);
+                if (f_.values[id.value].kind == K::Call) held().clear();
+            }
+            if (block.terminator.value) *block.terminator.value = settle(*block.terminator.value);
+        }
+        for (const auto& target : f_.blocks) for (const auto id : target.values) {
+            if (f_.values[id.value].kind != K::Phi) break;
+            at(f_.values[id.value]);
+            for (std::size_t i = 0; i < f_.values[id.value].incoming.size(); ++i) {
+                const auto edge = f_.values[id.value].incoming[i];
+                block_ = &f_.blocks[edge.predecessor.value];
+                const auto value = own(edge.value);
+                f_.values[id.value].incoming[i].value = value;
             }
         }
-        if (changed) {
-            remove_dead_values(f, m, options.floating_environment);
-            refresh_debug_bindings(f);
+        return changed_;
+    }
+
+private:
+    std::optional<Lanes> constant(ValueId id) const { return constant_lanes(f_, m_, id, big_endian(target_)); }
+
+    std::map<Lanes, ValueId>& held() { return held_[block_->id.value]; }
+
+    bool whole(ValueId id) const {
+        return std::ranges::any_of(uses_.uses(id), [&](const auto& use) {
+            if (!use.user) return true;
+            const auto& reader = f_.values[use.user->value];
+            return constant(reader.id) ? whole(reader.id) : use.index != 1 || !broadcast(f_, m_, target_, reader);
+        });
+    }
+
+    // A vector that nothing reads but broadcasts needs no register.
+    void hold(const Lanes& lanes, ValueId id) {
+        if (!lanes[0] || !uniform(lanes) || whole_.contains(id.value)) held().try_emplace(lanes, id);
+    }
+
+    void at(const ManagedValue& reader) {
+        place_ = {};
+        place_.location = reader.location;
+        place_.inline_site = reader.inline_site;
+    }
+
+    void read(ValueId id) {
+        // New values move the old ones, so each access names its place.
+        const auto reader = [&]() -> ManagedValue& { return f_.values[id.value]; };
+        if (const auto n = broadcast(f_, m_, target_, reader()))
+            if (const auto source = lane(*n, f_.values[reader().operands[1].value].type)) {
+                auto number = place_;
+                number.type = *m_.builtin(BuiltinType::U32);
+                number.integer = 8 + source->second;
+                const auto element = add_value(f_, *block_, std::move(number));
+                reader().operands[1] = source->first;
+                reader().operands[2] = element;
+            }
+        for (std::size_t i = 0; i < reader().operands.size(); ++i) {
+            const auto input = reader().operands[i];
+            const auto next = overwrites(reader(), i) ? own(input) : settle(input);
+            reader().operands[i] = next;
         }
+        for (std::size_t i = 0; i < reader().call_arguments.size(); ++i) {
+            if (!reader().call_arguments[i].value) continue;
+            const auto next = settle(*reader().call_arguments[i].value);
+            reader().call_arguments[i].value = next;
+        }
+    }
+
+    // A vector with the number in one of its lanes. A whole vector of it
+    // serves as it is, and zero needs no memory.
+    std::optional<std::pair<ValueId, unsigned>> lane(std::uint16_t n, TypeId type) {
+        Lanes all;
+        all.fill(n);
+        if (held().contains(all)) return {};
+        for (const auto& [lanes, id] : held())
+            if (const auto at = std::ranges::find(lanes, n); at != lanes.end())
+                return std::pair{id, static_cast<unsigned>(at - lanes.begin())};
+        if (!n) return {};
+        const auto at = broadcasts_.index.at(n);
+        return std::pair{define(broadcasts_.vectors[at / 8], type), static_cast<unsigned>(at % 8)};
+    }
+
+    bool overwrites(const ManagedValue& v, std::size_t input) const {
+        if (v.kind == K::InsertElement) return input == 0;
+        if (v.kind != K::MachineInstruction) return false;
+        const auto& fields = instruction_form(target_, v.instruction_form).operands;
+        for (std::size_t i = 0; i < fields.size(); ++i) {
+            const auto role = fields[i].role;
+            if (role == InstructionOperandRole::Output || v.zero_register_input(i)) continue;
+            if (!input--) return fields[i].allow_register && role == InstructionOperandRole::InOut;
+        }
+        return false;
+    }
+
+    // Whether a loop around the current block leaves the definition outside.
+    bool outside(ValueId id) const {
+        const auto from = id.value < uses_.value_count() ? uses_.definition_block(id) : std::nullopt;
+        const auto loop = loops_.innermost_loop(block_->id);
+        return from && loop && !loops_.loops()[*loop].blocks.contains(from->value);
+    }
+
+    ValueId define(const Lanes& lanes, TypeId type) {
+        changed_ = true;
+        const auto id = add_constant(f_, m_, *block_, place_, type, lanes, big_endian(target_));
+        held().emplace(lanes, id);
+        return id;
+    }
+
+    ValueId settle(ValueId id) {
+        const auto lanes = constant(id);
+        if (!lanes) return id;
+        const auto found = held().find(*lanes);
+        const auto next = found != held().end() ? found->second : define(*lanes, f_.values[id.value].type);
+        shared_.insert(next.value);
+        if (next == id || f_.values[next.value].type == f_.values[id.value].type) return next;
+        auto view = place_;
+        view.kind = K::Cast;
+        view.type = f_.values[id.value].type;
+        view.operands = {next};
+        return add_value(f_, *block_, std::move(view));
+    }
+
+    // Whether anything else reads the register of a value or of one it views.
+    bool shared(ValueId id) const {
+        if (id.value >= uses_.value_count() || uses_.uses(id).size() > 1 || shared_.contains(id.value)) return true;
+        const auto& v = f_.values[id.value];
+        if (v.kind != K::Cast) return false;
+        const auto viewed = v.operands.front();
+        return halfwords(m_, f_.values[viewed.value].type) && shared(viewed);
+    }
+
+    ValueId own(ValueId id) {
+        const auto lanes = constant(id);
+        if (!lanes) return id;
+        if (calls_ || outside(id) || shared(id)) {
+            changed_ = true;
+            return add_constant(f_, m_, *block_, place_, f_.values[id.value].type, *lanes, big_endian(target_));
+        }
+        std::erase_if(held(), [&](const auto& entry) { return entry.first == *lanes; });
+        return id;
+    }
+
+    ManagedFunction& f_;
+    hir::Module& m_;
+    const TargetInfo& target_;
+    const Broadcasts& broadcasts_;
+    UseLists uses_;
+    DominatorTree dominators_;
+    LoopForest loops_;
+    std::vector<std::map<Lanes, ValueId>> held_;
+    std::unordered_set<std::uint32_t> shared_, whole_;
+    ManagedBlock* block_{};
+    ManagedValue place_;
+    bool calls_{}, changed_{};
+};
+
+} // namespace
+
+void place_vector_constants(ManagedModule& module, hir::Module& m, const Subtarget& target,
+                            const CompilerOptions& options) {
+    if (target.target().architecture != "mips") return;
+    const auto rsp = [&](const ManagedFunction& f) { return f.processor(target).has_feature(mips::Feature::Rsp); };
+    Broadcasts broadcasts;
+    for (const auto& f : module.functions | std::views::filter(rsp))
+        for (const auto& block : f.blocks)
+            for (const auto id : block.values)
+                if (const auto n = broadcast(f, m, target.target(), f.values[id.value])) broadcasts.add(*n);
+    for (auto& f : module.functions | std::views::filter(rsp)) {
+        if (!ConstantPlacement(f, m, target.target(), broadcasts).run()) continue;
+        remove_dead_values(f, m, options.floating_environment);
+        refresh_debug_bindings(f);
     }
 }
 } // namespace cross::mir

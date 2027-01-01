@@ -555,6 +555,8 @@ private:
 
     bool carry_operations(machine::Function& function);
 
+    bool unchanging_vector(const machine::Instruction& value) const;
+
     bool hoist_constants(machine::Function& function);
 
     bool carried_operation(const machine::Function& function,

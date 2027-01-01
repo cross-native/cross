@@ -618,6 +618,8 @@ unsigned pointer_bits(const Module& module, std::uint32_t address_space);
 [[nodiscard]] bool is_void(const Module& module, TypeId id);
 [[nodiscard]] bool is_floating(const Module& module, TypeId id);
 [[nodiscard]] bool is_signed_integer(const Module& module, TypeId id);
+// Whether an object of the type is const, also as an array of const elements.
+[[nodiscard]] bool is_const_storage(const Module& module, TypeId id);
 Module build(Program& program, const CompilerOptions& options,
              const TargetInfo& target, Diagnostics& diagnostics);
 ContinuationTask<Module> build_async(Program& program, const CompilerOptions& options,

@@ -113,6 +113,7 @@ private:
     }
 
     bool overlap(std::size_t left, std::size_t right) const {
+        if (region_[left].opcode == Opcode::RspSplat) return false;
         if (const auto known = stack_overlap(left, right)) return *known;
         const auto& first = region_[left].memory;
         const auto& second = region_[right].memory;
@@ -121,6 +122,7 @@ private:
 
     // Whether the load at `load` may read what the store at `store` wrote.
     bool reads(std::size_t store, std::size_t load) const {
+        if (region_[load].opcode == Opcode::RspSplat) return false; // a literal
         if (const auto known = stack_overlap(store, load)) return *known;
         const auto& first = region_[store].memory;
         const auto& second = region_[load].memory;

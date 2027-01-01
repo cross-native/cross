@@ -7,6 +7,7 @@
 #include "middle/shrink_wrap.hpp"
 #include "target/abi_lowering.hpp"
 #include "target/mips/abi.hpp"
+#include "target/mips/allocation.hpp"
 #include "target/mips/bit_operations.hpp"
 #include "target/mips/features.hpp"
 #include "target/mips/function_plan.hpp"
@@ -305,6 +306,19 @@ bool MachineLowerer::select_integer_immediates(machine::Function& function) {
     return changed;
 }
 
+// A vector that the RSP can form anywhere: zero, a literal, or a constant
+// object in DMEM.
+bool MachineLowerer::unchanging_vector(const machine::Instruction& value) const {
+    if (!subtarget_.has_feature(Feature::Rsp) || value.has_side_effects) return false;
+    const auto opcode = decode_opcode(value.opcode);
+    if (opcode == Opcode::RspSplat)
+        return !value.operands.empty() ||
+            (value.uses.front().kind == machine::RegisterKind::Physical && !value.uses.front().id);
+    const auto* symbol = opcode == Opcode::FglobalLoad
+        ? std::get_if<machine::SymbolOperand>(&value.operands.front()) : nullptr;
+    return symbol && symbol->object && hir::is_const_storage(hir_, hir_.object(*symbol->object).type);
+}
+
 // Loop constants leave their loops while the policy's pressure limit
 // allows (native::hoist_loop_constants): first those that take more
 // than an instruction to form, over the whole palette, then the rest
@@ -332,6 +346,16 @@ bool MachineLowerer::hoist_constants(machine::Function& function) {
         return opcode == Opcode::Constant || opcode == Opcode::Fconstant ||
             opcode == Opcode::GlobalHigh || pic_invariant(opcode);
     };
+    // A reader that overwrites part of its input would copy a held value.
+    std::unordered_set<std::uint32_t> overwritten;
+    if (subtarget_.has_feature(Feature::Rsp)) {
+        machine::for_each_instruction(function, [&](const machine::Instruction& value) {
+            for (const auto tie : rsp_ties(value)) overwritten.insert(value.uses[tie.use].id);
+        });
+        policy.is_unchanging = [&](const machine::Instruction& value) {
+            return unchanging_vector(value) && !overwritten.contains(value.defs.front().id);
+        };
+    }
     policy.is_phi = phi_instruction;
     policy.bank = [&](const machine::Register& value)
         -> std::optional<unsigned> {
@@ -385,10 +409,13 @@ bool MachineLowerer::hoist_constants(machine::Function& function) {
     scratch_colors_ = false;
     low_scratch_colors_ = false;
     const auto gprs = colors(widest);
-    const auto fprs = colors(allocatable_fprs());
+    if (subtarget_.has_feature(Feature::Rsp)) floating_scratch_channels_ = floating_scratch_channels(function);
+    const auto vectors = allocatable_fprs();
+    floating_scratch_channels_ = 0;
+    const auto fprs = colors(vectors);
     policy.capacity = {gprs, fprs > 2U ? fprs - 2U : 0U};
     policy.colors = {static_cast<unsigned>(widest.size()),
-                     static_cast<unsigned>(allocatable_fprs().size())};
+                     static_cast<unsigned>(vectors.size())};
     // The allocator splits a value around the calls that change its
     // color, or forms a constant again where it is read.
     policy.frequencies = allocation_weights(function);
@@ -546,7 +573,8 @@ bool MachineLowerer::hoist_constants(machine::Function& function) {
                 continue;
             }
             for (const auto& instruction : block.instructions) {
-                if (policy.is_constant(instruction)) {
+                if (policy.is_constant(instruction) ||
+                    (policy.is_unchanging && policy.is_unchanging(instruction))) {
                     total += weights[block.id.value];
                 }
             }
@@ -843,6 +871,8 @@ void MachineLowerer::optimize_machine_function(std::size_t entry_copies) {
                     return false;
                 }
                 switch (decode_opcode(value.opcode)) {
+                // MIR gives a reader that would copy it a zero of its own.
+                case Opcode::RspSplat:
                 case Opcode::UnalignedLoadSigned:
                 case Opcode::UnalignedLoadUnsigned:
                 case Opcode::UnalignedStore:
@@ -1133,7 +1163,8 @@ void MachineLowerer::optimize_machine_function(std::size_t entry_copies) {
                 phi_instruction,
                 [&](machine::Register reg, const auto& visit) {
                     allocated_register_units(subtarget_, function, reg, true, visit);
-                }});
+                },
+                [this](const machine::Instruction& value) { return unchanging_vector(value); }});
         });
     passes.add(
         {{LoweringPass::EliminateIdentityCopies},

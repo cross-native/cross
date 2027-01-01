@@ -1718,12 +1718,13 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
         });
     }
     if (native && subtarget.target().select_vector && !subtarget.target().native_vector_widths.empty()) {
+        if (constant_objects) fold_vector_objects(module, hir_context, subtarget, *constant_objects);
         for (auto& function : module.functions) {
             const auto& cpu = function.processor(subtarget);
             if (packed_vector_unit(cpu))
                 lower_packed_vectors(function, hir_context, cpu, options);
         }
-        pack_vector_constants(module, hir_context, subtarget, options);
+        place_vector_constants(module, hir_context, subtarget, options);
     }
     if (!options.tree_dce)
         for (auto& function : module.functions) compact_managed_values(function);

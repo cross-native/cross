@@ -80,6 +80,8 @@ struct HeldConstantPolicy {
     MachineInstructionPredicate is_constant;
     MachineInstructionPredicate is_phi;
     std::function<void(machine::Register, const std::function<void(std::size_t)>&)> units;
+    // As LoopConstantPolicy::is_unchanging.
+    MachineInstructionPredicate is_unchanging{};
 };
 
 // Drops a constant that another one formed before on every path, when a
@@ -404,6 +406,9 @@ elide_unused_virtual_spill_slots(machine::Function& function);
 // bank has; optionally block frequencies by block id.
 struct LoopConstantPolicy {
     MachineInstructionPredicate is_constant;
+    // Also a constant: a single definition without other effects that loads
+    // memory nothing writes, or reads only registers that never change.
+    MachineInstructionPredicate is_unchanging{};
     // An address adjustment with one SSA input already live on entry.
     MachineInstructionPredicate is_address{};
     MachineInstructionPredicate is_phi;

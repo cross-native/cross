@@ -873,6 +873,15 @@ if(BUILD_TESTING)
             ARCHS mips
             LABELS feature.codegen feature.abi feature.vectors isa.rsp check.compile
             ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as>)
+        cross_target_tests(cross_rsp_constants "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/rsp_constants.py"
+            ARCHS mips
+            LABELS feature.codegen feature.linker feature.optimization feature.vectors isa.rsp check.compile
+            ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_SOURCE_DIR}/model/rsp.ld" compile)
+        cross_target_tests(cross_rsp_constant_values "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/rsp_constants.py"
+            ARCHS mips
+            LABELS feature.codegen feature.linker feature.vectors isa.rsp check.run
+            SKIP_RETURN_CODE 77
+            ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_SOURCE_DIR}/model/rsp.ld" execute)
         cross_target_tests(cross_rsp_assembler "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/rsp.py"
             ARCHS mips
             LABELS feature.assembler feature.model feature.vectors isa.rsp check.compile

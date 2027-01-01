@@ -4651,6 +4651,11 @@ bool is_floating(const Module& module, TypeId id) {
             type.builtin == BuiltinType::Fptr);
 }
 
+bool is_const_storage(const Module& module, TypeId id) {
+    const auto& type = module.type(id);
+    return type.is_const || (type.kind == Type::Kind::Array && type.element && is_const_storage(module, *type.element));
+}
+
 bool is_signed_integer(const Module& module, TypeId id) {
     const auto& type = module.type(id);
     if (type.kind != Type::Kind::Builtin) return false;

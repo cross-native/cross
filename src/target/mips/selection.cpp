@@ -1825,8 +1825,11 @@ machine::Instruction MachineLowerer::lower_value(const mir::ManagedValue& value)
                 return result;
             }
             if (splat && source_->values[value.operands.front().value].kind == ValueKind::ConstantInteger &&
-                !source_->values[value.operands.front().value].integer)
+                !source_->values[value.operands.front().value].integer) {
                 result.uses = {machine::Register::physical_register({0}, machine::i32)};
+                // A live accumulator makes it a literal.
+                result.clobbers = {machine::Register::physical_register({1}, machine::i32)};
+            }
             if (!splat) {
                 const auto& lane = source_->values[value.operands[1].value];
                 if (lane.kind != ValueKind::ConstantInteger || lane.integer >= 8)

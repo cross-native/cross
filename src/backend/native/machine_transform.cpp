@@ -1942,7 +1942,8 @@ public:
             for (const auto& instruction : block.instructions) {
                 if (!constant(instruction)) continue;
                 ranges_[instruction.defs.front().id];
-                for (const auto reg : instruction.uses) ranges_[reg.id];
+                for (const auto reg : instruction.uses)
+                    if (reg.kind == machine::RegisterKind::Virtual) ranges_[reg.id];
                 for (const auto reg : instruction.clobbers) {
                     if (banked(reg)) ranges_[reg.id];
                 }
@@ -2271,11 +2272,12 @@ bool hoist_loop_constants(machine::Function& function,
         }
     }
     const auto constant = [&](const machine::Instruction& instruction) {
-        return structurally_pure_single_definition(instruction) &&
-               (instruction.uses.empty() ? policy.is_constant(instruction) :
-                policy.is_address && instruction.uses.size() == 1 &&
-                instruction.uses.front().kind == machine::RegisterKind::Virtual &&
-                instruction.clobbers.empty() && policy.is_address(instruction)) &&
+        return ((policy.is_unchanging && policy.is_unchanging(instruction)) ||
+                (structurally_pure_single_definition(instruction) &&
+                 (instruction.uses.empty() ? policy.is_constant(instruction) :
+                  policy.is_address && instruction.uses.size() == 1 &&
+                  instruction.uses.front().kind == machine::RegisterKind::Virtual &&
+                  instruction.clobbers.empty() && policy.is_address(instruction)))) &&
                instruction.defs.front().id < operand_use.size() &&
                operand_use[instruction.defs.front().id] &&
                policy.bank(instruction.defs.front()).has_value();
@@ -2428,13 +2430,17 @@ bool hoist_loop_constants(machine::Function& function,
         auto& target = function.blocks[*preheader].instructions;
         ReplacementMap replacements;
         std::vector<machine::Instruction> hoisted;
+        std::unordered_set<std::uint32_t> joined;
         std::vector<std::uint32_t> changed_blocks;
         std::vector<machine::Register> edits;
+        const auto based = [](const machine::Instruction& instruction) {
+            return !instruction.uses.empty() && instruction.uses.front().kind == machine::RegisterKind::Virtual;
+        };
         const auto note_edit = [&](std::uint32_t block, const machine::Instruction& instruction) {
             changed_blocks.push_back(block);
             edits.push_back(instruction.defs.front());
             edits.insert(edits.end(), instruction.clobbers.begin(), instruction.clobbers.end());
-            if (!instruction.uses.empty()) {
+            if (based(instruction)) {
                 const auto base = instruction.uses.front();
                 edits.push_back(base);
                 pressure.move_read(base, *preheader);
@@ -2471,25 +2477,41 @@ bool hoist_loop_constants(machine::Function& function,
                 // A virtual SSA input live out of the unique preheader
                 // is available here and cannot be defined in the loop.
                 if (!constant(*instruction) ||
-                    (!instruction->uses.empty() &&
+                    (based(*instruction) &&
                      !pressure.blocks[*preheader].out.contains(instruction->uses.front().id))) continue;
                 const auto equal = [&](const machine::Instruction& other) {
                     return same_selected_expression(other, *instruction) &&
                            policy.bank(other.defs.front()) ==
                                policy.bank(instruction->defs.front());
                 };
+                const auto replace = [&](machine::Register value) {
+                    note_edit(block, *instruction);
+                    replacements[instruction->defs.front().id] = value;
+                    *instruction = {};
+                    remove(*instruction);
+                };
                 const auto merged = std::find_if(hoisted.begin(),
                                                  hoisted.end(), equal);
                 if (merged != hoisted.end()) {
-                    note_edit(block, *instruction);
-                    replacements[instruction->defs.front().id] =
-                        merged->defs.front();
-                    *instruction = {};
-                    remove(*instruction);
+                    replace(merged->defs.front());
+                    continue;
+                }
+                // The preheader may pass the value on for another loop.
+                const auto held = policy.is_unchanging && policy.is_unchanging(*instruction)
+                    ? std::ranges::find_if(target, [&](const auto& other) {
+                          return constant(other) && equal(other) &&
+                              pressure.blocks[*preheader].out.contains(other.defs.front().id);
+                      }) : target.end();
+                if (held != target.end() && joined.contains(held->defs.front().id)) {
+                    replace(held->defs.front());
                     continue;
                 }
                 const auto bank = *policy.bank(instruction->defs.front());
                 const auto id = instruction->defs.front().id;
+                const auto live = [&](const PressurePoint* point) {
+                    return point->constants.contains(id) ||
+                        (held != target.end() && point->constants.contains(held->defs.front().id));
+                };
                 const bool preserved = calls && preserved_free[bank] != 0;
                 const bool use_volatile = bank < volatile_free.size() && volatile_free[bank] != 0 &&
                     policy.costly_constant(*instruction);
@@ -2500,7 +2522,7 @@ bool hoist_loop_constants(machine::Function& function,
                      ++index) {
                     const auto point = region[index];
                     fits = point->counts[bank] + added[index][bank] +
-                           (point->constants.contains(id) ? 0U : 1U) <= limit[bank];
+                           (live(point) ? 0U : 1U) <= limit[bank];
                 }
                 // Let a target price a spill of the invariant itself
                 // when the loop cannot spare a register throughout.
@@ -2511,10 +2533,15 @@ bool hoist_loop_constants(machine::Function& function,
                 }
                 if (!fits) continue;
                 for (std::size_t index = 0; index < region.size(); ++index) {
-                    if (!region[index]->constants.contains(id)) ++added[index][bank];
+                    if (!live(region[index])) ++added[index][bank];
                 }
                 if (preserved) --preserved_free[bank];
                 if (bank < volatile_free.size() && volatile_free[bank]) --volatile_free[bank];
+                if (held != target.end()) {
+                    joined.insert(held->defs.front().id);
+                    replace(held->defs.front());
+                    continue;
+                }
                 note_edit(block, *instruction);
                 hoisted.push_back(std::exchange(*instruction, {}));
                 remove(*instruction);
@@ -3903,11 +3930,15 @@ bool reuse_held_constants(machine::Function& function, const HeldConstantPolicy&
     };
     std::unordered_map<const machine::Instruction*, std::size_t, SelectedExpressionHash,
                        decltype(equal)> groups(0, SelectedExpressionHash{}, equal);
+    const auto unchanging = [&](const machine::Instruction& code) {
+        return (policy.is_unchanging && policy.is_unchanging(code)) ||
+               (structurally_pure_single_definition(code) && code.uses.empty() && policy.is_constant(code));
+    };
     std::vector<Constant> found;
     std::vector<std::size_t> sizes;
     for (const auto& block : function.blocks) {
         for (const auto& code : block.instructions) {
-            if (!structurally_pure_single_definition(code) || !code.uses.empty() || !policy.is_constant(code)) continue;
+            if (!unchanging(code)) continue;
             auto units = occupied(code.defs.front());
             if (units.empty()) continue;
             const auto group = groups.try_emplace(&code, groups.size()).first->second;
@@ -4053,7 +4084,7 @@ bool reuse_held_constants(machine::Function& function, const HeldConstantPolicy&
                 at = std::find(live.begin(), at, *at) == at ? at + 1 : live.erase(at);
         }
     }
-    return erase_replaced_definitions(function, removed, policy.is_constant);
+    return erase_replaced_definitions(function, removed, unchanging);
 }
 
 bool eliminate_redundant_loads(machine::Function& function,

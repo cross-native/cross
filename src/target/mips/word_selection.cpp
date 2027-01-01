@@ -133,14 +133,17 @@ public:
             copy(def(), use());
             word(O::DataMtc2, {use(1), def(), value.operands.front()}).uses.push_back(def());
         } else if (op == O::RspSplat) {
-            if (!value.operands.empty()) {
-                const auto& bits = std::get<machine::ImmediateOperand>(value.operands.front());
+            const bool zero = value.operands.empty() && !use().id;
+            if (zero && !keep_accumulator) {
+                word(O::DataVxor, {def(), def(), def()});
+            } else if (zero || !value.operands.empty()) {
+                const auto bits = zero ? machine::ImmediateOperand{0, 0, machine::i128}
+                                       : std::get<machine::ImmediateOperand>(value.operands.front());
                 const machine::LiteralPoolOperand pool{bits, {}, 0, machine::LiteralPoolKind::Vector};
                 const auto base = address_reg(scratch_or(0, 1));
                 materialize_absolute(base, pool);
                 memory_word(O::DataLqv, def(), {base, 0, {}});
-            } else if (!use().id && !keep_accumulator) word(O::DataVxor, {def(), def(), def()});
-            else for (int e = 0; e < 16; e += 2)
+            } else for (int e = 0; e < 16; e += 2)
                 word(O::DataMtc2, {use(), def(), e}).uses.push_back(def());
         } else if (op == O::ReadStackPointer || op == O::ReturnAddress) {
             copy(def(), reg(op == O::ReturnAddress ? 31 : 29, def().mode));

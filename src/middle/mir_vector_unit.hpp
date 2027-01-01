@@ -41,8 +41,11 @@ public:
 // after source-level vectors and their ABI interfaces have been lowered.
 void lower_packed_vectors(ManagedFunction& function, hir::Module& module, const Subtarget& target,
                           const CompilerOptions& options);
-void pack_vector_constants(ManagedModule& module, hir::Module& hir, const Subtarget& target,
-                           const CompilerOptions& options);
+class ConstantObjects;
+void fold_vector_objects(ManagedModule& module, hir::Module& hir, const Subtarget& target,
+                         const ConstantObjects& objects);
+void place_vector_constants(ManagedModule& module, hir::Module& hir, const Subtarget& target,
+                            const CompilerOptions& options);
 bool packed_scalar_product(const Subtarget& target);
 bool packed_vector_unit(const Subtarget& target);
 bool vector_unit_instruction(const InstructionEntry& form);
