@@ -2588,8 +2588,9 @@ instructions, `-Os` and `-Oz` prefer the short register encodings in
 `x8` through `x15` and `f8` through `f15`. Zcmp can combine eligible
 saves and returns into `cm.push` and `cm.popret`. Absolute symbol
 accesses can use the low twelve address bits as a load or store
-displacement. A register holding a constant or the high address bits
-can serve several accesses.
+displacement. For distant frame slots the compiler splits the offset
+between the base adjustment and the access itself. A register holding
+a constant or the high address bits
 
 Without M the compiler expands division and remainder in integer code.
 Without M or Zmmul it also expands multiplication. These operations

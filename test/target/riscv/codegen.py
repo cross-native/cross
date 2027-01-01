@@ -62,6 +62,8 @@ for level in ("-O2", "-Os", "-Oz"):
         root / "short.x", "-o", "short.s")
     text = Path("short.s").read_text()
     assert "%lo(word)(" in text
+    frame = text.split("distant:", 1)[1].split(".size", 1)[0]
+    assert ",sp,2047" in frame and "ra,0(" not in frame
     if level == "-O2":
         assert "czero.eqz" in text and "czero.nez" in text
         half = text.split("from_half:", 1)[1].split(".size", 1)[0]

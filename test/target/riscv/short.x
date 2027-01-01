@@ -11,7 +11,15 @@ global volatile i32 word = 10;
 [[noinline]] global u32 from_byte(in const u8 *v) { return *v; }
 [[noinline]] global bool same(u32 a, u32 b) { return a == b; }
 
+[[noinline]] global i32 distant(u8 n) {
+    volatile u8 a[3000];
+    a[0] = 53;
+    a[2999] = n;
+    return pick(n, a[0], 9) + a[2999];
+}
+
 global i32 test_main() {
+    if (distant(3) != 56) return 3;
     i16 h = -32000;
     u8 b = 253;
     if (from_half(&h) != -32000 || !same(from_byte(&b), 253)) return 2;

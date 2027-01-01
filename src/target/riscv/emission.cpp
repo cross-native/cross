@@ -410,10 +410,14 @@ private:
             auto offset = t.offset;
             if (!fits(offset)) {
                 const auto tmp = reg_name(i.clobbers.front().id);
-                line("li " + tmp + "," + std::to_string(offset));
-                line("add " + tmp + "," + r + "," + tmp);
+                const auto high = frame_bias(offset);
+                if (fits(high)) line("addi " + tmp + "," + r + "," + std::to_string(high));
+                else {
+                    line("li " + tmp + "," + std::to_string(high));
+                    line("add " + tmp + "," + r + "," + tmp);
+                }
                 r = tmp;
-                offset = 0;
+                offset = static_cast<int>(offset - high);
             }
             const auto op = t.reg.id >= 32 ? fp_access(e.operation == F::Restore, t.reg.mode.bits / 8) :
                                              access(e.operation == F::Restore, t.reg.mode.bits / 8);

@@ -201,8 +201,12 @@ private:
         if (!fits(offset) || round) {
             const auto tmp = hard(function_.expansion_registers->front().value);
             const auto bias = round ? p.body_alignment - 1 : 0;
-            word(Opcode::Constant, {tmp}, {}, {imm((offset & ~std::int64_t(bias)) + bias)});
-            word(Opcode::Add, {tmp}, {r, tmp}, {register_operand(r), register_operand(tmp)});
+            const auto high = round ? (offset & ~std::int64_t(bias)) + bias : frame_bias(offset);
+            if (fits(high)) word(Opcode::Addi, {tmp}, {r}, {register_operand(r), imm(high)});
+            else {
+                word(Opcode::Constant, {tmp}, {}, {imm(high)});
+                word(Opcode::Add, {tmp}, {r, tmp}, {register_operand(r), register_operand(tmp)});
+            }
             if (round) {
                 const auto shift = std::countr_zero(p.body_alignment);
                 word(Opcode::Srli, {tmp}, {tmp}, {register_operand(tmp), imm(shift)});
@@ -211,7 +215,7 @@ private:
                 if (!fits(offset)) {
                     diagnostics_.error(i.location, "RISC-V over-aligned slot offset exceeds 12 bits");
                 }
-            } else offset = 0;
+            } else offset -= high;
             r = tmp;
         }
         i.uses.push_back(r);

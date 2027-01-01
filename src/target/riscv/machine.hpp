@@ -18,6 +18,12 @@ enum class Opcode : std::uint16_t {
 constexpr machine::TargetOpcodeId machine_opcode(Opcode op) { return {static_cast<unsigned>(op)}; }
 constexpr Opcode decode(machine::TargetOpcodeId op) { return static_cast<Opcode>(op.value); }
 constexpr bool fits(std::int64_t n) { return n >= -2048 && n < 2048; }
+// For an out-of-range frame displacement, leave the low part on
+// the access. When two signed immediates suffice, use addi alone.
+constexpr std::int64_t frame_bias(std::int64_t offset) {
+    const auto edge = offset < 0 ? -2048 : 2047;
+    return fits(offset - edge) ? edge : (offset + 2048) & ~std::int64_t{4095};
+}
 constexpr bool memory(Opcode op) { return op >= Opcode::Flw && op <= Opcode::Sd; }
 constexpr unsigned sp = 2, fp = 8, ra = 1;
 
