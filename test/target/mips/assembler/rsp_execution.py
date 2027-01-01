@@ -273,6 +273,10 @@ for kernel in ('RESAMPLE', 'PREDICT', 'MIX'):
         asm = build(here / 'rsp_sound.x', defines=defines)
         if kernel == 'RESAMPLE':
             assert asm.count('\tldv\t') == 16 and '\tlsv\t' not in asm
+            # Moving a half-loaded vector inside a live dot product
+            # would take sixteen transfers to preserve the accumulator.
+            assert '\tmfc2\t' not in asm and '\tmtc2\t' not in asm
+            assert '\tvor\t' not in asm
         if kernel == 'MIX':
             assert asm.count('\tvmulf\t') == 4 and '\tmtc2\t' not in asm
         if mode == 'compile':

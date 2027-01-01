@@ -7,18 +7,20 @@ typedef i32 L [[ext_vector_type(8)]];
 #define CLIP(x) ((V)((x)>32767 ? 32767 : ((x)<-32768 ? -32768 : (x))))
 
 #if defined(RESAMPLE)
-// Two outputs per vector. Keep both halves of every signed product
-// until all four taps have contributed to the same 48-bit sum.
+// Lanes 0 and 4 start with their own tap and the rounding bias.
+// Add the other three low halves first so the high halves can arrive
+// later. Only the last result is used, after the full 48-bit sum.
 #ifdef BUILTINS
 #define LOAD(v,p,q) $::_ldv(v,0,p[0]); $::_ldv(v,8,q[0])
-#define PRODUCT(s,w) $::_vmudh(hi,s,w,0); $::_vsar(hi,8); $::_vsar(lo,9)
+#define PRODUCT(s,w) $::_vmudh(hi,s,w,0); $::_vsar(lo,9); $::_vsar(hi,8)
 #define SAVE(i,r) $::_ssv(r,0,dst[i]); $::_ssv(r,8,dst[i+1])
 #else
 #define LOAD(v,p,q) v=(V){p[0],p[1],p[2],p[3],q[0],q[1],q[2],q[3]}
-#define PRODUCT(s,w) hi=(V)(((L)s*(L)w)>>16); lo=s*w
+#define PRODUCT(s,w) lo=s*w; hi=(V)(((L)s*(L)w)>>16)
 #define SAVE(i,r) dst[i]=r[0]; dst[i+1]=r[4]
 #endif
-#define TAP(k,r) $::_vmadm(r,two,lo,4+k); $::_vmadh(r,two,hi,4+k)
+#define SUM(op,r,part) \
+    $::_##op(r,two,part,5); $::_##op(r,two,part,6); $::_##op(r,two,part,7)
 // Convert the integer part to a byte offset. The sample buffer starts
 // at byte 256, within the scaled displacement of LDV.
 #define SAMPLES(p) ((i16 *)(((p) >> 15) & 1022) + 128)
@@ -34,8 +36,8 @@ typedef i32 L [[ext_vector_type(8)]];
 #define DOT(s,w,r) { \
     V hi,lo; \
     PRODUCT(s,w); \
-    $::_vmulf(r,zero,zero,0); \
-    TAP(0,r); TAP(1,r); TAP(2,r); TAP(3,r); \
+    $::_vmulf(r,s,w,0); \
+    SUM(vmadm,r,lo); SUM(vmadh,r,hi); \
 }
 #define PUT(i,r) { \
     SAVE(i,r); \
@@ -44,7 +46,7 @@ global void run() {
     u32 *control=(u32 *)16;
     u32 pos=control[0], pitch=control[1];
     i16 *coeff=(i16 *)1024, *dst=(i16 *)2048;
-    V two=(V)2, zero=(V)0;
+    V two=(V)2;
     V x0,x1,x2,x3,y0,y1,y2,y3,z0,z1,z2,z3;
     GET(x0,y0)
     GET(x1,y1)

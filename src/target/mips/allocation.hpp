@@ -6,10 +6,19 @@
 #include "target/mips/function_plan.hpp"
 
 #include <cstdint>
+#include <vector>
 
 namespace cross::mips {
 
 namespace detail {
+
+// A vector copy during a live accumulation needs a transfer out
+// and back for every lane. Keep partial writes in the same register
+// through both the initial coloring and copy coalescing.
+inline std::vector<machine::OperandTie> rsp_ties(const machine::Instruction& op) {
+    if (op.opcode == Opcode::RspInsert) return {{0, 0}};
+    return {op.ties.begin(), op.ties.end()};
+}
 
 // The cycles a preserved register costs a call: its save and its restore.
 constexpr std::uint64_t preserved_register_cycles = 2;

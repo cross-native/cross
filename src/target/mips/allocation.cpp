@@ -380,6 +380,7 @@ bool MachineLowerer::allocate_registers(machine::Function& function, bool separa
     native::AllocationPolicy policy;
     policy.priority = native::AllocationPriority::Degree;
     policy.is_phi = phi_instruction;
+    if (subtarget_.has_feature(Feature::Rsp)) policy.destructive = rsp_ties;
     bool changed = false;
     std::vector<std::uint64_t> spill_weight;
     const auto color_values = [&](bool evict) {

@@ -9,6 +9,7 @@
 #include "middle/shrink_wrap.hpp"
 #include "target/abi_lowering.hpp"
 #include "target/mips/abi.hpp"
+#include "target/mips/allocation.hpp"
 #include "target/mips/bit_operations.hpp"
 #include "target/mips/dynamic_abi_plan.hpp"
 #include "target/mips/features.hpp"
@@ -58,6 +59,7 @@ MachineLowerer::HomeAllocation MachineLowerer::build_home_allocation(machine::Fu
     selection.constraints = [&](const machine::Instruction& instruction) {
         return allocation_constraints(function, instruction);
     };
+    if (subtarget_.has_feature(Feature::Rsp)) selection.destructive = rsp_ties;
     selection.preferred_uses = [](const machine::Instruction& value) {
         std::vector<std::size_t> uses;
         for (auto tie : value.ties) uses.push_back(tie.use);
