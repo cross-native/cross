@@ -374,7 +374,7 @@ void MachineLowerer::materialize_simd_operands() {
         }
         return id;
     };
-    ExpansionAudit audit(current_, options_, diagnostics_);
+    ExpansionAudit audit(current_, hir_, options_, diagnostics_);
     for (auto& block : current_.blocks) {
         std::vector<machine::Instruction> code;
         code.reserve(block.instructions.size());

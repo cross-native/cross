@@ -21,15 +21,17 @@
 
 namespace cross::x86_64 {
 
-// For -fcheck-machine-writes: the steps that replace an operation may only
+// For -fcheck-machine-writes, and for naked functions, whose bound objects
+// no allocation can move: the steps that replace an operation may only
 // write registers that hold no other value past it. Call step before each
 // operation of a block and after the last. A fused condition reads flags
 // that its producer does not declare, and a pair names only one half.
 class ExpansionAudit {
 public:
-    ExpansionAudit(const machine::Function& function, const CompilerOptions& options, Diagnostics& diagnostics)
+    ExpansionAudit(const machine::Function& function, const hir::Module& hir, const CompilerOptions& options,
+                   Diagnostics& diagnostics)
         : function_(function), diagnostics_(diagnostics) {
-        if (resolved_bool(options, "f.check-machine-writes"))
+        if (hir.function(function.source).naked || resolved_bool(options, "f.check-machine-writes"))
             live_ = native::unit_liveness(function, flags_storage.value + 1, phi_instruction, true);
     }
 

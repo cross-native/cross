@@ -119,6 +119,7 @@ void MachineLowerer::declare_slot_staging(machine::Instruction& instruction, mac
 void MachineLowerer::declare_home_staging(
     machine::Instruction& instruction,
     std::initializer_list<std::string_view> scratch) {
+    if (hir_.function(current_.source).naked) return;
     for (const auto name : scratch) {
         const auto* view = find_register_view(name);
         if (view && !current_function_may_clobber(*view)) {

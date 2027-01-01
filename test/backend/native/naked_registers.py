@@ -21,6 +21,21 @@ targets = {
     "x86_64": ["x86_64"], "aarch64": ["aarch64"], "arm": ["armv7"], "powerpc": ["powerpc"],
     "mips": ["mips", "mipsel", "mips64", "mips64el"], "riscv": ["riscv32", "riscv64"],
 }[arch]
+floating = floats_hold = ""
+if arch == "x86_64":
+    # The first vector registers serve ordinary functions as temporaries.
+    floating = """
+[[naked, clobber("xmm0", "xmm1", "xmm7", "xmm13", "flags", "memory")]] global void floats(f64 *from "rdx") {
+    register f64 a "xmm0", c "xmm1";
+    a = from[0];
+    c = from[2];
+    from[1] = c * from[2];
+    if (c == from[1]) c = c + a;
+    from[3] = a - c;
+    $::_ret();
+}
+"""
+    floats_hold = "f64 real[4] = { 1.5, 0.0, 4.0 }; floats(real); if (real[1] != 16.0 || real[3] != -2.5) exit(6);"
 names = ", ".join(f'"{name}"' for name in [*held, *free, "memory"])
 bound = ", ".join(f'{name} "{reg}"' for name, reg in zip("abc", held))
 Path("registers.x").write_text(program.split('[[abi("linux-start")')[0] + f"""
@@ -69,7 +84,7 @@ Path("registers.x").write_text(program.split('[[abi("linux-start")')[0] + f"""
 resume:
     {leave}
 }}
-static uptr words[8] = {{ 11, 22, 33 }};
+{floating}static uptr words[8] = {{ 11, 22, 33 }};
 [[abi("linux-start"), noreturn, link_name("_start")]]
 global void start() {{
     jump(words);
@@ -80,6 +95,7 @@ global void start() {{
     reuse(words);
     if (words[4] != 66 || words[5] != (11 ^ 22) + (22 ^ 33) + ((33 ^ 0x12345678) << 1)) exit(4);
     if (words[6] != (uptr)11 - 22) exit(5);
+    {floats_hold}
     exit(0);
 }}
 """)
@@ -104,6 +120,23 @@ for machine in targets:
         if qemu:
             result = subprocess.run([qemu, image], timeout=20).returncode
             assert result == 0, (image, result)
+if arch == "x86_64":
+    # A division needs rax and rdx. They must be in the contract and hold
+    # no bound object.
+    for held, free, reason in (("rax", "rdx", "register 'rax', which holds a bound object"),
+                               ("r9", "rax", "register 'rdx' outside the naked function's clobber contract")):
+        Path("division.x").write_text(f"""
+[[naked, clobber("{held}", "{free}", "r10", "r11", "flags", "memory")]] global void divide(uptr *from "rdi") {{
+    register uptr a "{held}", b "r10";
+    a = from[0];
+    b = from[1] / (from[2] | 1);
+    $::_ret();
+}}
+""")
+        result = subprocess.run([cc, "-target", "x86_64-unknown-linux-gnu", "-O2", "-S", "division.x", "-o", "division.s"],
+                                capture_output=True, text=True)
+        assert result.returncode == 1 and reason in result.stderr, result.stderr
+
 if missing:
     print("Missing", *missing)
     sys.exit(77)

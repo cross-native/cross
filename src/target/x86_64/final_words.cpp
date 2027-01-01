@@ -2307,7 +2307,7 @@ void AssemblyEmitter::select_integer_arithmetic(machine::Function& function) {
             offsets.emplace(add, trunc);
         }
     }
-    ExpansionAudit audit(function, options_, diagnostics_);
+    ExpansionAudit audit(function, hir_, options_, diagnostics_);
     for (auto& block : function.blocks) {
         std::vector<machine::Instruction> code;
         code.reserve(block.instructions.size());
@@ -2394,7 +2394,7 @@ void AssemblyEmitter::select_storage(machine::Function& function) {
             }
         }
     }
-    ExpansionAudit audit(function, options_, diagnostics_);
+    ExpansionAudit audit(function, hir_, options_, diagnostics_);
     for (const auto id : function.layout) {
         auto& block = *std::ranges::find(function.blocks, id, &machine::Block::id);
         std::vector<machine::Instruction> code;

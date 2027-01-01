@@ -34,6 +34,7 @@
 #include <initializer_list>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -78,6 +79,61 @@ std::optional<std::size_t> result_reader(const machine::Block& block) {
 
 } // namespace
 
+// An expansion that needs fixed registers must find them in the contract
+// of a naked function and free of its bound objects: no choice of other
+// registers helps there.
+bool MachineLowerer::check_fixed_registers(std::unordered_set<unsigned> writable) {
+    const auto errors = diagnostics_.errors();
+    const auto bound = [&](const machine::Instruction& op) -> unsigned {
+        const auto slot = std::get<machine::StackSlotOperand>(op.operands.front()).slot;
+        return machine_register_view(*current_.stack_slots[slot.value].hard_register)->storage_id;
+    };
+    const auto refuse = [&](const machine::Instruction& op, unsigned id, const std::string& reason) {
+        diagnostics_.error(op.location, "operation requires register '" +
+            std::string(canonical_storage_view({id})->name) + "'" + reason);
+    };
+    machine::for_each_instruction(current_, [&](const machine::Instruction& op) {
+        if (op.opcode == Opcode::FixedStore) writable.insert(bound(op));
+    });
+    // The registers that expansions have written since the body did.
+    using Taken = std::map<unsigned, const machine::Instruction*>;
+    std::vector<Taken> outgoing(current_.blocks.size());
+    const auto walk = [&](const machine::Block& block, bool report) {
+        Taken taken;
+        for (const auto from : block.predecessors) taken.insert(outgoing[from.value].begin(), outgoing[from.value].end());
+        const auto read = [&](unsigned id) {
+            if (const auto it = taken.find(id); report && it != taken.end())
+                refuse(*it->second, id, ", which holds a bound object");
+        };
+        for (const auto& op : block.instructions) {
+            if (op.opcode == Opcode::FixedLoad) read(bound(op));
+            if (op.fixed_form || &op == &block.instructions.back())
+                for (const auto use : op.uses) if (use.kind == machine::RegisterKind::Physical) read(use.id);
+            if (op.opcode == Opcode::FixedStore) taken.erase(bound(op));
+            const auto write = [&](machine::Register reg) {
+                if (reg.kind != machine::RegisterKind::Physical || reg.id == flags_storage.value) return;
+                // The source names what these write.
+                if (op.fixed_form || op.patch) {
+                    taken.erase(reg.id);
+                    return;
+                }
+                if (report && !writable.contains(reg.id))
+                    refuse(op, reg.id, " outside the naked function's clobber contract");
+                taken.emplace(reg.id, &op);
+            };
+            for (const auto* regs : {&op.defs, &op.clobbers}) for (const auto reg : *regs) write(reg);
+        }
+        return taken;
+    };
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (std::size_t i = 0; i < outgoing.size(); ++i)
+            for (const auto& [id, op] : walk(current_.blocks[i], false)) changed |= outgoing[i].emplace(id, op).second;
+    }
+    for (const auto& block : current_.blocks) (void)walk(block, true);
+    return diagnostics_.errors() == errors;
+}
+
 // An explicit load may stay in the register it reads even when that
 // register is not available as scratch. Other values can use a binding
 // only if the body writes it and the old value is dead.
@@ -109,10 +165,15 @@ void MachineLowerer::allocate_naked() {
         const auto id = unit(name);
         if (id && !file.reserved.contains(id->value)) scratch.insert(id->value);
     }
+    const auto bound = [&](const RegisterView& view) {
+        return std::ranges::any_of(current_.stack_slots, [&](const auto& slot) {
+            return slot.hard_register && machine_register_view(*slot.hard_register)->storage_id == view.storage_id;
+        });
+    };
     const auto reserve_temp = [&](machine::Instruction& op, RegisterClass cls) {
         for (const auto& name : entity.clobbers) {
             const auto* view = find_register_view(name);
-            if (!view || view->register_class != cls || file.reserved.contains(view->storage_id)) continue;
+            if (!view || view->register_class != cls || file.reserved.contains(view->storage_id) || bound(*view)) continue;
             op.clobbers.push_back(machine::Register::physical_register(
                 {view->storage_id}, cls == RegisterClass::integer ? machine::i64 : machine::i128));
             return true;
@@ -120,22 +181,21 @@ void MachineLowerer::allocate_naked() {
         diagnostics_.error(op.location, "operation requires another matching register in the naked caller's clobber contract");
         return false;
     };
+    // Every value gets a register here. What an operation would clobber to
+    // reach a stack home stays free, except where LEA cannot scale an index.
+    for (auto& block : current_.blocks)
+        for (auto& op : block.instructions)
+            if (!op.fixed_form && op.opcode != Opcode::IndexedAddress)
+                std::erase_if(op.clobbers, [](auto reg) { return reg.id != flags_storage.value; });
+    if (!check_fixed_registers(scratch)) return;
     const auto count = current_.virtual_registers.size();
     std::vector<std::optional<unsigned>> input(count), output(count);
     for (auto& block : current_.blocks) {
         for (auto& op : block.instructions) {
-            if (op.opcode == Opcode::Fabs || op.opcode == Opcode::Fsqrt ||
-                op.opcode == Opcode::Fmin || op.opcode == Opcode::Fmax ||
-                op.opcode == Opcode::Fconstant || op.opcode == Opcode::ReadStackPointer ||
-                op.opcode == Opcode::Fneg || op.opcode == Opcode::Fiszero ||
-                op.opcode == Opcode::FcmpEq || op.opcode == Opcode::FcmpNe) {
-                op.clobbers.clear();
-            } else if (op.opcode == Opcode::Fcopysign) {
-                op.clobbers.clear();
+            if (op.opcode == Opcode::Fcopysign) {
                 if (!reserve_temp(op, RegisterClass::simd)) return;
             } else if (op.opcode == Opcode::Sitofp || op.opcode == Opcode::Uitofp ||
                        op.opcode == Opcode::Fptosi || op.opcode == Opcode::Fptoui) {
-                op.clobbers.clear();
                 const auto bits = op.uses.front().mode.bits;
                 if ((op.opcode == Opcode::Uitofp || (op.opcode == Opcode::Sitofp && bits < 32)) &&
                     !reserve_temp(op, RegisterClass::integer)) return;
@@ -166,7 +226,8 @@ void MachineLowerer::allocate_naked() {
                     const auto result = op.defs.front();
                     input[result.id] = storage;
                     op.uses.push_back(machine::Register::physical_register({storage}, result.mode));
-                    if (!op.has_side_effects && !view->bit_offset) {
+                    // Vector expansions take a fixed input for their own.
+                    if (!op.has_side_effects && !view->bit_offset && view->register_class == RegisterClass::integer) {
                         op.opcode = {};
                         op.operands.clear();
                     }
@@ -196,6 +257,7 @@ void MachineLowerer::allocate_naked() {
     native::AllocationPolicy policy;
     policy.priority = native::AllocationPriority::Degree;
     policy.is_phi = phi_instruction;
+    policy.track_fixed_operands = policy.read_bound_registers = true;
     policy.preferred_uses = [](const auto& op) {
         return op.uses.empty() ? std::vector<std::size_t>{} : std::vector<std::size_t>{0};
     };

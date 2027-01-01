@@ -377,12 +377,22 @@ std::optional<machine::Function> MachineLowerer::lower_function(const mir::Manag
 
     if (entity.naked) {
         const auto held = mir::naked_exit_registers(source, subtarget_.target());
-        for (std::size_t i = 0; i < held.size(); ++i)
-            for (const auto name : held[i])
-                if (const auto* view = find_register_view(name);
-                    view->register_class == RegisterClass::integer || view->register_class == RegisterClass::simd)
-                    current_.blocks[i].instructions.back().uses.push_back(
+        for (const auto& block : source.blocks) {
+            const auto keep = [&](std::string_view name) {
+                const auto* view = find_register_view(name);
+                if (view->register_class == RegisterClass::integer || view->register_class == RegisterClass::simd)
+                    current_.blocks[block.id.value].instructions.back().uses.push_back(
                         machine::Register::physical_register({view->storage_id}, {view->bits}));
+            };
+            for (const auto name : held[block.id.value]) keep(name);
+            const auto& end = block.terminator;
+            if (!end.successors.empty() || !end.value) continue;
+            // A function that the body jumps to reads its arguments.
+            const auto& address = source.values[end.value->value];
+            if (address.kind == mir::ValueKind::FunctionAddress)
+                for (const auto& name : naked_interface(hir_, subtarget_, hir_.function(*address.callee)).registers)
+                    if (name) keep(*name);
+        }
         propagate_machine_copies();
         select_binary_immediates();
         fold_constant_index_addresses(native::DenseSet(current_.virtual_registers.size()));

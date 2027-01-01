@@ -464,7 +464,9 @@ static AllocationProblem allocation_problem(const machine::Function& function,
                     });
                     if (policy.track_fixed_operands) {
                         if (virtual_reg(def)) {
-                            fixed.each([&](std::size_t unit) { forbid(def.id, unit); });
+                            // A copy of a bound register can stay there.
+                            const auto same = policy.read_bound_registers && source ? fixed_unit(*source) : std::nullopt;
+                            fixed.each([&](std::size_t unit) { if (unit != same) forbid(def.id, unit); });
                         } else if (const auto unit = fixed_unit(def)) {
                             auto preserved = source;
                             for (const auto& operand : instruction.allocation_operands) {

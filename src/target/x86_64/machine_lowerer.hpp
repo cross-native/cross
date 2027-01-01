@@ -688,6 +688,7 @@ private:
     void place_fixed_constants();
 
     void allocate_naked();
+    bool check_fixed_registers(std::unordered_set<unsigned> writable);
     void allocate_registers();
 
     void share_temporary_homes();
