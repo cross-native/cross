@@ -396,6 +396,11 @@ for state in ("-marm", "-mthumb"):
         body = (work / "plain.s").read_text().split("run_stream:")[1].split(".size")[0]
         assert len(re.findall(r"\bbx r[0-9]+", body)) == sites, (state, opts, sites)
 
+# VFP11 can start the second transfer before converting the first.
+check("armv6k", "arm11mpcore", source / "schedule.x", "-O2", ("-march=arm1176jzf-s", "-mabi=aapcs_vfp"))
+channel = (work / "plain.s").read_text().split("\nchannel:")[1].split(".size")[0]
+assert re.search(r"\tvmov s\d+,r\d+\n\tvmov s\d+,r\d+", channel), channel
+
 # Two independent chains, first with virtual names, then with destructive
 # accumulators. Check the two scheduling switches independently.
 for mode in ("-marm", "-mthumb"):

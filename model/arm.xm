@@ -371,7 +371,7 @@ cpu "arm946e-s" {
     architecture = "arm";
     inherits = "armv5te";
     schedule = ["alu=1", "load=2", "multiply=3", "branch-penalty=3", "multiple-setup=2",
-                "load.use=2", "load.address=2", "load.narrow=3", "multiply.use=2", "multiply.accumulate=1"];
+                "load.use=2", "load.address=2", "load.narrow=3", "multiply.issue=2", "multiply.accumulate=2"];
 }
 cpu "arm926ej-s" {
     architecture = "arm";
@@ -401,8 +401,9 @@ cpu "arm1176jzf-s" {
     inherits = "armv6k";
     features = ["a32", "v6k", "vfpv2", "sec"];
     schedule = ["alu=1", "load=3", "multiply=4", "branch-penalty=6", "multiple-setup=1",
-                "load.use=3", "load.address=3", "load.double=3", "shift.extra=1", "multiply.issue=2",
-                "vload=4", "fadd=8", "fmul=8", "fmla=8", "fp.double.extra=1"];
+                "load.use=3", "load.address=4", "load.double=3", "load.multiple=3",
+                "address.extra=1", "shift.extra=1", "multiply.issue=2", "multiply.accumulate=2",
+                "vload=4", "vmov.in=4", "vmov.out=2", "fadd=8", "fmul=8", "fmla=8", "fp.double.extra=1"];
     # Only returns are predicted.
     instruction "bx" { latency = 5; }
     instruction "mul" { latency = 4; }

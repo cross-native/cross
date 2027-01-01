@@ -35,7 +35,12 @@
     return (p[0] + 3u32 + p[3]) ^ p[6];
 }
 
+[[noinline]] global f32 channel(u32 a, u32 b) {
+    return (f32)a + (f32)b;
+}
+
 global i32 test_main() {
+    if (channel(3, 4) != 7) return 6;
     u32 words[7] = {12, 0, 0, 9, 0, 0, 5};
     if (spaced(words) != 29) return 5;
     u8 p[3] = {1, 2, 3};

@@ -437,6 +437,12 @@ for a narrow Thumb shift. The architecture levels `armv4t`, `armv5t`,
 `armv5te`, `armv6`, `armv6k`, `armv6t2` and `armv7-a` are also CPU entries.
 ARMv6K and ARMv6T2 extend ARMv6 separately. ARMv7-A includes both.
 
+For scheduling on ARM946E-S, a word multiply takes two issue cycles.
+The result reaches an accumulator in two cycles and an ordinary consumer
+in three. The ARM1176JZF-S schedule accounts for early address inputs,
+multiple loads and the latency of transfers between core and VFP11
+registers.
+
 The processor names include `arm926ej-s`, `arm1176jzf-s`, `mpcore` (an
 alias of `arm11mpcore`), `cortex-a5`, `cortex-a7`, `cortex-a8`, `cortex-a9`
 and `cortex-a15`. Advanced SIMD is opt-in. Use `-mneon` on a CPU
