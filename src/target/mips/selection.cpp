@@ -1819,7 +1819,7 @@ machine::Instruction MachineLowerer::lower_value(const mir::ManagedValue& value)
             if (!splat && !extract && initial.kind == ValueKind::Splat &&
                 initial.operands.front() == value.operands[2]) {
                 result.kind = machine::InstructionKind::Copy;
-                result.opcode = Opcode::Invalid;
+                result.opcode = {};
                 return result;
             }
             if (splat && source_->values[value.operands.front().value].kind == ValueKind::ConstantInteger &&

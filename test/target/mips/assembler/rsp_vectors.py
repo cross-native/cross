@@ -1,10 +1,14 @@
 # Copyright (C) 2027 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 """RSP register arguments and results, vector memory, phis and spills."""
+import os
 from pathlib import Path
 import re
 
 from units import cc, run
+
+# A redundant lane insert becomes a generic copy during selection.
+os.environ['CROSS_VERIFY_MIR'] = '1'
 
 types = '''
 typedef i16 V [[ext_vector_type(8)]];
