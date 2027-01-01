@@ -5083,13 +5083,8 @@ void RangeSplits::materialize_splits() {
                 formed.clear();
             }
             const auto near = i;
-            std::vector<Register> values;
-            if (i.kind == InstructionKind::Call) values = saved(i);
-            for (auto value : values) {
-                const auto slot = home(value).value;
-                if (const auto load = idle.find(value.id); load != idle.end()) dead.push_back(load->second);
-                else if (!valid.contains(slot) && !saves.at(slot).early) code.push_back(transfer(false, value, near));
-            }
+            // The next call can itself read a split value, in
+            // particular as its indirect destination.
             std::erase_if(idle, [&](const auto& load) {
                 return std::ranges::any_of(near.uses, [&](Register use) {
                     const auto unit = virtual_reg(use) ? colors[use.id] : std::optional{machine::PhysicalRegisterId{use.id}};
@@ -5097,6 +5092,13 @@ void RangeSplits::materialize_splits() {
                     return unit && file_.overlaps(file_.view(unit->value, use.mode.bits), file_.view(colors[load.first]->value, mode.bits));
                 });
             });
+            std::vector<Register> values;
+            if (i.kind == InstructionKind::Call) values = saved(i);
+            for (auto value : values) {
+                const auto slot = home(value).value;
+                if (const auto load = idle.find(value.id); load != idle.end()) dead.push_back(load->second);
+                else if (!valid.contains(slot) && !saves.at(slot).early) code.push_back(transfer(false, value, near));
+            }
             step(near, valid);
             code.push_back(std::move(i));
             for (auto def : near.defs) if (virtual_reg(def) && def.id < homes_.size() && homes_[def.id])

@@ -45,11 +45,15 @@ for model, system in (("medlow", "elf"), ("medany", "linux-gnu")):
                 assert ".cfi_startproc" in text and ".loc " in text
 Path("start.s").write_text(".text\n.globl _start\n_start:\n call test_main\n li a7,93\n ecall\n")
 run(assembler, *target, "start.s", "-o", "start.o")
-run(cc, *target, "-O2", "-ffixed-x5", "-ffixed-x6", "-ffixed-x7", "-fcheck-machine-writes",
-    "-c", root / "frame_scratch.x", "-o", "test.o")
-run(ld, "-e", "_start", "start.o", "test.o", "-o", "test")
-if qemu:
-    run(qemu, "./test")
+# Force an alternate frame temporary, then leave no preserved color for
+# the indirect function pointer live across the calls that use it.
+preserved = [8, 9, *range(18, 28)]
+for source, fixed, flags in [("frame_scratch.x", [5, 6, 7], []), ("indirect.x", preserved, ["-fno-ipa-ra"])]:
+    run(cc, *target, "-O2", *flags, *[f"-ffixed-x{n}" for n in fixed], "-fcheck-machine-writes",
+        "-c", root / source, "-o", "test.o")
+    run(ld, "-e", "_start", "start.o", "test.o", "-o", "test")
+    if qemu:
+        run(qemu, "./test")
 
 # Give the linked TLS block its own space and initialize through both
 # access models, without depending on a particular section order.
