@@ -133,7 +133,13 @@ public:
             copy(def(), use());
             word(O::DataMtc2, {use(1), def(), value.operands.front()}).uses.push_back(def());
         } else if (op == O::RspSplat) {
-            if (!use().id && !keep_accumulator) word(O::DataVxor, {def(), def(), def()});
+            if (!value.operands.empty()) {
+                const auto& bits = std::get<machine::ImmediateOperand>(value.operands.front());
+                const machine::LiteralPoolOperand pool{bits, {}, 0, machine::LiteralPoolKind::Vector};
+                const auto base = address_reg(scratch_or(0, 1));
+                materialize_absolute(base, pool);
+                memory_word(O::DataLqv, def(), {base, 0, {}});
+            } else if (!use().id && !keep_accumulator) word(O::DataVxor, {def(), def(), def()});
             else for (int e = 0; e < 16; e += 2)
                 word(O::DataMtc2, {use(), def(), e}).uses.push_back(def());
         } else if (op == O::ReadStackPointer || op == O::ReturnAddress) {
@@ -1363,7 +1369,8 @@ bool FunctionPlanner::issue_data_words(const machine::Function& function, const 
             if (symbol) {
                 field = symbol_expression(*symbol);
             } else {
-                field = pool->kind == machine::LiteralPoolKind::Floating ? float_literal(function, pool->value).label
+                field = pool->kind == machine::LiteralPoolKind::Vector ? vector_literal(function, pool->value).label
+                      : pool->kind == machine::LiteralPoolKind::Floating ? float_literal(function, pool->value).label
                                        : integer_literal(function, pool->value).label;
                 if (pool->addend)
                     field += (pool->addend > 0 ? "+" : "") + std::to_string(pool->addend);

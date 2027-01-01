@@ -768,6 +768,22 @@ bool MachineLowerer::unsupported_vector_operation(const mir::ManagedValue& value
 
 machine::Instruction MachineLowerer::lower_value(const mir::ManagedValue& value) {
     using mir::ValueKind;
+    if (subtarget_.has_feature(Feature::Rsp) && is_vector(hir_, value.type) &&
+        (value.kind == ValueKind::Splat ||
+         (value.kind == ValueKind::Cast && value.cast == mir::CastOperation::Reinterpret))) {
+        const auto& source = source_->values[value.operands.front().value];
+        if (source.kind == ValueKind::ConstantInteger && (source.integer || source.integer_high)) {
+            auto low = source.integer, high = source.integer_high;
+            if (value.kind == ValueKind::Splat) low = high = (low & 65535) * 0x0001000100010001ULL;
+            const bool big = subtarget_.target().data_layout.byte_order == ByteOrder::Big;
+            auto result = target_instruction(Opcode::RspSplat, value.location);
+            result.defs = {reg(value.id)};
+            result.operands.push_back(immediate_operand(big ? high : low, big ? low : high, machine::i128));
+            result.clobbers = {machine::Register::physical_register({1}, machine::i32)};
+            result.may_load = true;
+            return result;
+        }
+    }
     if (unsupported_vector_operation(value)) {
         unsupported(value, "vector operations");
         return target_instruction(Opcode::Invalid, value.location);

@@ -1391,6 +1391,14 @@ Operations preserve the accumulator and flags needed by following
 built-ins. Keeping an explicit sequence of multiply and accumulate
 instructions together avoids saving and reconstructing a live sum.
 
+An operand such as `coefficients[3]` in `coefficients[3] * samples`
+can use the element selector directly. So can a lane list such as
+`{x[1],x[1],x[3],x[3],x[5],x[5],x[7],x[7]}` or
+`{x[2],x[2],x[2],x[2],x[6],x[6],x[6],x[6]}`. The compiler can exchange
+the inputs of a commutative operation to use a selector. Broadcast
+constants share 16-byte vectors in the read-only part of DMEM.
+Load the linked data image even for code without named global objects.
+
 Whole vectors use `lqv` and `sqv`. A pointer to a vector typedef with
 `[[aligned(1)]]` selects pairs with `lrv` and `srv` for arbitrary byte
 alignment. Spills use 16-byte aligned slots. Lane indices are constants

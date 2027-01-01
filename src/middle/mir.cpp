@@ -1720,6 +1720,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             if (packed_vector_unit(cpu))
                 lower_packed_vectors(function, hir_context, cpu, options);
         }
+        pack_vector_constants(module, hir_context, subtarget, options);
     }
     if (!options.tree_dce)
         for (auto& function : module.functions) compact_managed_values(function);

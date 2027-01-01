@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "middle/mir_analysis.hpp"
+#include "middle/mir_transform.hpp"
 #include "middle/mir_vector_unit.hpp"
 #include "target/mips/features.hpp"
 
@@ -203,12 +204,66 @@ private:
         carry_clear_ = true;
     }
 
+    struct Element { ValueId source; unsigned selector; };
+
+    // Walk the completed lane list, ignoring earlier writes to a lane.
+    // Element 2/3 selects within pairs, 4..7 within halves, 8..15
+    // broadcasts across the whole register.
+    std::optional<Element> element(ValueId id) const {
+        std::array<unsigned, 8> lanes{};
+        std::optional<ValueId> source;
+        unsigned filled = 0;
+        for (unsigned steps = 0; filled != 255 && steps < 16; ++steps) {
+            id = bits(id);
+            if (source && id == *source) {
+                for (unsigned i = 0; i < 8; ++i)
+                    if (!(filled & (1U << i))) lanes[i] = i;
+                filled = 255;
+                break;
+            }
+            const auto& v = value(id);
+            unsigned mask = 255;
+            if (v.kind == K::InsertElement) {
+                const auto lane = constant(v.operands[1]);
+                if (!lane || *lane >= 8) return {};
+                mask = 1U << *lane;
+                id = v.operands[0];
+                if (filled & mask) continue;
+            } else if (v.kind != K::Splat) return {};
+            const auto& pick = value(bits(v.operands.back()));
+            if (pick.kind != K::ExtractElement || !vector(pick.operands[0])) return {};
+            const auto lane = constant(pick.operands[1]);
+            if (!lane || *lane >= 8) return {};
+            const auto x = bits(pick.operands[0]);
+            if (source && *source != x) return {};
+            source = x;
+            for (unsigned i = 0; i < 8; ++i)
+                if (mask & ~filled & (1U << i)) lanes[i] = *lane;
+            filled |= mask;
+        }
+        if (filled != 255) return {};
+        for (unsigned width : {8, 4, 2, 1}) {
+            if (lanes[0] >= width) continue;
+            unsigned i = 1;
+            while (i < 8 && lanes[i] == i / width * width + lanes[0]) ++i;
+            if (i == 8) return Element{*source, width == 1 ? 0 : width + lanes[0]};
+        }
+        return {};
+    }
+
     ValueId alu(const std::string& op, ValueId a, ValueId b) {
         const auto& form = instruction(op);
         const auto writes = resources(form.implicit_writes);
         save(writes);
         if (writes & Carry) carry_clear_ = op != "vaddc" && op != "vsubc";
-        return issue(form, vec_, {a, b, out_.constant(word_, 0)});
+        auto pick = element(b);
+        if (!pick && (op == "vaddc" || op == "vadd" || op == "vmudn" || op == "vmudh" ||
+                      op == "vmudl" || op == "vmulf" || op == "vand" || op == "vor" || op == "vxor")) {
+            pick = element(a);
+            if (pick || (!constant(b) && constant(a))) std::swap(a, b);
+        }
+        if (pick) b = pick->source;
+        return issue(form, vec_, {a, b, out_.constant(word_, pick ? pick->selector : 0)});
     }
 
     ValueId product(I op, ValueId a, ValueId b) {
@@ -481,5 +536,86 @@ private:
 std::unique_ptr<VectorUnit> rsp_unit(VectorEmitter& emitter, ManagedFunction& function,
                                      hir::Module& module, const Subtarget& target, bool packed) {
     return std::make_unique<Rsp>(emitter, function, module, target, packed);
+}
+
+// Bundle broadcast constants in first-use order. Each block loads only
+// the bundles it needs. Register selection sees ordinary constant vectors.
+void pack_vector_constants(ManagedModule& module, hir::Module& m, const Subtarget& target,
+                           const CompilerOptions& options) {
+    if (target.target().architecture != "mips") return;
+    const auto scale = [&](const ManagedFunction& f, const ManagedValue& v) -> unsigned {
+        if (v.kind != K::MachineInstruction || v.operands.size() != 3) return 0;
+        const auto& form = instruction_form(target.target(), v.instruction_form);
+        if (form.feature != "rsp" || form.operands.size() != 4 ||
+            form.operands[1].register_class != "floating" ||
+            form.operands[2].register_class != "floating") return 0;
+        const auto& b = f.values[v.operands[1].value];
+        if (b.kind != K::Splat) return 0;
+        const auto& x = f.values[b.operands[0].value];
+        return x.kind == K::ConstantInteger ? x.integer & 65535 : 0;
+    };
+    std::unordered_map<unsigned, unsigned> index;
+    std::vector<unsigned> scales;
+    for (const auto& f : module.functions) {
+        if (!f.processor(target).has_feature(mips::Feature::Rsp)) continue;
+        for (const auto& block : f.blocks)
+            for (auto id : block.values)
+                if (auto n = scale(f, f.values[id.value]); n &&
+                    index.emplace(n, static_cast<unsigned>(scales.size())).second) scales.push_back(n);
+    }
+    if (scales.empty()) return;
+    const auto quad = *m.builtin(BuiltinType::U128), word = *m.builtin(BuiltinType::U32);
+    const auto vec = m.vector_of(*m.builtin(BuiltinType::U16), 8);
+    const bool big = target.target().data_layout.byte_order == ByteOrder::Big;
+    for (auto& f : module.functions) {
+        if (!f.processor(target).has_feature(mips::Feature::Rsp)) continue;
+        bool changed = false;
+        for (auto& block : f.blocks) {
+            std::unordered_map<unsigned, ValueId> loads;
+            for (auto id : std::exchange(block.values, {})) {
+                const auto n = scale(f, f.values[id.value]);
+                if (!n) {
+                    block.values.push_back(id);
+                    continue;
+                }
+                const auto add = [&](K kind, TypeId type, unsigned number, std::initializer_list<ValueId> args) {
+                    ManagedValue v;
+                    v.kind = kind;
+                    v.type = type;
+                    v.integer = number;
+                    v.operands = args;
+                    v.location = f.values[id.value].location;
+                    v.inline_site = f.values[id.value].inline_site;
+                    v.id = {static_cast<std::uint32_t>(f.values.size())};
+                    block.values.push_back(v.id);
+                    f.values.push_back(std::move(v));
+                    return block.values.back();
+                };
+                const auto lane = index.at(n), base = lane & ~7U;
+                if (!loads.contains(base)) {
+                    const auto x = add(K::ConstantInteger, quad, 0, {});
+                    auto& literal = f.values[x.value];
+                    for (unsigned i = 0; i < 8 && base + i < scales.size(); ++i) {
+                        const auto lane_index = big ? 7 - i : i;
+                        auto& part = lane_index < 4 ? literal.integer : literal.integer_high;
+                        part |= std::uint64_t{scales[base + i]} << (16 * (lane_index % 4));
+                    }
+                    const auto reg = add(K::Cast, vec, 0, {x});
+                    f.values[reg.value].cast = C::Reinterpret;
+                    loads.emplace(base, reg);
+                }
+                const auto e = add(K::ConstantInteger, word, 8 + lane % 8, {});
+                auto& op = f.values[id.value];
+                op.operands[1] = loads.at(base);
+                op.operands[2] = e;
+                block.values.push_back(id);
+                changed = true;
+            }
+        }
+        if (changed) {
+            remove_dead_values(f, m, options.floating_environment);
+            refresh_debug_bindings(f);
+        }
+    }
 }
 } // namespace cross::mir

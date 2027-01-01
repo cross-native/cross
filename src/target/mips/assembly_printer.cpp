@@ -42,11 +42,26 @@ bool safe_assembly_text(std::string_view text) {
            });
 }
 
+const VectorLiteral& FunctionPlanner::vector_literal(
+    const machine::Function& function, const machine::ImmediateOperand& immediate) {
+    const auto local = std::ranges::find(plan_.vector_literals, immediate, &VectorLiteral::value);
+    if (local != plan_.vector_literals.end()) return *local;
+    if (plan_.shared_literals) {
+        plan_.used_shared_literals = true;
+        const auto& entries = plan_.shared_literals->vectors;
+        const auto shared = std::ranges::find(entries, immediate, &VectorLiteral::value);
+        if (shared != entries.end()) return *shared;
+    }
+    const auto index = plan_.vector_literals.size();
+    plan_.vector_literals.push_back({immediate, label_prefix(function) + ".vector." + std::to_string(index)});
+    return plan_.vector_literals.back();
+}
+
 // The function's literals follow it. In the shared read-only section,
 // or the first section of a data base that admits them, later functions
 // of its unit use them too.
 void FunctionPlanner::emit_literal_pools(const machine::Function& function, std::ostream& out) {
-    if (plan_.float_literals.empty() && plan_.integer_literals.empty()) return;
+    if (plan_.float_literals.empty() && plan_.integer_literals.empty() && plan_.vector_literals.empty()) return;
     const auto& entity = hir_.function(function.source);
     native::LiteralPoolSections sections(out, format_, options_, diagnostics_, function, entity,
                                          !entity.section && native::own_section(entity, options_));
@@ -65,7 +80,14 @@ void FunctionPlanner::emit_literal_pools(const machine::Function& function, std:
                 << literal.label << ":\n\t.quad "
                 << literal.bits << '\n';
     }
+    for (const auto& literal : plan_.vector_literals) {
+        if (!sections.select(16, 16, nullptr)) return;
+        out << ".p2align 4\n" << literal.label << ":\n\t.quad " << literal.value.value
+            << ", " << literal.value.high << '\n';
+    }
     if (plan_.shared_literals) {
+        auto& vectors = plan_.shared_literals->vectors;
+        vectors.insert(vectors.end(), plan_.vector_literals.begin(), plan_.vector_literals.end());
         plan_.shared_literals->floats.insert(plan_.shared_literals->floats.end(),
                                         plan_.float_literals.begin(),
                                         plan_.float_literals.end());
@@ -75,6 +97,7 @@ void FunctionPlanner::emit_literal_pools(const machine::Function& function, std:
     }
     plan_.float_literals.clear();
     plan_.integer_literals.clear();
+    plan_.vector_literals.clear();
 }
 
 // The function's jump tables follow it in its read-only section: an

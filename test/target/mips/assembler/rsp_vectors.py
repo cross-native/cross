@@ -113,3 +113,21 @@ global V high(in V x, in V y) { return (V)(((Wide)x * (Wide)y) >> 16); }
 ''')
 run(cc, '-mprofile=n64-rsp', '-O0', '-S', 'unit.x', '-o', 'unit.s')
 assert '\tvmudh\t' in Path('unit.s').read_text()
+
+asm = compile_vectors('''
+global V lanes(in V a, in V b) {
+    V q={b[0],b[0],b[2],b[2],b[4],b[4],b[6],b[6]};
+    V h={b[3],b[3],b[3],b[3],b[7],b[7],b[7],b[7]};
+    return (q*a + h) ^ (b[4]*a - b[7]);
+}
+''')
+for op, selector in [('vmudn', 2), ('vaddc', 7), ('vmudn', 12), ('vsubc', 15)]:
+    assert re.search(rf'\t{op}\t[^\n]*,{selector}\n', asm), (op, selector)
+assert 'mfc2' not in asm and 'mtc2' not in asm and 'vxor\t' in asm
+
+asm = compile_vectors('''
+global V gain(in V a) { return (a * 13 + 123) ^ 775; }
+global V next(in V a) { return (a >> 5) - 79; }
+''')
+assert asm.count('\tlqv\t') == 2 and asm.count('\t.quad ') == 1, asm
+assert 'mtc2' not in asm and 'vxor\t' in asm

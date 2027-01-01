@@ -123,3 +123,10 @@ for case in range(32):
     data = bytearray(rng.randbytes(4096))
     struct.pack_into('>I', data, 512, case)
     check('loop', case, data)
+
+exercise('elements', [('x*q', 'x*sample(272+(i&~3))'), ('h+x', 'sample(278+(i&8))+x'),
+                      ('y[4]*x', 'sample(280)*x'), ('x-y[7]', 'x-sample(286)'),
+                      ('(a+7)*(b-9)', '(a+7)*(b-9)'), ('(x*23)^1234', '(x*23)^1234')], '''
+    V q={y[0],y[0],y[2],y[2],y[4],y[4],y[6],y[6]};
+    V h={y[3],y[3],y[3],y[3],y[7],y[7],y[7],y[7]};
+''')

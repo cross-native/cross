@@ -722,7 +722,13 @@ struct IntegerLiteral {
     std::string label;
 };
 
+struct VectorLiteral {
+    machine::ImmediateOperand value;
+    std::string label;
+};
+
 struct UnitLiterals {
+    std::vector<VectorLiteral> vectors;
     std::vector<FloatLiteral> floats;
     std::vector<IntegerLiteral> integers;
 };
@@ -834,6 +840,7 @@ struct FunctionPlan {
     std::optional<std::unordered_set<std::string>> naked_writable;
     std::vector<FloatLiteral> float_literals;
     std::vector<IntegerLiteral> integer_literals;
+    std::vector<VectorLiteral> vector_literals;
     UnitLiterals* shared_literals{};
     bool used_shared_literals{};
     std::string epilogue_label;
@@ -1101,6 +1108,8 @@ private:
     void select_transfer_templates(const machine::Function& function, BlockTransfers& layout);
     void select_local_labels(const machine::Function& function, BlockTransfers& layout);
 
+    const VectorLiteral& vector_literal(const machine::Function& function,
+                                         const machine::ImmediateOperand& immediate);
     const FloatLiteral& float_literal(
         const machine::Function& function,
         const machine::ImmediateOperand& immediate);
