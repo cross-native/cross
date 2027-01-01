@@ -57,8 +57,13 @@ std::optional<unsigned> reg_number(std::string_view name) {
 std::optional<OperandType> operand_type(std::string_view name) {
     if (name == "gpr" || name == "fpr" || name == "cgpr" || name == "cfpr") {
         const bool compact = name.front() == 'c';
-        return OperandType{OperandKind::Register, name.ends_with("fpr") ? "floating" : "integer",
-                           compact ? 8 : 0, compact ? 15 : 31};
+        OperandType type{OperandKind::Register, name.ends_with("fpr") ? "floating" : "integer",
+                         compact ? 8 : 0, compact ? 15 : 31};
+        if (name == "gpr") {
+            type.exposable = true;
+            type.widths = {{32, "rv32"}, {64, "rv64"}};
+        }
+        return type;
     }
     if (name == "prefetch") return OperandType{OperandKind::Memory, "integer", 0, 31, 0, -64, 63};
     if (name == "sreg") return OperandType{OperandKind::Register, "integer", 0, 7};
@@ -80,7 +85,7 @@ std::optional<OperandType> operand_type(std::string_view name) {
     if (error != std::errc{} || last != end || bits == 0 || bits > 32) return {};
     const auto limit = std::int64_t{1} << (bits - (name[0] != 'u'));
     return OperandType{name[0] == 'b' ? OperandKind::Label : OperandKind::Immediate,
-                       {}, name[0] == 'u' ? 0 : -limit, limit - 1};
+                       {}, name[0] == 'u' ? 0 : -limit, limit - 1, 0, 0, 0, 0, name[0] != 'b'};
 }
 
 const InstructionModel instructions{32, operand_type, reg_number, {}, {}, {}, {}, {}, 16};
@@ -118,6 +123,7 @@ TargetInfo make_target() {
                 reg.hard_scalar_modes = {{8,false}, {16,false}, {32,false}, {64,false}};
                 reg.compiler_owned = i >= 1 && i <= 4;
                 reg.reads_zero = i == 0;
+                reg.instruction_scalar_modes = {{32,false}, {64,false}};
             }
         }
     }
@@ -133,10 +139,12 @@ TargetInfo make_target() {
     t.round_overaligned_locals = true;
     t.supports_manual_variadic_parameters = true;
     t.supports_manual_tail_outputs = true;
+    t.select_vector = [](const Subtarget&, unsigned, unsigned, bool) { return false; };
     t.selected_integer_bits = [](const Subtarget& cpu) { return cpu.abi_info().address_bits; };
     t.cost_model.integer_register_bits = t.selected_integer_bits;
     t.modular_shift_counts = true;
-    t.language_features = {{"variadics", {}}, {"integer128", {}}};
+    t.language_features = {{"variadics", {}}, {"integer128", {}}, {"atomics", "m.a"}};
+    t.lock_free_atomic_widths = {{8, {"a"}}, {16, {"a"}}, {32, {"a"}}, {64, {"a", "rv64"}}};
     t.cost_model.integer_operation = [](const Subtarget& cpu, CostedIntegerOperation op,
                                         const IntegerOperationCostQuery& q) -> std::vector<InstructionCostId> {
         using O = CostedIntegerOperation;

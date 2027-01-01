@@ -64,7 +64,51 @@ private:
         unsupported(location_, "vectors");
     }
     void vector_memory(Id, Address, bool, unsigned, bool) override { unsupported(location_, "vectors"); }
-    void lower_atomic(const V& v) override { unsupported(v.location, "atomic operations"); }
+    void lower_atomic(const V& v) override {
+        using A = mir::AtomicOperation;
+        const bool fence = v.atomic == A::ThreadFence || v.atomic == A::SignalFence;
+        const bool ordered = v.memory_order != MemoryOrder::Relaxed;
+        if (ordered) emit(target(Op::Fence)).has_side_effects = true;
+        if (fence) return;
+        const auto type = *hir_.type(value(v.operands[0]).type).pointee;
+        const auto bits = std::max(8U, type_bits(hir_, type));
+        if (!has("a") || bits > word_bits_) return unsupported(v.location, "this atomic width without A");
+        const auto pointer = reg(v.operands[0]);
+        if (v.atomic == A::Load) load_bytes(reg(v.id), Address::at(pointer), bits / 8, false, true);
+        else if (v.atomic == A::Store) store(reg(v.operands[1]), Address::at(pointer), bits / 8, bits / 8, true);
+        else {
+            auto i = target(Op::Atomic);
+            for (auto id : v.operands) i.uses.push_back(reg(id));
+            i.defs = {reg(v.id)};
+            i.may_load = i.may_store = i.has_side_effects = true;
+            const bool loop = bits < 32 || v.atomic == A::CompareExchange || v.atomic == A::FetchUpdate;
+            if (loop) {
+                // Allocate every temporary before opening a reservation.
+                for (unsigned n = 0; n < 3; ++n) i.defs.push_back(temp());
+                if (bits < 32) {
+                    const auto lane = unary(Op::Andi, pointer, 3);
+                    i.uses.push_back(unary(Op::Slli, lane, 3));
+                    i.uses[0] = unary(Op::Andi, pointer, ~std::uint64_t{3});
+                }
+                if (v.atomic == A::CompareExchange) {
+                    const auto expected = temp();
+                    load_bytes(expected, Address::at(i.uses[1]), bits / 8, bits >= 32, false);
+                    i.uses.push_back(expected);
+                } else if (v.atomic == A::FetchUpdate) {
+                    if (v.binary == B::Multiply && !has("zmmul")) return unsupported(v.location, "atomic multiply without Zmmul");
+                    if (v.binary >= B::SignedDivide && v.binary <= B::UnsignedRemainder && !has("m"))
+                        return unsupported(v.location, "atomic divide without M");
+                    const bool sign = v.binary == B::SignedDivide || v.binary == B::SignedRemainder;
+                    i.uses[1] = extend(i.uses[1], bits, sign, word_bits_);
+                }
+            }
+            if (v.atomic == A::FetchSub) i.uses[1] = calc(Op::Sub, zero(), i.uses[1]);
+            i.operands = {immediate_operand(static_cast<unsigned>(v.atomic)), immediate_operand(bits),
+                          immediate_operand(static_cast<unsigned>(v.binary))};
+            emit(std::move(i));
+        }
+        if (ordered) emit(target(Op::Fence)).has_side_effects = true;
+    }
 
     Register extend(Register r, unsigned bits, bool sign, unsigned width) override {
         if (bits >= width) return r;
@@ -379,6 +423,28 @@ private:
         define(Op::Or, to, {up, down});
     }
 
+    Register magnitude(Register value, Register sign) {
+        const auto flipped = calc(Op::Xor, value, sign);
+        return calc(Op::Sub, flipped, sign);
+    }
+    void divide(Register to, Register a, Register b, bool sign, bool remainder) {
+        auto mask = zero();
+        if (sign) {
+            const auto x = unary(Op::Srai, a, word_bits_ - 1);
+            const auto y = unary(Op::Srai, b, word_bits_ - 1);
+            a = magnitude(a, x);
+            b = magnitude(b, y);
+            mask = remainder ? x : calc(Op::Xor, x, y);
+        }
+        const auto q = temp();
+        const auto r = temp();
+        auto& i = define(Op::SoftDivide, q, {a,b});
+        i.defs.push_back(r);
+        i.defs.push_back(temp());
+        i.defs.push_back(temp());
+        const auto result = remainder ? r : q;
+        copy(to, sign ? magnitude(result, mask) : result);
+    }
     void binary(const V& v) {
         const auto op = v.binary;
         const auto to = reg(v.id);
@@ -415,8 +481,11 @@ private:
         case B::Add: case B::Subtract: define(op == B::Add ? Op::Add : Op::Sub, to, {a,b}); return;
         case B::BitAnd: case B::BitOr: case B::BitXor: bitwise(op, to, a, b); return;
         case B::Multiply:
-            if (!has("zmmul")) return unsupported(v.location, "multiplication without Zmmul");
-            define(Op::Mul, to, {a,b});
+            if (has("zmmul")) define(Op::Mul, to, {a,b});
+            else {
+                auto& i = define(Op::SoftMultiply, to, {a,b});
+                for (unsigned j = 0; j < 3; ++j) i.defs.push_back(temp());
+            }
             return;
         case B::SignedMultiplyHigh: case B::UnsignedMultiplyHigh: {
             const bool sign = op == B::SignedMultiplyHigh;
@@ -430,10 +499,10 @@ private:
             return;
         }
         case B::SignedDivide: case B::SignedRemainder: case B::UnsignedDivide: case B::UnsignedRemainder: {
-            if (!has("m")) return unsupported(v.location, "division without M");
             const bool sign = op == B::SignedDivide || op == B::SignedRemainder;
             a = promoted(left, sign);
             b = promoted(right, sign);
+            if (!has("m")) return divide(to, a, b, sign, op == B::SignedRemainder || op == B::UnsignedRemainder);
             define(op == B::SignedDivide ? Op::Div : op == B::UnsignedDivide ? Op::Divu :
                    op == B::SignedRemainder ? Op::Rem : Op::Remu, to, {a,b});
             return;

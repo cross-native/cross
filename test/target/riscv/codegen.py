@@ -34,6 +34,26 @@ for model, system in (("medlow", "elf"), ("medany", "linux-gnu")):
                 else:
                     assert ".table." in text
                 assert ".cfi_startproc" in text and ".loc " in text
+for isa in ["i", "i_zmmul", "imac_zba_zbb_zbs"] + (["e"] if bits == "32" else []):
+    target = ["-target", f"riscv{bits}-unknown-elf", f"-march=rv{bits}{isa}"]
+    if isa == "e":
+        target.append("-mabi=ilp32e")
+    number = "t0" if isa == "e" else "a7"
+    Path("start.s").write_text(f".text\n.globl _start\n_start:\n call test_main\n li {number},93\n ecall\n")
+    run(assembler, *target, "start.s", "-o", "start.o")
+    sources = [root / "integer.x"]
+    if "a" in isa:
+        sources.append(root / "atomic.x")
+    else:
+        result = subprocess.run([cc, *target, "-S", root / "atomic.x"], capture_output=True, text=True)
+        assert result.returncode and "atomic operation" in result.stderr
+    for source in sources:
+        for level in ["-O0", "-O2", "-Os"]:
+            run(cc, *target, level, "-fcheck-machine-writes", "-c", source, "-o", "test.o")
+            run(ld, "-e", "_start", "start.o", "test.o", "-o", "test")
+            if qemu:
+                run(qemu, "./test")
+
 if not qemu:
     print("missing qemu-riscv" + bits)
     sys.exit(77)

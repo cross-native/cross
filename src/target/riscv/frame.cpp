@@ -36,6 +36,17 @@ bool frame(native::FunctionLowering& lowering, bool& scratch) {
     if (lowering.entity.naked) {
         if (layout.dynamic_stack || std::ranges::any_of(f.stack_slots, [](const auto& s) { return !s.elided; }))
             return error("RISC-V naked function requires a stack slot or spill");
+        const auto& entity = lowering.entity;
+        const bool memory = std::ranges::find(entity.clobbers, "memory") != entity.clobbers.end();
+        const auto undeclared = [&](auto reg) {
+            return reg.kind == machine::RegisterKind::Physical &&
+                   !native::naked_writable(entity, selected.result_registers, reg.id, facts(bits));
+        };
+        machine::for_each_instruction(f, [&](const auto& i) {
+            if ((!memory && i.may_store) || std::ranges::any_of(i.defs, undeclared) ||
+                std::ranges::any_of(i.clobbers, undeclared))
+                lowering.diagnostics.error(i.location, "RISC-V naked function writes an undeclared resource");
+        });
         layout.finalized = true;
         return true;
     }
@@ -213,8 +224,6 @@ private:
             i.opcode = Opcode::Addi;
             i.defs = {hard(sp)};
             i.operands.push_back(imm(0));
-        } else if (op == Opcode::StackAllocate) {
-            diagnostics_.error(i.location, "RISC-V dynamic allocation is unsupported");
         } else if (memory(op)) frame_access(i);
     }
 };

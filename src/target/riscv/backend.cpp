@@ -16,6 +16,8 @@ namespace {
 native::InstructionConstraints constraints(const machine::Instruction& i) {
     native::InstructionConstraints result;
     result.same_bits = i.kind == machine::InstructionKind::Copy && !i.may_load && !i.may_store;
+    if (i.opcode == Opcode::SoftMultiply || i.opcode == Opcode::SoftDivide || i.opcode == Opcode::Atomic)
+        for (auto d : i.defs) for (auto u : i.uses) result.distinct.emplace_back(d, u);
     return result;
 }
 
@@ -82,7 +84,11 @@ private:
             const auto& cpu = entity.processor(base_cpu);
             const auto* abi = native::interfaces::abi_model(f.abi, cpu.target());
             auto file = registers(cpu, options, *abi);
-            if (f.expansion_registers) file.home_address = f.expansion_registers->front().value;
+            if (f.expansion_registers) {
+                const auto scratch = f.expansion_registers->front().value;
+                file.home_address = scratch;
+                file.reserved.insert(scratch);
+            }
             if (!finish_allocation(f, file, entity, *abi, hir_module, cpu, options, d, base(f), Opcode::Xor,
                                    constraints)) return false;
             native::settle_resolved_locations(f);

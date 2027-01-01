@@ -9,7 +9,6 @@ instruction "lui" {
     operands = ["d:gpr", "imm:u20"];
     encoding = "imm:20 d:5 0110111";
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "auipc" {
@@ -37,6 +36,13 @@ instruction "jalr" {
     writes = ["d"];
     control = "exit";
     builtin = false;
+}
+
+instruction "ret" {
+    architecture = "riscv";
+    encoding = "000000000000 00001 000 00000 1100111";
+    reads = ["x1"];
+    control = "exit";
 }
 
 instruction "beq" {
@@ -201,7 +207,6 @@ instruction "add" {
     encoding = "0000000 s:5 a:5 000 d:5 0110011";
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "addi" {
@@ -210,7 +215,6 @@ instruction "addi" {
     encoding = "imm:12 a:5 000 d:5 0010011";
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "addw" {
@@ -220,7 +224,6 @@ instruction "addw" {
     excludes = ["rv32"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "addiw" {
@@ -230,7 +233,6 @@ instruction "addiw" {
     excludes = ["rv32"];
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "sll" {
@@ -239,7 +241,6 @@ instruction "sll" {
     encoding = "0000000 s:5 a:5 001 d:5 0110011";
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "slli" {
@@ -248,7 +249,6 @@ instruction "slli" {
     encoding = "000000 imm:6 a:5 001 d:5 0010011";
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "sllw" {
@@ -258,7 +258,6 @@ instruction "sllw" {
     excludes = ["rv32"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "slliw" {
@@ -268,7 +267,6 @@ instruction "slliw" {
     excludes = ["rv32"];
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "slt" {
@@ -277,7 +275,6 @@ instruction "slt" {
     encoding = "0000000 s:5 a:5 010 d:5 0110011";
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "slti" {
@@ -286,7 +283,6 @@ instruction "slti" {
     encoding = "imm:12 a:5 010 d:5 0010011";
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "sltu" {
@@ -295,7 +291,6 @@ instruction "sltu" {
     encoding = "0000000 s:5 a:5 011 d:5 0110011";
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "sltiu" {
@@ -304,7 +299,6 @@ instruction "sltiu" {
     encoding = "imm:12 a:5 011 d:5 0010011";
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "xor" {
@@ -313,7 +307,6 @@ instruction "xor" {
     encoding = "0000000 s:5 a:5 100 d:5 0110011";
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "xori" {
@@ -322,7 +315,6 @@ instruction "xori" {
     encoding = "imm:12 a:5 100 d:5 0010011";
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "srl" {
@@ -331,7 +323,6 @@ instruction "srl" {
     encoding = "0000000 s:5 a:5 101 d:5 0110011";
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "srli" {
@@ -340,7 +331,6 @@ instruction "srli" {
     encoding = "000000 imm:6 a:5 101 d:5 0010011";
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "srlw" {
@@ -350,7 +340,6 @@ instruction "srlw" {
     excludes = ["rv32"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "srliw" {
@@ -360,7 +349,6 @@ instruction "srliw" {
     excludes = ["rv32"];
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "or" {
@@ -369,7 +357,6 @@ instruction "or" {
     encoding = "0000000 s:5 a:5 110 d:5 0110011";
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "ori" {
@@ -378,7 +365,6 @@ instruction "ori" {
     encoding = "imm:12 a:5 110 d:5 0010011";
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "and" {
@@ -387,7 +373,6 @@ instruction "and" {
     encoding = "0000000 s:5 a:5 111 d:5 0110011";
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "andi" {
@@ -396,7 +381,6 @@ instruction "andi" {
     encoding = "imm:12 a:5 111 d:5 0010011";
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "sub" {
@@ -405,7 +389,6 @@ instruction "sub" {
     encoding = "0100000 s:5 a:5 000 d:5 0110011";
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "subw" {
@@ -415,7 +398,6 @@ instruction "subw" {
     excludes = ["rv32"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "sra" {
@@ -424,7 +406,6 @@ instruction "sra" {
     encoding = "0100000 s:5 a:5 101 d:5 0110011";
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "sraw" {
@@ -434,7 +415,6 @@ instruction "sraw" {
     excludes = ["rv32"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "srai" {
@@ -443,7 +423,6 @@ instruction "srai" {
     encoding = "010000 imm:6 a:5 101 d:5 0010011";
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "sraiw" {
@@ -453,7 +432,6 @@ instruction "sraiw" {
     excludes = ["rv32"];
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "fence" {
@@ -470,7 +448,6 @@ instruction "fence.tso" {
     encoding = "10000011001100000000000000001111";
     reads = ["memory"];
     writes = ["memory"];
-    builtin = false;
 }
 
 instruction "fence.i" {
@@ -479,7 +456,6 @@ instruction "fence.i" {
     features = ["zifencei"];
     reads = ["memory"];
     writes = ["memory"];
-    builtin = false;
 }
 
 instruction "ecall" {
@@ -560,7 +536,6 @@ instruction "mul" {
     features = ["zmmul"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "mulw" {
@@ -571,7 +546,6 @@ instruction "mulw" {
     excludes = ["rv32"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "mulh" {
@@ -581,7 +555,6 @@ instruction "mulh" {
     features = ["zmmul"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "mulhsu" {
@@ -591,7 +564,6 @@ instruction "mulhsu" {
     features = ["zmmul"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "mulhu" {
@@ -601,7 +573,6 @@ instruction "mulhu" {
     features = ["zmmul"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "div" {
@@ -611,7 +582,6 @@ instruction "div" {
     features = ["m"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "divw" {
@@ -622,7 +592,6 @@ instruction "divw" {
     excludes = ["rv32"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "divu" {
@@ -632,7 +601,6 @@ instruction "divu" {
     features = ["m"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "divuw" {
@@ -643,7 +611,6 @@ instruction "divuw" {
     excludes = ["rv32"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "rem" {
@@ -653,7 +620,6 @@ instruction "rem" {
     features = ["m"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "remw" {
@@ -664,7 +630,6 @@ instruction "remw" {
     excludes = ["rv32"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "remu" {
@@ -674,7 +639,6 @@ instruction "remu" {
     features = ["m"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "remuw" {
@@ -685,7 +649,6 @@ instruction "remuw" {
     excludes = ["rv32"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "lr.w" {
@@ -2386,7 +2349,6 @@ instruction "sh1add" {
     features = ["zba"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "sh1add.uw" {
@@ -2397,7 +2359,6 @@ instruction "sh1add.uw" {
     excludes = ["rv32"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "sh2add" {
@@ -2407,7 +2368,6 @@ instruction "sh2add" {
     features = ["zba"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "sh2add.uw" {
@@ -2418,7 +2378,6 @@ instruction "sh2add.uw" {
     excludes = ["rv32"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "sh3add" {
@@ -2428,7 +2387,6 @@ instruction "sh3add" {
     features = ["zba"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "sh3add.uw" {
@@ -2439,7 +2397,6 @@ instruction "sh3add.uw" {
     excludes = ["rv32"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "add.uw" {
@@ -2450,7 +2407,6 @@ instruction "add.uw" {
     excludes = ["rv32"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "slli.uw" {
@@ -2461,7 +2417,6 @@ instruction "slli.uw" {
     excludes = ["rv32"];
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "andn" {
@@ -2471,7 +2426,6 @@ instruction "andn" {
     features = ["zbb", "zbkb"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "orn" {
@@ -2481,7 +2435,6 @@ instruction "orn" {
     features = ["zbb", "zbkb"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "xnor" {
@@ -2491,7 +2444,6 @@ instruction "xnor" {
     features = ["zbb", "zbkb"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "clz" {
@@ -2501,7 +2453,6 @@ instruction "clz" {
     features = ["zbb"];
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "clzw" {
@@ -2512,7 +2463,6 @@ instruction "clzw" {
     excludes = ["rv32"];
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "ctz" {
@@ -2522,7 +2472,6 @@ instruction "ctz" {
     features = ["zbb"];
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "ctzw" {
@@ -2533,7 +2482,6 @@ instruction "ctzw" {
     excludes = ["rv32"];
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "cpop" {
@@ -2543,7 +2491,6 @@ instruction "cpop" {
     features = ["zbb"];
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "cpopw" {
@@ -2554,7 +2501,6 @@ instruction "cpopw" {
     excludes = ["rv32"];
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "min" {
@@ -2564,7 +2510,6 @@ instruction "min" {
     features = ["zbb"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "minu" {
@@ -2574,7 +2519,6 @@ instruction "minu" {
     features = ["zbb"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "max" {
@@ -2584,7 +2528,6 @@ instruction "max" {
     features = ["zbb"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "maxu" {
@@ -2594,7 +2537,6 @@ instruction "maxu" {
     features = ["zbb"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "sext.b" {
@@ -2604,7 +2546,6 @@ instruction "sext.b" {
     features = ["zbb"];
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "sext.h" {
@@ -2614,7 +2555,6 @@ instruction "sext.h" {
     features = ["zbb"];
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "zext.h32" {
@@ -2626,7 +2566,6 @@ instruction "zext.h32" {
     excludes = ["rv64"];
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "rev832" {
@@ -2638,7 +2577,6 @@ instruction "rev832" {
     excludes = ["rv64"];
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "zext.h64" {
@@ -2650,7 +2588,6 @@ instruction "zext.h64" {
     excludes = ["rv32"];
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "rev864" {
@@ -2662,7 +2599,6 @@ instruction "rev864" {
     excludes = ["rv32"];
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "rol" {
@@ -2672,7 +2608,6 @@ instruction "rol" {
     features = ["zbb", "zbkb"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "rolw" {
@@ -2683,7 +2618,6 @@ instruction "rolw" {
     excludes = ["rv32"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "ror" {
@@ -2693,7 +2627,6 @@ instruction "ror" {
     features = ["zbb", "zbkb"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "rorw" {
@@ -2704,7 +2637,6 @@ instruction "rorw" {
     excludes = ["rv32"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "rori" {
@@ -2714,7 +2646,6 @@ instruction "rori" {
     features = ["zbb", "zbkb"];
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "roriw" {
@@ -2725,7 +2656,6 @@ instruction "roriw" {
     excludes = ["rv32"];
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "orc.b" {
@@ -2735,7 +2665,6 @@ instruction "orc.b" {
     features = ["zbb"];
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "bclr" {
@@ -2745,7 +2674,6 @@ instruction "bclr" {
     features = ["zbs"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "bclri" {
@@ -2755,7 +2683,6 @@ instruction "bclri" {
     features = ["zbs"];
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "bext" {
@@ -2765,7 +2692,6 @@ instruction "bext" {
     features = ["zbs"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "bexti" {
@@ -2775,7 +2701,6 @@ instruction "bexti" {
     features = ["zbs"];
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "binv" {
@@ -2785,7 +2710,6 @@ instruction "binv" {
     features = ["zbs"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "binvi" {
@@ -2795,7 +2719,6 @@ instruction "binvi" {
     features = ["zbs"];
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "bset" {
@@ -2805,7 +2728,6 @@ instruction "bset" {
     features = ["zbs"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "bseti" {
@@ -2815,7 +2737,6 @@ instruction "bseti" {
     features = ["zbs"];
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "pack" {
@@ -2825,7 +2746,6 @@ instruction "pack" {
     features = ["zbkb"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "packh" {
@@ -2835,7 +2755,6 @@ instruction "packh" {
     features = ["zbkb"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "packw" {
@@ -2846,7 +2765,6 @@ instruction "packw" {
     excludes = ["rv32"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "brev8" {
@@ -2856,7 +2774,6 @@ instruction "brev8" {
     features = ["zbkb"];
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "zip" {
@@ -2867,7 +2784,6 @@ instruction "zip" {
     excludes = ["rv64"];
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "unzip" {
@@ -2878,7 +2794,6 @@ instruction "unzip" {
     excludes = ["rv64"];
     reads = ["a"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "clmul" {
@@ -2888,7 +2803,6 @@ instruction "clmul" {
     features = ["zbkc", "zbc"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "clmulr" {
@@ -2898,7 +2812,6 @@ instruction "clmulr" {
     features = ["zbc"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "clmulh" {
@@ -2908,7 +2821,6 @@ instruction "clmulh" {
     features = ["zbkc", "zbc"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "czero.eqz" {
@@ -2918,7 +2830,6 @@ instruction "czero.eqz" {
     features = ["zicond"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 instruction "czero.nez" {
@@ -2928,7 +2839,6 @@ instruction "czero.nez" {
     features = ["zicond"];
     reads = ["a", "s"];
     writes = ["d"];
-    builtin = false;
 }
 
 # Hints, cache blocks and may-be-operations.
@@ -2936,7 +2846,6 @@ instruction "pause" {
     architecture = "riscv";
     encoding = "00000001000000000000000000001111";
     features = ["zihintpause"];
-    builtin = false;
 }
 
 instruction "ntl.p1" {

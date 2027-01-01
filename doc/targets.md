@@ -2550,7 +2550,19 @@ The C models `ilp32` and `lp64` pass up to eight words in x10 through
 x17, with the remainder on the stack. Results start at x10. A value
 of two words can occupy the last register and the first stack slot.
 Larger integer-convention values travel indirectly. The stack alignment
-is 16 bytes. `ilp32e` uses x10 through x15 and four-byte alignment.
+is 16 bytes. For RV32E use `-march=rv32e -mabi=ilp32e`. It uses x10
+through x15 and four-byte alignment.
+
+Without M the compiler expands division and remainder in integer code.
+Without M or Zmmul it also expands multiplication. These operations
+need no external support library. A enables lock-free atomic access
+through the register width. The compiler uses word reservations for
+bytes and halfwords, preserving the other bytes in the word.
+
+Machine built-ins such as `$::_add(d, a, b)` operate on integer
+registers of the selected width. In a naked function `$::_ret()`
+returns through x1. Declare any scratch registers with `clobber` as
+usual. A naked function cannot require storage on the stack.
 
 Hardware floating-point conventions are available for layout queries
 and assembly only. The suffixes `f` and `d` select

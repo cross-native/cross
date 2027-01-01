@@ -5,6 +5,9 @@
 #include "backend/native/function_emitter.hpp"
 #include "target/riscv/machine.hpp"
 
+#include <algorithm>
+#include <bit>
+
 namespace cross::riscv {
 namespace {
 
@@ -50,6 +53,135 @@ private:
             line("addi " + to + "," + to + ",%lo(" + target + ")");
         }
     }
+    std::string label() { return local_label(++anchor_); }
+    void place(const std::string& name) { out_ << name << ":\n"; }
+
+    void software(const Instruction& i) {
+        const auto x = reg_name(i.uses[0].id), y = reg_name(i.uses[1].id);
+        const auto q = reg_name(i.defs[0].id), r = reg_name(i.defs[1].id);
+        const auto n = reg_name(i.defs[2].id), bit = reg_name(i.defs[3].id);
+        const auto loop = label(), skip = label();
+        if (i.opcode == Opcode::SoftMultiply) {
+            line("li " + q + ",0");
+            line("mv " + r + "," + x);
+            line("mv " + n + "," + y);
+            place(loop);
+            line("andi " + bit + "," + n + ",1");
+            line("beq " + bit + ",x0," + skip);
+            line("add " + q + "," + q + "," + r);
+            place(skip);
+            line("slli " + r + "," + r + ",1");
+            line("srli " + n + "," + n + ",1");
+        } else {
+            // After k steps the remainder has at most k bits.
+            line("mv " + q + "," + x);
+            line("li " + r + ",0");
+            line("li " + n + "," + std::to_string(facts_.word_bits));
+            place(loop);
+            line("srli " + bit + "," + q + "," + std::to_string(facts_.word_bits - 1));
+            line("slli " + q + "," + q + ",1");
+            line("slli " + r + "," + r + ",1");
+            line("or " + r + "," + r + "," + bit);
+            line("bltu " + r + "," + y + "," + skip);
+            line("sub " + r + "," + r + "," + y);
+            line("addi " + q + "," + q + ",1");
+            place(skip);
+            line("addi " + n + "," + n + ",-1");
+        }
+        line("bne " + n + ",x0," + loop);
+    }
+    void allocation(const Instruction& i) {
+        const auto& frame = function_->frame;
+        const auto alignment = std::max({frame.program->entry_alignment, frame.outgoing_argument_alignment,
+                                         static_cast<unsigned>(immediate_at(i, 2))});
+        const auto amount = reg_name(i.uses[0].id);
+        const auto to = reg_name(i.defs[0].id);
+        const auto a = reg_name(i.clobbers[1].id), b = reg_name(i.clobbers[2].id);
+        const auto guard = [&](const std::string& x, const std::string& y) {
+            const auto ok = label();
+            line("bgeu " + x + "," + y + "," + ok);
+            line("ebreak");
+            place(ok);
+        };
+        // The outgoing area moves with SP. Give the new object the
+        // requested alignment above it and check both subtractions.
+        line("sub " + a + ",x2," + amount);
+        guard("x2", a);
+        const auto shift = std::to_string(std::countr_zero(alignment));
+        line("srli " + a + "," + a + "," + shift);
+        line("slli " + a + "," + a + "," + shift);
+        const auto outgoing = frame.outgoing_argument_size;
+        if (outgoing) {
+            line("li " + b + "," + std::to_string((outgoing + alignment - 1) & -alignment));
+            guard(a, b);
+            line("sub x2," + a + "," + b);
+        } else line("mv x2," + a);
+        line("mv " + to + "," + a);
+    }
+    void atomic(const Instruction& i) {
+        using A = mir::AtomicOperation;
+        using B = mir::BinaryOperation;
+        const auto op = static_cast<A>(immediate_at(i, 0));
+        const auto bits = static_cast<unsigned>(immediate_at(i, 1));
+        const auto binary = static_cast<B>(immediate_at(i, 2));
+        const bool cas = op == A::CompareExchange;
+        const auto dest = reg_name(i.defs[0].id);
+        const auto address = "(" + reg_name(i.uses[0].id) + ")";
+        const auto rhs = reg_name(i.uses[cas ? 2 : 1].id);
+        const std::string width = bits == 64 ? ".d" : ".w";
+        if (i.defs.size() == 1) {
+            const std::string name = op == A::Exchange ? "amoswap" : op == A::FetchAnd ? "amoand" :
+                op == A::FetchOr ? "amoor" : op == A::FetchXor ? "amoxor" : "amoadd";
+            line(name + width + ".aqrl " + dest + "," + rhs + "," + address);
+            return;
+        }
+        const auto old = reg_name(i.defs[1].id), next = reg_name(i.defs[2].id), status = reg_name(i.defs[3].id);
+        const auto loop = label(), failed = label(), done = label();
+        const auto amount = std::to_string(facts_.word_bits - bits);
+        const auto lane = bits < 32 ? reg_name(i.uses[cas ? 3 : 2].id) : "";
+        const auto extend = [&](const std::string& r, bool sign) {
+            line("slli " + r + "," + r + "," + amount);
+            line((sign ? "srai " : "srli ") + r + "," + r + "," + amount);
+        };
+        place(loop);
+        line((bits == 64 ? "ld " : "lw ") + old + ",0" + address);
+        if (bits < 32) line("srl " + dest + "," + old + "," + lane);
+        else line("mv " + dest + "," + old);
+        if (bits < 32 || (op == A::FetchUpdate && bits < facts_.word_bits))
+            extend(dest, !cas && op == A::FetchUpdate && (binary == B::SignedDivide ||
+                   binary == B::SignedRemainder || binary == B::ShiftRightArithmetic));
+        if (cas) line("bne " + dest + "," + reg_name(i.uses.back().id) + "," + failed);
+        if (cas || op == A::Exchange) line("mv " + next + "," + rhs);
+        else {
+            const std::string name = op == A::FetchAnd ? "and" : op == A::FetchOr ? "or" :
+                op == A::FetchXor ? "xor" : op != A::FetchUpdate ? "add" :
+                binary == B::Multiply ? "mul" : binary == B::SignedDivide ? "div" :
+                binary == B::UnsignedDivide ? "divu" : binary == B::SignedRemainder ? "rem" :
+                binary == B::UnsignedRemainder ? "remu" : binary == B::ShiftLeft ? "sll" :
+                binary == B::ShiftRightArithmetic ? "sra" : "srl";
+            line(name + " " + next + "," + dest + "," + rhs);
+        }
+        if (bits < 32) {
+            line("xor " + next + "," + next + "," + dest);
+            extend(next, false);
+            line("sll " + next + "," + next + "," + lane);
+            line("xor " + next + "," + next + "," + old);
+        }
+        // Compute even multiply and divide before LR. Retry if any
+        // byte in the containing word changed in the meantime.
+        line("lr" + width + ".aq " + status + "," + address);
+        line("bne " + status + "," + old + "," + loop);
+        line("sc" + width + ".rl " + status + "," + next + "," + address);
+        line("bne " + status + ",x0," + loop);
+        if (cas) {
+            line("li " + dest + ",1");
+            line("j " + done);
+            place(failed);
+            line(std::string(mnemonic(access(false, bits / 8))) + " " + dest + ",0(" + reg_name(i.uses[1].id) + ")");
+            line("li " + dest + ",0");
+            place(done);
+        }
+    }
     void emit_target(const Instruction& i) override {
         const auto op = decode(i.opcode);
         std::string text(mnemonic(i.opcode));
@@ -58,6 +190,10 @@ private:
         switch (op) {
         case Opcode::None: case Opcode::DebugAnchor: case Opcode::DebugExit: return;
         case Opcode::Label: out_ << arg(0) << ":\n"; return;
+        case Opcode::StackAllocate: allocation(i); return;
+        case Opcode::SoftMultiply: case Opcode::SoftDivide: software(i); return;
+        case Opcode::Fence: line("fence rw,rw"); return;
+        case Opcode::Atomic: atomic(i); return;
         case Opcode::Constant: line("li " + dest() + "," + arg(0)); return;
         case Opcode::Address: address(dest(), arg(0)); return;
         case Opcode::Branch: {
