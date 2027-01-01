@@ -1775,7 +1775,7 @@ the machine instruction built-in (`$::_NAME`,
 an architecture form its instruction table, which the assembler, the
 built-ins, `cpu` entries, `cc --print-instructions`, and `cc --print-costs`
 share. The shipped MIPS, AArch64, ARM, PowerPC, and x86-64 tables are
-`model/mips_instructions.xm`, `model/mips_mmi.xm`, `model/mips_vu0.xm` and `model/mips_vfpu.xm`,
+`model/mips_instructions.xm`, `model/mips_mmi.xm`, `model/mips_vu0.xm`, `model/mips_rsp.xm` and `model/mips_vfpu.xm`,
 `model/aarch64_instructions.xm`,
 `model/arm_instructions.xm` and `model/arm_thumb.xm`,
 `model/powerpc_instructions.xm`, and
@@ -2259,6 +2259,8 @@ Standard MIPS instructions have 32 bits. The operand types:
 | `cp2`, `cp2c` | A data or control register `$0` through `$31`, or a name from the architecture CPU. | Its number. | An integer constant from 0 to 31. |
 | `cp0`, `hwr`, `fcr` | A coprocessor 0 register `$0` to `$31`; a hardware register of `rdhwr` `$0` to `$31`; an FPU control register `$0` to `$31` or `$f0` to `$f31`. | Its number. | A constant written in register syntax; `fcr` needs `hard-float`. |
 | `vf`, `vi`, `vic` | VU0 floating, integer or control register. | Register number. | Constant from 0 to 31, or 0 to 15 for `vi`. |
+| `rspv` | An RSP vector register. | Its five-bit number. | A vector of eight halfwords. |
+| `rspcp0`, `rspflag` | RSP control register. | Its number. | A constant in 0 to 15 or 0 to 2 respectively. |
 | `vudest` | Destination suffix on a VU0 mnemonic. | Four bits from X (high) to W (low). | First operand, a constant from 0 to 15. |
 | `vlane` | A single component after a `vf` register. | Two bits. | Following operand, a constant from 0 (X) to 3 (W). |
 | `vs`, `vp`, `vt`, `vq` | VFPU scalar, pair, triple, quad. | Encoded register number. | Integer constant, 0–63 for quads and 0–127 otherwise. |

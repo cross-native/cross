@@ -672,6 +672,7 @@ const SubtargetTable subtargets{
         {"non-ieee-float", false, true, {"hard-float", "fp32", "odd-spreg", "single-float"},
          {}, {{"ee-fpu"}}, {}, {"hard-float"}},
         {"vu0", false, false, {"mmi"}, {}},
+        {"rsp", false, false, {"mips1", "soft-float"}, {"mips2", "hard-float"}},
         {"vu0-vectors", false, true, {}, {}, {{"vu0"}}},
         {"mmi-vectors", false, true, {}, {}, {{"mmi"}}},
     },
@@ -802,6 +803,19 @@ std::optional<OperandType> operand_type(std::string_view name) {
     if (name == "gpr64") return gpr({{64, "mips3"}});
     if (name == "gpr128" || name == "gpr128b" || name == "gpr128h" ||
         name == "gpr128w" || name == "gpr128d") return gpr({{128, "mmi"}});
+    if (name == "rspv") {
+        OperandType result{OperandKind::Register, "floating", 0, 31};
+        result.exposable = true;
+        result.widths = {{128, "rsp"}};
+        result.id = id(Id::RspVector);
+        return result;
+    }
+    if (name == "rspcp0" || name == "rspflag") {
+        auto result = number(name == "rspcp0" ? Id::Cp0 : Id::Cp2, name == "rspcp0" ? 15 : 2);
+        result.exposable = true;
+        result.immediate_prefix = "$";
+        return result;
+    }
     if (name == "fpr32") return fpr(Id::Fpr32, 32);
     if (name == "fpr64") return fpr(Id::Fpr64, 64);
     if (name == "cpr") return fpr(Id::Cpr, 32);

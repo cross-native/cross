@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string_view>
 
 namespace cross::mips {
 
@@ -50,6 +51,17 @@ enum class OperandTypeId : std::uint16_t {
     VectorRotation,
     VectorHalf,
     VectorMemory,
+    RspVector,
 };
+
+constexpr int rsp_scale(std::string_view mnemonic) {
+    switch (mnemonic[1]) {
+    case 'b': return 1;
+    case 's': return 2;
+    case 'l': return 4;
+    case 'd': case 'p': case 'u': return 8;
+    default: return 16;
+    }
+}
 
 } // namespace cross::mips

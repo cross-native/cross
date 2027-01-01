@@ -567,7 +567,7 @@ instruction "mult" {
     architecture = "mips";
     operands = ["rs:gpr32", "rt:gpr32"];
     encoding = "000000 rs:5 rt:5 00000 00000 011000";
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["rsp", "mips32r6", "mips64r6"];
     reads = ["rs", "rt"];
     writes = ["hi", "lo"];
     latency = 7;
@@ -577,7 +577,7 @@ instruction "multu" {
     architecture = "mips";
     operands = ["rs:gpr32", "rt:gpr32"];
     encoding = "000000 rs:5 rt:5 00000 00000 011001";
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["rsp", "mips32r6", "mips64r6"];
     reads = ["rs", "rt"];
     writes = ["hi", "lo"];
     latency = 7;
@@ -609,7 +609,7 @@ instruction "div" {
     architecture = "mips";
     operands = ["$zero", "rs:gpr32", "rt:gpr32"];
     encoding = "000000 rs:5 rt:5 00000 00000 011010";
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["rsp", "mips32r6", "mips64r6"];
     reads = ["rs", "rt"];
     writes = ["hi", "lo"];
     latency = 35;
@@ -619,7 +619,7 @@ instruction "divu" {
     architecture = "mips";
     operands = ["$zero", "rs:gpr32", "rt:gpr32"];
     encoding = "000000 rs:5 rt:5 00000 00000 011011";
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["rsp", "mips32r6", "mips64r6"];
     reads = ["rs", "rt"];
     writes = ["hi", "lo"];
     latency = 35;
@@ -651,7 +651,7 @@ instruction "mfhi" {
     architecture = "mips";
     operands = ["rd:gpr"];
     encoding = "000000 00000 00000 rd:5 00000 010000";
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["rsp", "mips32r6", "mips64r6"];
     reads = ["hi"];
     writes = ["rd"];
 }
@@ -660,7 +660,7 @@ instruction "mflo" {
     architecture = "mips";
     operands = ["rd:gpr"];
     encoding = "000000 00000 00000 rd:5 00000 010010";
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["rsp", "mips32r6", "mips64r6"];
     reads = ["lo"];
     writes = ["rd"];
 }
@@ -669,7 +669,7 @@ instruction "mthi" {
     architecture = "mips";
     operands = ["rs:gpr"];
     encoding = "000000 rs:5 00000 00000 00000 010001";
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["rsp", "mips32r6", "mips64r6"];
     reads = ["rs"];
     writes = ["hi"];
 }
@@ -678,7 +678,7 @@ instruction "mtlo" {
     architecture = "mips";
     operands = ["rs:gpr"];
     encoding = "000000 rs:5 00000 00000 00000 010011";
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["rsp", "mips32r6", "mips64r6"];
     reads = ["rs"];
     writes = ["lo"];
 }
@@ -759,7 +759,7 @@ instruction "lwl" {
     architecture = "mips";
     operands = ["rt:gpr32", "address:mem32"];
     encoding = "100010 address.base:5 rt:5 address.offset:16";
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["rsp", "mips32r6", "mips64r6"];
     reads = ["memory"];
     writes = ["rt"];
     keeps = ["rt"];
@@ -771,7 +771,7 @@ instruction "lwr" {
     architecture = "mips";
     operands = ["rt:gpr32", "address:mem32"];
     encoding = "100110 address.base:5 rt:5 address.offset:16";
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["rsp", "mips32r6", "mips64r6"];
     reads = ["memory"];
     writes = ["rt"];
     keeps = ["rt"];
@@ -807,6 +807,7 @@ instruction "ldr" {
 
 instruction "lwc1" {
     architecture = "mips";
+    excludes = ["rsp"];
     operands = ["ft:cpr", "address:mem32"];
     encoding = "110001 address.base:5 ft:5 address.offset:16";
     reads = ["memory"];
@@ -887,7 +888,7 @@ instruction "swl" {
     architecture = "mips";
     operands = ["rt:gpr32", "address:mem32"];
     encoding = "101010 address.base:5 rt:5 address.offset:16";
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["rsp", "mips32r6", "mips64r6"];
     reads = ["rt"];
     writes = ["memory"];
 }
@@ -896,7 +897,7 @@ instruction "swr" {
     architecture = "mips";
     operands = ["rt:gpr32", "address:mem32"];
     encoding = "101110 address.base:5 rt:5 address.offset:16";
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["rsp", "mips32r6", "mips64r6"];
     reads = ["rt"];
     writes = ["memory"];
 }
@@ -923,6 +924,7 @@ instruction "sdr" {
 
 instruction "swc1" {
     architecture = "mips";
+    excludes = ["rsp"];
     operands = ["ft:cpr", "address:mem32"];
     encoding = "111001 address.base:5 ft:5 address.offset:16";
     reads = ["ft"];
@@ -1098,7 +1100,7 @@ instruction "bc1t" {
     architecture = "mips";
     operands = ["target:branch"];
     encoding = "010001 01000 00001 target:16";
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["rsp", "mips32r6", "mips64r6"];
     reads = ["fcsr"];
     hazards = ["condition-read"];
     control = "branch";
@@ -1124,7 +1126,7 @@ instruction "bc1f" {
     architecture = "mips";
     operands = ["target:branch"];
     encoding = "010001 01000 00000 target:16";
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["rsp", "mips32r6", "mips64r6"];
     reads = ["fcsr"];
     hazards = ["condition-read"];
     control = "branch";
@@ -1341,7 +1343,7 @@ instruction "jr/rfe" {
     mnemonic = "jr";
     operands = ["rs:gpr32"];
     encoding = "000000 rs:5 00000 00000 00000 001000";
-    excludes = ["mips3", "mips32"];
+    excludes = ["rsp", "mips3", "mips32"];
     reads = ["rs", "cp0"];
     writes = ["cp0"];
     control = "exit";
@@ -1838,6 +1840,7 @@ instruction "c.un.d/cc" {
 
 instruction "mfc1" {
     architecture = "mips";
+    excludes = ["rsp"];
     operands = ["rt:gpr32", "fs:cpr"];
     encoding = "010001 00000 rt:5 fs:5 00000 000000";
     reads = ["fs"];
@@ -1847,6 +1850,7 @@ instruction "mfc1" {
 
 instruction "mtc1" {
     architecture = "mips";
+    excludes = ["rsp"];
     operands = ["rt:gpr32", "fs:cpr"];
     encoding = "010001 00100 rt:5 fs:5 00000 000000";
     reads = ["rt"];
@@ -1897,6 +1901,7 @@ instruction "mthc1" {
 
 instruction "cfc1" {
     architecture = "mips";
+    excludes = ["rsp"];
     operands = ["rt:gpr32", "fs:fcr"];
     encoding = "010001 00010 rt:5 fs:5 00000 000000";
     reads = ["fcsr"];
@@ -1908,6 +1913,7 @@ instruction "cfc1" {
 
 instruction "ctc1" {
     architecture = "mips";
+    excludes = ["rsp"];
     operands = ["rt:gpr32", "fs:fcr"];
     encoding = "010001 00110 rt:5 fs:5 00000 000000";
     reads = ["rt"];
@@ -1959,6 +1965,7 @@ instruction "break" {
 
 instruction "syscall" {
     architecture = "mips";
+    excludes = ["rsp"];
     operands = ["code:uimm20=0"];
     encoding = "000000 code:20 001100";
     reads = ["memory"];
@@ -1970,6 +1977,7 @@ instruction "syscall" {
 
 instruction "ehb" {
     architecture = "mips";
+    excludes = ["rsp"];
     encoding = "000000 00000 00000 00000 00011 000000";
 }
 
@@ -2008,7 +2016,7 @@ instruction "cache" {
 
 instruction "mfc2" {
     architecture = "mips";
-    excludes = ["vu0"];
+    excludes = ["rsp", "vu0"];
     operands = ["rt:gpr32", "rd:cp2"];
     encoding = "010010 00000 rt:5 rd:5 00000000 000";
     writes = ["rt"];
@@ -2029,7 +2037,7 @@ instruction "mfc2/select" {
 
 instruction "mtc2" {
     architecture = "mips";
-    excludes = ["vu0"];
+    excludes = ["rsp", "vu0"];
     operands = ["rt:gpr32", "rd:cp2"];
     encoding = "010010 00100 rt:5 rd:5 00000000 000";
     reads = ["rt"];
@@ -2051,7 +2059,7 @@ instruction "mtc2/select" {
 
 instruction "cfc2" {
     architecture = "mips";
-    excludes = ["vu0"];
+    excludes = ["rsp", "vu0"];
     operands = ["rt:gpr32", "rd:cp2c"];
     encoding = "010010 00010 rt:5 rd:5 00000000 000";
     writes = ["rt"];
@@ -2062,7 +2070,7 @@ instruction "cfc2" {
 
 instruction "ctc2" {
     architecture = "mips";
-    excludes = ["vu0"];
+    excludes = ["rsp", "vu0"];
     operands = ["rt:gpr32", "rd:cp2c"];
     encoding = "010010 00110 rt:5 rd:5 00000000 000";
     reads = ["rt"];
@@ -2116,7 +2124,7 @@ instruction "lwc2" {
     architecture = "mips";
     operands = ["rt:cp2", "address:mem32"];
     encoding = "110010 address.base:5 rt:5 address.offset:16";
-    excludes = ["vu0", "mips32r6", "mips64r6", "octeon"];
+    excludes = ["rsp", "vu0", "mips32r6", "mips64r6", "octeon"];
     reads = ["memory"];
     hazards = ["load", "coprocessor-load", "coprocessor"];
     hazard_writes = ["cp2-input@cp2-write:1"];
@@ -2138,7 +2146,7 @@ instruction "swc2" {
     architecture = "mips";
     operands = ["rt:cp2", "address:mem32"];
     encoding = "111010 address.base:5 rt:5 address.offset:16";
-    excludes = ["vu0", "mips32r6", "mips64r6", "octeon"];
+    excludes = ["rsp", "vu0", "mips32r6", "mips64r6", "octeon"];
     writes = ["memory"];
     hazards = ["coprocessor"];
     reads = ["cp2"];
@@ -2199,7 +2207,7 @@ instruction "bc2f" {
     architecture = "mips";
     operands = ["target:branch"];
     encoding = "010010 01000 000 00 target:16";
-    excludes = ["vu0", "mips32r6", "mips64r6"];
+    excludes = ["rsp", "vu0", "mips32r6", "mips64r6"];
     hazards = ["coprocessor", "condition-read"];
     control = "branch";
     delay_slot = true;
@@ -2246,7 +2254,7 @@ instruction "bc2t" {
     architecture = "mips";
     operands = ["target:branch"];
     encoding = "010010 01000 000 01 target:16";
-    excludes = ["vu0", "mips32r6", "mips64r6"];
+    excludes = ["rsp", "vu0", "mips32r6", "mips64r6"];
     hazards = ["coprocessor", "condition-read"];
     control = "branch";
     delay_slot = true;
@@ -2578,6 +2586,7 @@ instruction "cc" {
 
 instruction "cop2" {
     architecture = "mips";
+    excludes = ["rsp"];
     operands = ["operation:uimm25"];
     encoding = "010010 1 operation:25";
     hazards = ["coprocessor", "condition-write"];
@@ -2589,6 +2598,7 @@ instruction "cop2" {
 
 instruction "mfc0" {
     architecture = "mips";
+    excludes = ["rsp"];
     operands = ["rt:gpr32", "rd:cp0"];
     encoding = "010000 00000 rt:5 rd:5 00000 000000";
     reads = ["cp0"];
@@ -2617,6 +2627,7 @@ instruction "mfc0/select" {
 
 instruction "mtc0" {
     architecture = "mips";
+    excludes = ["rsp"];
     operands = ["rt:gpr32", "rd:cp0"];
     encoding = "010000 00100 rt:5 rd:5 00000 000000";
     reads = ["rt"];
@@ -2703,6 +2714,7 @@ instruction "dmtc0/select" {
 
 instruction "tlbp" {
     architecture = "mips";
+    excludes = ["rsp"];
     encoding = "010000 10000 00000 00000 00000 001000";
     reads = ["cp0", "tlb"];
     writes = ["cp0"];
@@ -2715,6 +2727,7 @@ instruction "tlbp" {
 
 instruction "tlbr" {
     architecture = "mips";
+    excludes = ["rsp"];
     encoding = "010000 10000 00000 00000 00000 000001";
     reads = ["cp0", "tlb"];
     writes = ["cp0"];
@@ -2727,6 +2740,7 @@ instruction "tlbr" {
 
 instruction "tlbwi" {
     architecture = "mips";
+    excludes = ["rsp"];
     encoding = "010000 10000 00000 00000 00000 000010";
     reads = ["cp0"];
     writes = ["tlb"];
@@ -2739,6 +2753,7 @@ instruction "tlbwi" {
 
 instruction "tlbwr" {
     architecture = "mips";
+    excludes = ["rsp"];
     encoding = "010000 10000 00000 00000 00000 000110";
     reads = ["cp0"];
     writes = ["tlb"];
@@ -2752,7 +2767,7 @@ instruction "tlbwr" {
 instruction "rfe" {
     architecture = "mips";
     encoding = "010000 10000 00000 00000 00000 010000";
-    excludes = ["mips3", "mips32"];
+    excludes = ["rsp", "mips3", "mips32"];
     reads = ["cp0"];
     writes = ["cp0"];
     privileged = true;
@@ -3016,6 +3031,7 @@ instruction "dli" {
 
 instruction "ssnop" {
     architecture = "mips";
+    excludes = ["rsp"];
     encoding = "000000 00000 00000 00000 00001 000000";
 }
 
@@ -3262,7 +3278,7 @@ instruction "mul/immediate" {
     mnemonic = "mul";
     operands = ["rd:gpr32", "rs:gpr32", "value:imm"];
     otherwise = ["mult rs, $at", "mflo rd"];
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["rsp", "mips32r6", "mips64r6"];
 }
 
 instruction "mul/macro" {
@@ -3270,7 +3286,7 @@ instruction "mul/macro" {
     mnemonic = "mul";
     operands = ["rd:gpr32", "rs:gpr32", "rt:gpr32"];
     expands = ["multu rs, rt", "mflo rd"];
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["rsp", "mips32r6", "mips64r6"];
 }
 
 instruction "madd" {

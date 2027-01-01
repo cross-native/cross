@@ -42,6 +42,8 @@ constexpr std::string_view mips_mmi_model[] = {
 @CROSS_MIPS_MMI_MODEL@};
 constexpr std::string_view mips_vu0_model[] = {
 @CROSS_MIPS_VU0_MODEL@};
+constexpr std::string_view mips_rsp_model[] = {
+@CROSS_MIPS_RSP_MODEL@};
 
 constexpr std::string_view arm_model[] = {
 @CROSS_ARM_MODEL@};
@@ -79,6 +81,7 @@ constexpr std::array sources{
     ShippedModelSource{"shipped:mips_vfpu.xm", mips_vfpu_model, "mips"},
     ShippedModelSource{"shipped:mips_mmi.xm", mips_mmi_model, "mips"},
     ShippedModelSource{"shipped:mips_vu0.xm", mips_vu0_model, "mips"},
+    ShippedModelSource{"shipped:mips_rsp.xm", mips_rsp_model, "mips"},
     ShippedModelSource{"shipped:arm.xm", arm_model},
     ShippedModelSource{"shipped:arm_instructions.xm", arm_instructions_model, "arm"},
     ShippedModelSource{"shipped:arm_neon.xm", arm_neon_model, "arm"},

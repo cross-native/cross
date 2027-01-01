@@ -1288,6 +1288,40 @@ x32 or eabi32. They accept `-mfpxx` and reject `-mfp32`, `-mno-nan2008`,
 values must declare `f1` clobbered (`f4` with `-mfpxx`) and leave it
 unbound.
 
+#### Nintendo 64 signal processor
+
+Select `-march=rsp` for the RSP. Its MIPS I subset has interlocked loads,
+branch delay slots and `break`. Scalar accesses to its 4096-byte DMEM can
+start on any byte. IMEM holds 4096 bytes of instructions. There is no FPU,
+HI/LO, scalar multiplication or division, left/right load or store,
+exception handler or TLB. The coprocessor 0 names include `$sp.mem_addr`,
+`$sp.dram_addr`, `$sp.rd_len`, `$sp.wr_len`, `$sp.status`, `$sp.dma_full`,
+`$sp.dma_busy`, `$sp.semaphore`, `$dpc.start` through `$dpc.tmem`.
+An underscore can replace the dot.
+
+Vector operands use `$v00` through `$v31`. A leading zero is optional in
+assembly. An unqualified last source selects corresponding lanes.
+`[0q]` and `[1q]` select even and odd lanes in each pair, `[0h]` to `[3h]`
+select within each group of four, and `[0]` to `[7]` broadcast one lane.
+The same selections can be written `.q0`, `.h0`, `.e0` and so on.
+Use `[$N]` for a raw computation selector. The destination of `vmov`
+and the divider instructions takes a lane. For transfers and memory
+operands, `[N]` and `.bN` count bytes and `.eN` selects byte 2N.
+
+```text
+mfc0 $4,$sp.status
+lqv $v03[0],-16($5)
+vmudh $v04,$v03,$v02[0q]
+vmadh $v04,$v03,$v02.e1
+vsar $v05,9
+cfc2 $6,$vcc
+sqv $v05[0],0($7)
+```
+
+Displacements are bytes. The signed seven-bit field counts units of
+1, 2, 4 or 8 bytes for byte, short, long or double transfers, 8 for
+packed transfers (`pv`, `uv`), and 16 for the rest.
+
 #### MIPS errata
 
 The listed CPUs and aliases enable their workarounds with `-march`.

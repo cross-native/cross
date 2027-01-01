@@ -432,7 +432,7 @@ Architecture with_level(const SubtargetTable& table, const Architecture& archite
     auto features = architecture.features & ~level_features;
     if (!extensions) {
         constexpr auto cpu_extensions = bit(Feature::Allegrex) | bit(Feature::Vfpu) | bit(Feature::Gte) |
-            bit(Feature::Vu0) | bit(Feature::Mmi) |
+            bit(Feature::Vu0) | bit(Feature::Mmi) | bit(Feature::Rsp) |
             bit(Feature::Octeon) | bit(Feature::OcteonPlus) | bit(Feature::Octeon2) |
             bit(Feature::Dsp) | bit(Feature::DspR2) | bit(Feature::Dsp64) | bit(Feature::Mt) |
             bit(Feature::Mcu) | bit(Feature::Crc) | bit(Feature::Ginv) |
@@ -708,7 +708,7 @@ OperandTypeId type_id(const ModelOperand& operand) {
 }
 
 bool floating_type(OperandTypeId id) {
-    return id == OperandTypeId::Fpr32 || id == OperandTypeId::Fpr64 ||
+    return id == OperandTypeId::RspVector || id == OperandTypeId::Fpr32 || id == OperandTypeId::Fpr64 ||
            id == OperandTypeId::Cpr || id == OperandTypeId::Cpr64;
 }
 
@@ -1118,6 +1118,8 @@ private:
     std::optional<const Form*> fitting_form(Assembler& as, const Cursor& cursor,
                                             const std::vector<const Form*>& candidates,
                                             const std::vector<std::string_view>& operands);
+    std::optional<std::vector<OperandValue>> rsp_operands(
+        Assembler& as, Cursor& cursor, const ModelInstruction& entry);
     std::optional<std::vector<OperandValue>> vu_operands(
         Assembler& as, Cursor& cursor, const ModelInstruction& entry, std::string_view suffix);
     // Parses the form's operands; nullopt after a diagnostic.
@@ -2167,6 +2169,7 @@ bool MipsTarget::shape_matches(const ModelInstruction& entry,
         }
         switch (type_id(operand)) {
         case OperandTypeId::Cp2:
+        case OperandTypeId::RspVector:
         case OperandTypeId::VectorRegister:
         case OperandTypeId::VectorControl:
         case OperandTypeId::VectorPrefix:
@@ -2288,6 +2291,7 @@ bool MipsTarget::parse_operand(Assembler& as, Cursor& cursor, const ModelInstruc
         }
     }
     switch (id) {
+    case OperandTypeId::RspVector: return false; // Handled by rsp_operands.
     case OperandTypeId::Gpr: {
         const auto number = gpr(as, cursor);
         if (!number) return false;
@@ -2546,6 +2550,106 @@ bool MipsTarget::parse_operand(Assembler& as, Cursor& cursor, const ModelInstruc
     }
     }
     return false;
+}
+
+// The same bracket syntax denotes a byte, a destination lane or a
+// broadcast, according to the operand it follows.
+std::optional<unsigned> rsp_element(std::string_view suffix, bool source, bool bytes) {
+    if (suffix.empty()) return 0;
+    if (suffix.starts_with('[') && suffix.ends_with(']')) {
+        suffix = suffix.substr(1, suffix.size() - 2);
+        if (!source) return small_number(suffix, bytes ? 15 : 7);
+        if (suffix.starts_with('$')) return small_number(suffix.substr(1), 15);
+        if (suffix.ends_with('q') || suffix.ends_with('h')) {
+            const auto base = suffix.back() == 'q' ? 2U : 4U;
+            if (auto n = small_number(suffix.substr(0, suffix.size() - 1), base - 1)) return base + *n;
+            return {};
+        }
+        if (suffix.ends_with('w')) suffix.remove_suffix(1);
+    } else if (suffix.starts_with('.')) {
+        if (source && suffix == ".v") return 0;
+        if (source && (suffix.starts_with(".q") || suffix.starts_with(".h"))) {
+            const auto base = suffix[1] == 'q' ? 2U : 4U;
+            if (auto n = small_number(suffix.substr(2), base - 1)) return base + *n;
+            return {};
+        }
+        if (bytes && suffix.starts_with(".b")) return small_number(suffix.substr(2), 15);
+        if (!suffix.starts_with(".e")) return {};
+        suffix.remove_prefix(2);
+    } else return {};
+    if (auto n = small_number(suffix, 7)) return source ? 8 + *n : bytes ? 2 * *n : *n;
+    return {};
+}
+
+std::optional<std::vector<OperandValue>> MipsTarget::rsp_operands(
+    Assembler& as, Cursor& cursor, const ModelInstruction& entry) {
+    std::vector<OperandValue> values(entry.operands.size());
+    const auto& op = entry.mnemonic;
+    auto fields = split_operands(cursor.rest());
+    const auto invalid = [&]() -> std::optional<std::vector<OperandValue>> {
+        as.error(cursor.location(), "invalid RSP operands or element for '" + op + "'");
+        return {};
+    };
+    if (op.starts_with("vrnd") && fields.size() == 2) fields.insert(fields.begin() + 1, "0");
+    if (op == "vsar" && fields.size() == 3) {
+        const auto source = lower(fields[2]);
+        const auto pos = source.find_first_of("[.");
+        if (pos == source.npos) return invalid();
+        auto e = rsp_element(std::string_view(source).substr(pos), true, false);
+        if (!e) return invalid();
+        values[1].value = *e;
+        fields.resize(1);
+    }
+    const bool memory = !op.empty() && (op[0] == 'l' || op[0] == 's');
+    unsigned pos = 0;
+    for (unsigned i = 0; i < values.size(); ++i) {
+        if (i == 1 && op == "vsar" && pos == fields.size() && values[i].value) break;
+        if (pos == fields.size()) return invalid();
+        const auto text = fields[pos++];
+        Cursor part(text, cursor.location(), false);
+        auto& value = values[i];
+        value.location = cursor.location();
+        const auto& operand = entry.operands[i];
+        if (type_id(operand) == OperandTypeId::RspVector || operand.name == "shift") {
+            const auto storage = lower(text);
+            auto reg = std::string_view(storage);
+            if (reg.starts_with('$')) reg.remove_prefix(1);
+            if (reg.starts_with('v')) reg.remove_prefix(1);
+            else if (operand.name != "shift") return invalid();
+            const auto end = reg.find_first_of("[.");
+            auto number = small_number(reg.substr(0, end), 31);
+            if (!number) return invalid();
+            value.value = *number;
+            const bool element = i + 1 < values.size() && op != "vsar" &&
+                (entry.operands[i+1].name == "e" || entry.operands[i+1].name == "de");
+            if (end == reg.npos && (!element || fields.size() - pos == values.size() - i - 1)) continue;
+            if (!element) return invalid();
+            const auto suffix = end == reg.npos ? std::string_view{} : reg.substr(end);
+            const bool source = operand.name == "vt" && !memory;
+            const bool bytes = memory || op == "mfc2" || op == "mtc2";
+            const auto e = rsp_element(suffix, source, bytes);
+            if (!e) return invalid();
+            values[++i].value = *e;
+        } else if (operand.type.kind == OperandKind::Memory) {
+            const auto offset = part.peek() == '(' ? std::optional<std::int64_t>(0) : as.parse_absolute(part);
+            if (!offset || !part.consume("(")) return invalid();
+            const auto base = gpr(as, part);
+            if (!base || !part.consume(")") || !part.at_end()) return invalid();
+            const auto scale = rsp_scale(op);
+            if (*offset % scale || *offset / scale < -64 || *offset / scale > 63) {
+                as.error(value.location, "RSP displacement must be a signed seven-bit multiple of " +
+                         std::to_string(scale));
+                return {};
+            }
+            value.base = *base;
+            value.value = *offset / scale;
+        } else if (!parse_operand(as, part, entry, i, op, value) || !part.at_end() ||
+                   (operand.type.kind == OperandKind::Immediate && value.value > operand.type.maximum))
+            return invalid();
+    }
+    if (pos != fields.size()) return invalid();
+    cursor.set_position(cursor.text().size());
+    return values;
 }
 
 // In assembly the mask is part of the mnemonic, a lane is part of
@@ -3832,6 +3936,11 @@ void MipsTarget::instruction(Assembler& as, Statement& statement) {
     auto& cursor = statement.operands;
     const auto location = statement.location;
     numeric_fpr_ = false;
+    if ((options_.architecture.features & bit(Feature::Rsp)) &&
+        (name == "jalx" || name == "div" || name == "divu" || name == "rem" || name == "remu")) {
+        as.error(location, "instruction '" + name + "' is not available on the RSP");
+        return;
+    }
     if (name == "jalx" && (options_.architecture.isa & isa_r6) == 0) {
         const auto target = as.parse_expression(cursor);
         if (!target) return;
@@ -3894,7 +4003,8 @@ void MipsTarget::instruction(Assembler& as, Statement& statement) {
     std::vector<const Form*> candidates;
     const Form* unavailable = nullptr;
     for (const auto& form : forms) {
-        if (form.features != bit(Feature::Vu0) && !shape_matches(*form.entry, operands)) continue;
+        if (form.features != bit(Feature::Vu0) && form.features != bit(Feature::Rsp) &&
+            !shape_matches(*form.entry, operands)) continue;
         if (available(form)) {
             candidates.push_back(&form);
         } else if (!unavailable) {
@@ -3936,7 +4046,8 @@ void MipsTarget::instruction(Assembler& as, Statement& statement) {
         as.error(location, "unexpected instruction suffix");
         return;
     }
-    auto values = vu ? vu_operands(as, cursor, entry, suffix) : parse_operands(as, cursor, entry, name);
+    auto values = chosen->features == bit(Feature::Rsp) ? rsp_operands(as, cursor, entry) :
+                  vu ? vu_operands(as, cursor, entry, suffix) : parse_operands(as, cursor, entry, name);
     if (!values) return;
     if (pair || (values->size() == 2 && (*values)[1].address_macro &&
                  entry.operands[1].type.relocated_bits == 16)) {

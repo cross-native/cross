@@ -919,6 +919,10 @@ IssueClass issue_class(const IssuedInstruction& word, const IssuedOp& op) {
             return field.type.kind == OperandKind::Register && field.type.id == static_cast<unsigned>(id);
         });
     };
+    if (std::ranges::find(form.features, "rsp") != form.features.end()) {
+        if (has_register(OperandTypeId::Cp0)) return Cop0;
+        return op.memory ? Memory : has_register(OperandTypeId::Gpr) ? Move2 : Cop2;
+    }
     if (std::ranges::find(form.features, "vu0") != form.features.end()) {
         return op.memory || has_register(OperandTypeId::Gpr) ? Move2 : Cop2;
     }
