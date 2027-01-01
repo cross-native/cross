@@ -231,5 +231,6 @@ global NUM right(NUM a, NUM b) { return (a % b) - (a / b); }
 if arch == "arm":
     # Preserve the reciprocal multiply when the high product is native.
     source.write_text("global u32 scale(u32 x, u32 y) { return x / 3 + y / 5; }\n")
-    text = compile_source("-Os", "-march=armv5te")
-    assert "__cross_div_u32" not in text and text.count("umull ") == 2
+    for cpu in [("-march=armv5te",), ("-march=armv4t", "-mthumb")]:
+        text = compile_source("-Os", *cpu)
+        assert "__cross_div_u32" not in text and text.count("umull ") == 2
