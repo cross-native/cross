@@ -2578,7 +2578,10 @@ with `-march=rv32e -mabi=ilp32e`.
 On RV64 the compiler keeps 32-bit integers sign-extended in registers,
 including unsigned integers. Unsigned widening clears the upper word.
 With Zba, an unsigned word index can extend and scale in the address
-addition.
+addition. The compiler can also use signed byte and halfword loads
+and omit masks and shifts when the high bits already have the
+required value. At speed settings, loop-invariant constants can move
+to the loop preheader when register pressure permits.
 
 Zicond enables branchless integer selections. With compressed
 instructions, `-Os` and `-Oz` prefer the short register encodings in

@@ -64,6 +64,10 @@ for level in ("-O2", "-Os", "-Oz"):
     assert "%lo(word)(" in text
     if level == "-O2":
         assert "czero.eqz" in text and "czero.nez" in text
+        half = text.split("from_half:", 1)[1].split(".size", 1)[0]
+        assert "lh " in half and "slli " not in half
+        for name in ("from_byte", "same"):
+            assert "andi " not in text.split(name + ":", 1)[1].split(".size", 1)[0]
     else:
         assert "cm.push {ra,s0" in text and "cm.popret " in text
     run(assembler, *short, "short.s", "-o", "short.o")

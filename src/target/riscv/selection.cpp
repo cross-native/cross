@@ -569,7 +569,7 @@ private:
         emit(std::move(i));
     }
     void load(const V& v, Register to, const Address& a, unsigned bytes) override {
-        load_bytes(to, a, bytes, false, v.is_volatile_access, access_alignment(v, v.type));
+        load_bytes(to, a, bytes, is_signed_integer(hir_, v.type), v.is_volatile_access, access_alignment(v, v.type));
     }
     void store_value(const V& v, Id data, const Address& a) override {
         store(reg(data), a, (bits_of(data) + 7) / 8, access_alignment(v, value(data).type), v.is_volatile_access);

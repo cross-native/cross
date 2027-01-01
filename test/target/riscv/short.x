@@ -7,7 +7,14 @@ global volatile i32 word = 10;
     word = pick(n, word, 9);
     return word + n + 1;
 }
+[[noinline]] global i32 from_half(in const i16 *v) { return *v; }
+[[noinline]] global u32 from_byte(in const u8 *v) { return *v; }
+[[noinline]] global bool same(u32 a, u32 b) { return a == b; }
+
 global i32 test_main() {
+    i16 h = -32000;
+    u8 b = 253;
+    if (from_half(&h) != -32000 || !same(from_byte(&b), 253)) return 2;
     if (change(1) != 12) return 1;
     return change(0) != 10;
 }

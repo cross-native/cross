@@ -4,14 +4,122 @@
 
 #include "backend/native/call_interfaces.hpp"
 #include "backend/native/control_flow.hpp"
+#include "backend/native/known_bits.hpp"
 #include "backend/native/machine_transform.hpp"
 #include "backend/native/register_allocation.hpp"
 #include "backend/native/variable_locations.hpp"
+#include "middle/known_extension.hpp"
 #include "target/riscv/emission.hpp"
 #include "target/riscv/machine.hpp"
 
 namespace cross::riscv {
 namespace {
+
+using native::KnownBits;
+
+bool simplify_extensions(machine::Function& f, unsigned width) {
+    const auto immediate = [](const auto& i) {
+        return std::get<machine::ImmediateOperand>(i.operands.back()).value;
+    };
+    const auto virt = [](auto r) { return r.kind == machine::RegisterKind::Virtual; };
+    const auto known = native::known_bits(f, Opcode::Phi, [&](const auto& i, const auto& inputs) -> KnownBits {
+        const auto source = [&] {
+            return !i.uses.empty() && virt(i.uses[0]) ? inputs[i.uses[0].id] : KnownBits{};
+        };
+        if (native::plain_copy(i)) return source();
+        const auto zero = [](unsigned n) { return KnownBits{n, std::min(n + 1, 64U)}; };
+        switch (decode(i.opcode)) {
+        case Opcode::Constant: {
+            const auto bits = machine::KnownExtension::constant(immediate(i));
+            return {bits.zero, bits.sign};
+        }
+        case Opcode::Andi:
+            return zero(std::min(source().zero, static_cast<unsigned>(std::bit_width(immediate(i)))));
+        case Opcode::Lbu: return zero(8);
+        case Opcode::Lhu: case Opcode::Zexth: return zero(16);
+        case Opcode::Lwu: return zero(32);
+        case Opcode::Lb: case Opcode::Sextb: return {64, 8};
+        case Opcode::Lh: case Opcode::Sexth: return {64, 16};
+        case Opcode::Lw: case Opcode::Addiw: case Opcode::Addw: case Opcode::Subw:
+        case Opcode::Mulw: case Opcode::Sllw: case Opcode::Slliw: return {64, 32};
+        case Opcode::Srli: return zero(width - static_cast<unsigned>(immediate(i)));
+        case Opcode::Srai: return {64, width - static_cast<unsigned>(immediate(i))};
+        case Opcode::Slt: case Opcode::Sltu: case Opcode::Slti: case Opcode::Sltiu:
+        case Opcode::FeqS: case Opcode::FeqD: case Opcode::FltS: case Opcode::FltD:
+        case Opcode::FleS: case Opcode::FleD: return zero(1);
+        default: return {};
+        }
+    });
+    std::vector<const machine::Instruction*> left(f.virtual_registers.size());
+    for (const auto& block : f.blocks) for (const auto& i : block.instructions)
+        if (i.opcode == Opcode::Slli && virt(i.defs.front()) && !i.uses.empty() && virt(i.uses.front()))
+            left[i.defs.front().id] = &i;
+
+    bool changed = false;
+    for (auto& block : f.blocks) for (auto& i : block.instructions) {
+        if (i.uses.size() != 1 || !virt(i.uses.front()) || i.defs.size() != 1 || !virt(i.defs.front())) continue;
+        const auto from = i.uses.front().id;
+        switch (decode(i.opcode)) {
+        case Opcode::Andi:
+            if (known[from].zero > static_cast<unsigned>(std::countr_one(immediate(i)))) continue;
+            break;
+        case Opcode::Sextb: if (known[from].sign > 8) continue; break;
+        case Opcode::Sexth: if (known[from].sign > 16) continue; break;
+        case Opcode::Zexth: if (known[from].zero > 16) continue; break;
+        case Opcode::Addiw: if (immediate(i) || known[from].sign > 32) continue; break;
+        case Opcode::Srai: case Opcode::Srli: {
+            const auto* up = left[from];
+            if (!up || immediate(*up) != immediate(i)) continue;
+            const auto r = up->uses.front();
+            const auto bits = i.opcode == Opcode::Srai ? known[r.id].sign : known[r.id].zero;
+            if (bits > width - immediate(i)) continue;
+            i.uses = {r};
+            break;
+        }
+        default: continue;
+        }
+        native::replace_with_copy(i);
+        changed = true;
+    }
+    return changed;
+}
+
+bool materialization(const machine::Instruction& i) {
+    return i.opcode == Opcode::Constant || i.opcode == Opcode::Address || i.opcode == Opcode::High;
+}
+
+void simplify(native::FunctionLowering& lowering) {
+    auto& f = lowering.selected.function;
+    const auto& options = lowering.options;
+    if (options.cprop_registers && simplify_extensions(f, lowering.module.address_bits))
+        (void)native::propagate_word_copies(f, Opcode::Phi);
+    if (options.machine_cse) {
+        (void)native::eliminate_redundant_expressions(f, [](const auto& i) {
+            const auto op = decode(i.opcode);
+            // Two calls can both return a word in a0. Only virtual
+            // inputs identify the same value at both instructions.
+            return ((op >= Opcode::Add && op <= Opcode::Rorw) || op == Opcode::Low) &&
+                std::ranges::all_of(i.uses, [](auto r) { return r.kind == machine::RegisterKind::Virtual; });
+        });
+    }
+    (void)native::eliminate_dead_definitions(f, {}, true);
+    if (!options.move_loop_invariants || options.optimize_for != OptimizationGoal::Speed) return;
+    native::LoopConstantPolicy policy;
+    policy.is_constant = materialization;
+    policy.is_phi = [](const auto& i) { return i.opcode == Opcode::Phi; };
+    policy.bank = [&](machine::Register r) -> std::optional<unsigned> {
+        if (r.kind != machine::RegisterKind::Virtual) return {};
+        return f.virtual_register_classes[r.id] == machine::VirtualRegisterClass::Floating ? 1U : 0U;
+    };
+    for (const auto& bank : lowering.file.classes) {
+        unsigned colors = 0;
+        for (const auto color : bank.order) if (lowering.file.available(color)) ++colors;
+        policy.colors.push_back(colors);
+        policy.capacity.push_back(colors > 3 ? colors - 3 : 0);
+    }
+    policy.prioritize_latch = true;
+    (void)native::hoist_loop_constants(f, policy);
+}
 
 native::InstructionConstraints constraints(const machine::Instruction& i) {
     native::InstructionConstraints result;
@@ -76,7 +184,10 @@ private:
         auto& f = lowering.selected.function;
         native::widen_integer_registers(f);
         if (options.cprop_registers) (void)native::propagate_word_copies(f, Opcode::Phi);
-        if (options.register_allocation) (void)native::eliminate_dead_definitions(f, {}, true);
+        if (options.register_allocation) {
+            if (lowering.entity.naked) (void)native::eliminate_dead_definitions(f, {}, true);
+            else simplify(lowering);
+        }
         native::AllocationPolicy policy;
         policy.enabled = options.register_allocation || lowering.entity.naked;
         policy.track_fixed_operands = lowering.entity.naked;
@@ -84,15 +195,12 @@ private:
         policy.leave_wanted_registers = options.register_allocation;
         policy.is_phi = [](const auto& i) { return i.opcode == Opcode::Phi; };
         policy.constraints = constraints;
-        if (options.rematerialize) policy.is_rematerializable = [](const auto& i) {
-            return i.opcode == Opcode::Constant || i.opcode == Opcode::Address || i.opcode == Opcode::High;
-        };
+        if (options.rematerialize) policy.is_rematerializable = materialization;
         native::place_implicit_defs(f, policy.is_phi);
         if (!allocate(lowering, policy)) return {};
         if (options.machine_cse && options.register_allocation && !lowering.entity.naked && !f.calls_returns_twice)
             (void)native::reuse_held_constants(f, {
-                [](const auto& i) { return i.opcode == Opcode::Constant || i.opcode == Opcode::High ||
-                                           i.opcode == Opcode::Address || i.opcode == Opcode::StackAddress; },
+                [](const auto& i) { return materialization(i) || i.opcode == Opcode::StackAddress; },
                 policy.is_phi,
                 [&](machine::Register r, const auto& visit) {
                     if (r.kind == machine::RegisterKind::Physical) visit(r.id);
