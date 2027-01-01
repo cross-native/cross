@@ -1,0 +1,65 @@
+# Copyright (C) 2027 Cross contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""RSP register arguments and results, vector memory, phis and spills."""
+from pathlib import Path
+import re
+
+from units import cc, run
+
+types = '''
+typedef i16 V [[ext_vector_type(8)]];
+typedef u16 W [[ext_vector_type(8)]];
+typedef V U [[aligned(1)]];
+'''
+
+
+def compile_vectors(source, frame=False):
+    Path('unit.x').write_text(types + source)
+    flags = ['-mprofile=n64-rsp', '-O2', '-fcheck-machine-writes']
+    if not frame:
+        flags += ['-Wframe-larger-than=0', '-Werror']
+    run(cc, *flags, '-S', 'unit.x', '-o', 'unit.s')
+    run(cc, *flags, '-c', 'unit.x', '-o', 'unit.o')
+    return Path('unit.s').read_text()
+
+
+asm = compile_vectors('''
+global void copy(in V *p, in V *q) { *p = *q; }
+global void unaligned(in U *p, in U *q) { *p = *q; }
+global V patch(in V v, in i16 x) { v[1] = x; return v; }
+global u16 get(in W v) { return v[5]; }
+global V empty() { V zero = {0}; return zero; }
+global V coefficients = {1,2,3,4,5,6,7,8};
+global V load() { return coefficients; }
+global V loop(in V a, in V b, in u32 n) {
+    while (n) {
+        $::_vadd(a, a, b, 0);
+        n--;
+    }
+    return a;
+}
+''')
+for op in ('lqv', 'sqv', 'lrv', 'srv', 'mfc2', 'mtc2', 'vxor', 'vadd'):
+    assert '\t' + op + '\t' in asm, asm
+assert asm.count('\tlrv\t') == asm.count('\tsrv\t') == 1
+assert '%lo(coefficients)' in asm and '$v00' in asm and '$v01' in asm
+
+asm = compile_vectors('''
+global V sum(in V x, in V y, in i16 *q) {
+    V r;
+    $::_vmulf(r,x,y,0);
+    V save = x;
+    $::_lsv(x,2,*q);
+    $::_vmacf(r,x,save,0);
+    return r;
+}
+''')
+between = asm.split('\tvmulf\t')[1].split('\tvmacf\t')[0]
+assert '\tvor\t' not in between and '\tlsv\t' in between, asm
+
+# Every input is live at the first store, since the pointers can alias.
+asm = compile_vectors('global void flood(in V *a, in V *b) {\n' +
+                      ''.join(f' V x{i}=a[{i}];\n' for i in range(36)) +
+                      ''.join(f' b[{i}]=x{i};\n' for i in range(36)) + '}\n', True)
+offsets = re.findall(r'\t[ls]qv\t[^\n]*?,(\d+)\(\$sp\)', asm)
+assert offsets and all(int(offset) % 16 == 0 for offset in offsets), asm

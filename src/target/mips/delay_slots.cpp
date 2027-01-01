@@ -617,6 +617,9 @@ bool FunctionPlanner::trapping_branch(const machine::Instruction& terminator) co
 bool FunctionPlanner::single_delay_slot_instruction(
     const machine::Function& function,
     const machine::Instruction& candidate, bool adjacent) const {
+    if (subtarget_.has_feature(Feature::Rsp) &&
+        (std::ranges::any_of(candidate.defs, [](auto r) { return r.mode.bits == 128; }) ||
+         std::ranges::any_of(candidate.uses, [](auto r) { return r.mode.bits == 128; }))) return false;
     if (!options_.delayed_branch ||
         (candidate.kind != machine::InstructionKind::Target &&
          candidate.kind != machine::InstructionKind::Copy) ||

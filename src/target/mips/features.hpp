@@ -4,10 +4,20 @@
 
 #include "target/subtarget.hpp"
 
+#include <array>
 #include <cstdint>
 #include <string_view>
 
 namespace cross::mips {
+
+inline constexpr std::array<std::string_view, 32> rsp_names{
+    "v00", "v01", "v02", "v03", "v04", "v05", "v06", "v07",
+    "v08", "v09", "v10", "v11", "v12", "v13", "v14", "v15",
+    "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23",
+    "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31"};
+
+inline constexpr std::array<std::string_view, 7> rsp_resources{
+    "acc-hi", "acc-md", "acc-lo", "vco", "vcc", "vce", "divider"};
 
 enum class Feature : std::uint16_t {
 #define X(name, spelling) name,

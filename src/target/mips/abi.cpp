@@ -986,7 +986,7 @@ bool single_register_argument(const ArgumentAssignment& assignment,
     }
     const auto& piece = assignment.pieces.front();
     const bool floating_piece = fpr_id(piece.location.reg).has_value();
-    if (floating) return floating_piece;
+    if (floating || (value_bits == 128 && subtarget.has_feature(Feature::Rsp))) return floating_piece;
     if (floating_piece ||
         (source_bits > 32 && !subtarget.has_feature(Feature::Mips3)) ||
         effective_piece_offset(piece, value_bits,

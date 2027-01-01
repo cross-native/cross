@@ -202,6 +202,28 @@ abi "x32" {
     }
 }
 
+abi "x32-rsp" {
+    inherits = "x32";
+    aliases = [];
+    features = [];
+    natural_alignment_limit = 16;
+    bank "floating" {
+        class = "floating";
+        cursor = "floating";
+        register_bits = 128;
+        arguments = ["v00", "v01", "v02", "v03", "v04", "v05", "v06", "v07",
+                     "v08", "v09", "v10", "v11", "v12", "v13", "v14", "v15"];
+        results = ["v00", "v01", "v02", "v03"];
+    }
+    rule "vector-words" {
+        match = ["vector"];
+        action = "direct";
+        bank = "floating";
+        min_bits = 128;
+        max_bits = 128;
+    }
+}
+
 abi "cp0" {
     architecture = "mips";
     interrupt = ["irq"];
@@ -3205,6 +3227,7 @@ profile "vr4300-o32" {
 # Threads of the N64 operating system run with FCSR.FS and the
 # invalid-operation enable set; the VR4300 traps on denormal operands.
 profile "n64-rsp" {
+    abi = "x32-rsp";
     inherits = "mips-elf";
     default_for = [];
     mangling = "plain";

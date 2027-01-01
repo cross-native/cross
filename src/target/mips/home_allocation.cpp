@@ -205,7 +205,7 @@ MachineLowerer::HomeAllocation MachineLowerer::build_home_allocation(machine::Fu
                                 }
                             }
                             if (parameter_index->value < entity.parameters.size() &&
-                                is_aggregate(hir_, entity.parameters[parameter_index->value].type) &&
+                                memory_value(entity.parameters[parameter_index->value].type) &&
                                 instruction.parameter_byte_offset) preferred_piece = nullptr;
                             if (preferred_piece &&
                                 preferred_piece->location.kind ==
@@ -450,7 +450,7 @@ MachineLowerer::HomeAllocation MachineLowerer::build_home_allocation(machine::Fu
                     }
                     const auto type = instruction.call_argument_types[index];
                     const bool simple = operand &&
-                        !is_aggregate(hir_, type) &&
+                        !memory_value(type) &&
                         single_register_argument(
                             assignment, is_floating(hir_, type),
                             type_bits(hir_, type),
@@ -938,7 +938,7 @@ MachineLowerer::HomeAllocation MachineLowerer::build_home_allocation(machine::Fu
                         if (!operand ||
                             (operands.count == 1 && !register_record_argument(
                                  hir_, function, instruction, index, assignment) &&
-                             (is_aggregate(hir_, type) ||
+                             (memory_value(type) ||
                               !single_register_argument(
                                   assignment, is_floating(hir_, type),
                                   type_bits(hir_, type),

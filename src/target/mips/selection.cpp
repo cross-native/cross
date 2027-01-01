@@ -215,7 +215,16 @@ void MachineLowerer::unsupported(const mir::ManagedValue& value,
 }
 
 bool MachineLowerer::in_fpr(hir::TypeId type) const {
+    if (is_vector(hir_, type)) {
+        const auto& shape = hir_.type(type);
+        return !shape.scalable && subtarget_.target().select_vector(subtarget_,
+            type_bits(hir_, *shape.element), shape.lanes, is_floating(hir_, *shape.element));
+    }
     return is_floating(hir_, type) && colorable_floating(subtarget_, type_bits(hir_, type));
+}
+
+bool MachineLowerer::memory_value(hir::TypeId type) const {
+    return is_aggregate(hir_, type) && !in_fpr(type);
 }
 
 void MachineLowerer::create_registers(const mir::ManagedFunction& source) {
@@ -266,7 +275,7 @@ void MachineLowerer::create_registers(const mir::ManagedFunction& source) {
         current_.virtual_register_assignments.push_back(std::nullopt);
         current_.rematerialized_immediates.push_back(std::nullopt);
         current_.virtual_register_classes.push_back(
-            is_aggregate(hir_, value.type) && value.kind != mir::ValueKind::MachineInstruction
+            memory_value(value.type) && value.kind != mir::ValueKind::MachineInstruction
                 ? machine::VirtualRegisterClass::Memory
             : in_fpr(value.type)
                 ? machine::VirtualRegisterClass::Floating
@@ -619,7 +628,7 @@ void MachineLowerer::create_stack_slots(const mir::ManagedFunction& source) {
     // destination owns a separate cell, so cycles never overwrite a source.
     for (const auto& value : source.values) {
         if (value.kind != mir::ValueKind::Phi ||
-            !is_aggregate(hir_, value.type))
+            !memory_value(value.type))
             continue;
         machine::StackSlot temporary;
         temporary.id = {
@@ -727,6 +736,12 @@ machine::Instruction MachineLowerer::register_instruction(
 bool MachineLowerer::unsupported_vector_operation(const mir::ManagedValue& value) const {
     using mir::ValueKind;
     switch (value.kind) {
+    case ValueKind::Splat:
+    case ValueKind::InsertElement:
+    case ValueKind::ExtractElement:
+    case ValueKind::Undefined:
+        if (subtarget_.has_feature(Feature::Rsp)) return false;
+        break;
     case ValueKind::MachineInstruction:
         return false;
     case ValueKind::Parameter:
@@ -771,7 +786,7 @@ machine::Instruction MachineLowerer::lower_value(const mir::ManagedValue& value)
                      }))) {
         return lower_wide(value);
     }
-    const bool aggregate_load = is_aggregate(hir_, value.type) &&
+    const bool aggregate_load = memory_value(value.type) &&
                                 (value.kind == ValueKind::Load ||
                                  value.kind == ValueKind::PointerLoad ||
                                  value.kind == ValueKind::GlobalLoad ||
@@ -783,8 +798,7 @@ machine::Instruction MachineLowerer::lower_value(const mir::ManagedValue& value)
                        value.kind == ValueKind::GlobalStore;
     const bool aggregate_store =
         store && !value.operands.empty() &&
-        is_aggregate(hir_,
-                     source_->values[value.operands.back().value].type);
+        memory_value(source_->values[value.operands.back().value].type);
     if (aggregate_load || aggregate_store) {
         auto result =
             target_instruction(aggregate_store ? Opcode::AggregateStore
@@ -1113,6 +1127,8 @@ machine::Instruction MachineLowerer::lower_value(const mir::ManagedValue& value)
         result.operands.push_back(
             stack_operand({value.slot->value}, reg(value.id).mode));
         result.defs.push_back(reg(value.id));
+        result.may_be_unaligned = subtarget_.has_feature(Feature::Rsp) &&
+            value.memory_alignment && value.memory_alignment < 16;
         result.may_load = true;
         result.has_side_effects = value.is_volatile_access;
         return result;
@@ -1141,6 +1157,8 @@ machine::Instruction MachineLowerer::lower_value(const mir::ManagedValue& value)
         result.operands.push_back(register_operand(address));
         result.uses.push_back(address);
         result.defs.push_back(reg(value.id));
+        result.may_be_unaligned = subtarget_.has_feature(Feature::Rsp) &&
+            value.memory_alignment && value.memory_alignment < 16;
         result.may_load = true;
         result.has_side_effects = value.is_volatile_access;
         return result;
@@ -1155,6 +1173,8 @@ machine::Instruction MachineLowerer::lower_value(const mir::ManagedValue& value)
             value.location);
         result.operands.push_back(register_operand(address));
         result.operands.push_back(register_operand(source));
+        result.may_be_unaligned = subtarget_.has_feature(Feature::Rsp) &&
+            value.memory_alignment && value.memory_alignment < 16;
         result.uses = {address, source};
         result.may_store = true;
         result.has_side_effects = true;
@@ -1174,6 +1194,8 @@ machine::Instruction MachineLowerer::lower_value(const mir::ManagedValue& value)
             storage_size(hir_, value.type, subtarget_.target()),
             0, machine::i32));
         result.defs.push_back(reg(value.id));
+        result.may_be_unaligned = subtarget_.has_feature(Feature::Rsp) &&
+            value.memory_alignment && value.memory_alignment < 16;
         result.may_load = true;
         result.has_side_effects = value.is_volatile_access;
         return result;
@@ -1186,6 +1208,8 @@ machine::Instruction MachineLowerer::lower_value(const mir::ManagedValue& value)
         result.operands.push_back(object_symbol(*value.object));
         thread_pointer_clobber(result, value.object);
         result.defs.push_back(reg(value.id));
+        result.may_be_unaligned = subtarget_.has_feature(Feature::Rsp) &&
+            value.memory_alignment && value.memory_alignment < 16;
         result.may_load = true;
         result.has_side_effects = value.is_volatile_access;
         return result;
@@ -1768,6 +1792,34 @@ machine::Instruction MachineLowerer::lower_value(const mir::ManagedValue& value)
     if (value.kind == ValueKind::Splat ||
         value.kind == ValueKind::ExtractElement ||
         value.kind == ValueKind::InsertElement) {
+        if (subtarget_.has_feature(Feature::Rsp)) {
+            const bool splat = value.kind == ValueKind::Splat;
+            const bool extract = value.kind == ValueKind::ExtractElement;
+            auto result = target_instruction(splat ? Opcode::RspSplat :
+                extract ? Opcode::RspExtract : Opcode::RspInsert, value.location);
+            result.defs = {reg(value.id)};
+            result.uses = {reg(value.operands.front())};
+            const auto& initial = source_->values[value.operands.front().value];
+            if (!splat && !extract && initial.kind == ValueKind::Splat &&
+                initial.operands.front() == value.operands[2]) {
+                result.kind = machine::InstructionKind::Copy;
+                result.opcode = Opcode::Invalid;
+                return result;
+            }
+            if (splat && source_->values[value.operands.front().value].kind == ValueKind::ConstantInteger &&
+                !source_->values[value.operands.front().value].integer)
+                result.uses = {machine::Register::physical_register({0}, machine::i32)};
+            if (!splat) {
+                const auto& lane = source_->values[value.operands[1].value];
+                if (lane.kind != ValueKind::ConstantInteger || lane.integer >= 8)
+                    unsupported(value, "RSP element index outside the constant range 0..7");
+                result.operands.push_back(immediate_operand(2 * lane.integer, 0, machine::i32));
+                if (extract) result.operands.push_back(immediate_operand(
+                    is_signed_integer(hir_, value.type), 0, machine::i32));
+                else result.uses.push_back(reg(value.operands[2]));
+            }
+            return result;
+        }
         unsupported(value, "vector operations");
         auto result = target_instruction(Opcode::Invalid, value.location);
         for (const auto operand : value.operands) {
@@ -2033,7 +2085,7 @@ machine::Instruction MachineLowerer::lower_terminator(
         result.kind = machine::InstructionKind::Return;
         if (terminator.value && source_->values[terminator.value->value].must_tail) {
             const auto layout = own_interface_layout(current_);
-            if (is_aggregate(hir_, source_->result_type) ||
+            if (memory_value(source_->result_type) ||
                 (layout && !layout->results.empty() &&
                  (layout->results.front().indirect || uses_stack_result(layout->results.front())))) break;
         }

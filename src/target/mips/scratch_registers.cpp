@@ -169,6 +169,7 @@ unsigned call_scratch_mask(const hir::Module& module, const Subtarget& subtarget
 // halves would overlap them: no f64 value and no f64 in an FPR at its
 // own or a call's boundary.
 bool MachineLowerer::permits_odd_fpr_colors(const machine::Function& function) const {
+    if (subtarget_.has_feature(Feature::Rsp)) return true;
     if (!odd_single_fprs(subtarget_)) return false;
     if (!paired_fprs(subtarget_)) return true;
     for (std::size_t id = 0; id < function.virtual_registers.size();
@@ -276,7 +277,7 @@ machine::PhysicalRegisterId MachineLowerer::floating_scratch(unsigned slot) {
 // neither the function's interface nor one of its calls passes a value,
 // apart from a result that is one register.
 unsigned MachineLowerer::floating_scratch_channels(const machine::Function& function) const {
-    if (!options_.register_allocation || naked_ || !colorable_floating(subtarget_, 32)) return 0;
+    if (!options_.register_allocation || naked_ || (!colorable_floating(subtarget_, 32) && !colorable_floating(subtarget_, 128))) return 0;
     static constexpr ScratchNames names{"f0", "f2", "f4", ""};
     auto mask = own_scratch_mask(hir_, hir_.function(function.source), subtarget_, options_, names, false);
     for (const auto& block : function.blocks) for (const auto& value : block.instructions) {

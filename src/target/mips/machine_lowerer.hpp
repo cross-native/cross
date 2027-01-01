@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "target/mips/features.hpp"
 
 #include "target/mips/native_backend.hpp"
 #include "backend/native/function_cache.hpp"
@@ -73,6 +74,7 @@ private:
                      std::string_view feature);
 
     bool in_fpr(hir::TypeId type) const;
+    bool memory_value(hir::TypeId type) const;
 
     void create_registers(const mir::ManagedFunction& source);
 
@@ -708,7 +710,7 @@ private:
     // tokens that order HI/LO operations by their numbers after that.
     static constexpr std::uint32_t hi_unit = fpr_physical_base + 32;
     static constexpr std::uint32_t lo_unit = hi_unit + 1;
-    static constexpr std::uint32_t token_units = lo_unit + 1;
+    static constexpr std::uint32_t token_units = lo_unit + 1 + rsp_resources.size();
 
     bool allocated_barrier(const machine::Function& function,
                            const machine::Instruction& instruction,

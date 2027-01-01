@@ -184,6 +184,8 @@ std::optional<StackAccess> MachineLowerer::allocated_effects(const machine::Func
             for (const auto name : names) {
                 if (name == "hi") units.push_back(hi_unit);
                 if (name == "lo") units.push_back(lo_unit);
+                for (unsigned i = 0; i < rsp_resources.size(); ++i)
+                    if (name == rsp_resources[i]) units.push_back(lo_unit + 1 + i);
             }
         };
         resources(form.implicit_reads, reads);

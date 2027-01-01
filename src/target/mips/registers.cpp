@@ -66,6 +66,11 @@ std::string_view gpr_name(machine::PhysicalRegisterId id) {
 }
 
 std::optional<machine::PhysicalRegisterId> fpr_id(std::string_view name) {
+    if (name.size() == 3 && name.front() == 'v') {
+        const auto it = std::ranges::find(rsp_names, name);
+        if (it != rsp_names.end())
+            return machine::PhysicalRegisterId{fpr_physical_base + static_cast<unsigned>(it - rsp_names.begin())};
+    }
     const auto found = std::find(fpr_names.begin(), fpr_names.end(), name);
     if (found == fpr_names.end()) return std::nullopt;
     return machine::PhysicalRegisterId{
@@ -90,6 +95,7 @@ std::optional<machine::PhysicalRegisterId> physical_register_id(
 // Floating values take FPR colors on every hard-float CPU; a
 // single-precision FPU holds no f64.
 bool colorable_floating(const Subtarget& subtarget, unsigned bits) {
+    if (subtarget.has_feature(Feature::Rsp)) return bits == 128;
     return subtarget.has_feature(Feature::HardFloat) &&
            (bits <= 32 ||
             (bits <= 64 && !subtarget.has_feature(Feature::SingleFloat)));
@@ -128,7 +134,7 @@ bool paired_fprs(const Subtarget& subtarget) {
 // Whether an FPR value of `bits` holds an even register and the odd one
 // above it, as an f64 does in FR=0 mode.
 bool occupies_fpr_pair(const Subtarget& subtarget, unsigned bits) {
-    return bits > 32 && !subtarget.has_feature(Feature::Fp64);
+    return bits > 32 && !subtarget.has_feature(Feature::Rsp) && !subtarget.has_feature(Feature::Fp64);
 }
 
 // Without 64-bit GPRs, an f64's words reach its FR=0 register pair directly
@@ -277,7 +283,8 @@ native::RegisterFile MachineLowerer::register_file(const machine::Function& func
     auto file = native::build_register_file(subtarget_.target(), options_,
         *abi_model(function.abi), physical_register_id);
     const std::uint16_t gpr_bits = subtarget_.has_feature(Feature::Mips3) ? 64 : 32;
-    const std::uint16_t fpr_bits = subtarget_.has_feature(Feature::Fp64) ? 64 : 32;
+    const std::uint16_t fpr_bits = subtarget_.has_feature(Feature::Rsp) ? 128 :
+        subtarget_.has_feature(Feature::Fp64) ? 64 : 32;
     for (auto& unit : file.units) {
         unit.bits = unit.id.value < fpr_physical_base ? gpr_bits : fpr_bits;
     }
@@ -303,6 +310,8 @@ native::RegisterFile MachineLowerer::register_file(const machine::Function& func
     // and its width as the maximum preserved by an ordinary call.
     if (subtarget_.has_feature(Feature::Mmi))
         file.class_rules.push_back({machine::VirtualRegisterClass::Integer, 128, 128, 0});
+    if (colorable_floating(subtarget_, 128))
+        file.class_rules.push_back({machine::VirtualRegisterClass::Floating, 128, 128, 1});
     if (colorable_floating(subtarget_, 32)) {
         file.class_rules.push_back({machine::VirtualRegisterClass::Floating, 1, 32, 1});
     }

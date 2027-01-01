@@ -4,6 +4,7 @@
 
 #include "middle/machine_ir.hpp"
 #include "model/model.hpp"
+#include "target/mips/features.hpp"
 #include "target/mips/instructions.hpp"
 #include "target/target.hpp"
 
@@ -51,7 +52,8 @@ struct HazardAccess {
 // operand. Scalar writes leave it untouched.
 inline constexpr unsigned hi1_storage = 67, lo1_storage = 68, sa_storage = 69;
 inline constexpr unsigned high_gpr = 70;
-using IssuedUnits = std::bitset<high_gpr + 32>;
+inline constexpr unsigned rsp_storage = high_gpr + 32;
+using IssuedUnits = std::bitset<rsp_storage + rsp_resources.size()>;
 
 struct WordEffects {
     std::bitset<5> events;

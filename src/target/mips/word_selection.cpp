@@ -6,6 +6,7 @@
 #include "target/mips/select_operations.hpp"
 
 #include <limits>
+#include <ranges>
 
 namespace cross::mips::detail {
 
@@ -89,6 +90,8 @@ public:
           pic_(pic_model(subtarget, options)), got_base_(got_base),
           frame_address_(std::move(resolve)), block_label_(std::move(block_label)) {}
 
+    bool keep_accumulator = false;
+
     bool select(const I& value, Words& words) {
         words_ = &words;
         value_ = &value;
@@ -122,6 +125,17 @@ public:
             const auto base = physical(std::get<machine::RegisterOperand>(value.operands.at(2)).value);
             const auto offset = std::get<machine::ImmediateOperand>(value.operands.at(3)).value;
             access(data, 64, load, false, {base, static_cast<std::int64_t>(offset), {}});
+        } else if (op == O::RspExtract) {
+            word(O::DataMfc2, {def(), use(), value.operands.front()});
+            if (!std::get<machine::ImmediateOperand>(value.operands.back()).value)
+                word(O::DataAndi, {def(), def(), 65535});
+        } else if (op == O::RspInsert) {
+            copy(def(), use());
+            word(O::DataMtc2, {use(1), def(), value.operands.front()}).uses.push_back(def());
+        } else if (op == O::RspSplat) {
+            if (!use().id && !keep_accumulator) word(O::DataVxor, {def(), def(), def()});
+            else for (int e = 0; e < 16; e += 2)
+                word(O::DataMtc2, {use(), def(), e}).uses.push_back(def());
         } else if (op == O::ReadStackPointer || op == O::ReturnAddress) {
             copy(def(), reg(op == O::ReturnAddress ? 31 : 29, def().mode));
         } else if (op == O::FloatCondition || op == O::UnorderedCondition || op == O::OrderedLessCondition) {
@@ -352,6 +366,18 @@ private:
 
     void copy(R dst, R src) {
         if (dst.id == src.id) return;
+        if (feature(Feature::Rsp) && fp(dst) && fp(src)) {
+            if (!keep_accumulator) word(O::DataVor, {dst, src, src});
+            else {
+                // Unlike every vector ALU copy, transfers preserve ACC_LO.
+                const auto temp = reg(scratch_or(0, 1));
+                for (int e = 0; e < 16; e += 2) {
+                    word(O::DataMfc2, {temp, src, e});
+                    word(O::DataMtc2, {temp, dst, e}).uses.push_back(dst);
+                }
+            }
+            return;
+        }
         if (fp(dst) && !fp(src)) word(wide(dst) ? O::DataDmtc1 : O::DataMtc1, {src, dst});
         else if (!fp(dst) && fp(src)) word(wide(src) ? O::DataDmfc1 : O::DataMfc1, {dst, src});
         else if (dst.mode == machine::i128) word(O::DataPor, {dst, src, zero()});
@@ -652,11 +678,30 @@ private:
     }
 
     bool split_fp_access(bool load) const {
+        if (feature(Feature::Rsp)) return false;
         return !feature(Feature::Mips2) || (feature(Feature::Fp32) &&
             !subtarget_.has_instruction(load ? Instruction::Ldc1 : Instruction::Sdc1));
     }
 
     void access(R data, unsigned bits, bool load, bool sign, Address address) {
+        if (feature(Feature::Rsp) && fp(data)) {
+            // LQV stops at the next quadword boundary. LRV at address+16
+            // supplies exactly the missing tail, including an empty tail.
+            const bool pair = value_->may_be_unaligned || address.offset % 16;
+            if (address.reference || address.offset % 16 || address.offset < -1024 ||
+                address.offset > (pair ? 992 : 1008)) {
+                const auto base = address_reg(scratch_or(0, 1));
+                add(base, address);
+                address = {base, 0, {}};
+            }
+            memory_word(load ? O::DataLqv : O::DataSqv, data, address);
+            if (pair) {
+                address.offset += 16;
+                memory_word(load ? O::DataLrv : O::DataSrv, data, address);
+                if (load) words_->back().uses.push_back(data);
+            }
+            return;
+        }
         const auto opcode = access_opcode(bits, load, fp(data), sign);
         const bool pair = fp(data) && bits > 32 && split_fp_access(load);
         if (!pair) { memory_word(opcode, data, address); return; }
@@ -1115,6 +1160,34 @@ private:
 
 } // namespace
 
+static bool rsp_low_before(const Subtarget& cpu, const machine::Instruction& op, bool live) {
+    if (decode_opcode(op.opcode) != Opcode::Machine) return live;
+    const auto& form = cpu.target().instructions.at(
+        std::get<machine::ImmediateOperand>(op.operands.front()).value);
+    if (std::ranges::find(form.implicit_reads, "acc-lo") != form.implicit_reads.end()) return true;
+    return live && std::ranges::find(form.implicit_writes, "acc-lo") == form.implicit_writes.end();
+}
+
+// Compute liveness after allocation so that phi moves and split ranges
+// inserted by the allocator cannot corrupt a running sum.
+static std::vector<bool> rsp_accumulator_live_out(const machine::Function& function,
+                                                 const Subtarget& cpu) {
+    std::vector<bool> in(function.blocks.size()), out(in);
+    bool changed;
+    do {
+        changed = false;
+        for (const auto& block : std::views::reverse(function.blocks)) {
+            bool live = std::ranges::any_of(block.successors, [&](auto id) { return in[id.value]; });
+            out[block.id.value] = live;
+            for (const auto& op : std::views::reverse(block.instructions))
+                live = rsp_low_before(cpu, op, live);
+            changed |= live != in[block.id.value];
+            in[block.id.value] = live;
+        }
+    } while (changed);
+    return out;
+}
+
 void FunctionPlanner::select_data_words(const machine::Function& function,
                                         const BlockTransfers& layout) {
     const auto frame_address = [&](const machine::Instruction& value, const machine::StackSlotOperand& slot)
@@ -1125,6 +1198,8 @@ void FunctionPlanner::select_data_words(const machine::Function& function,
     };
     const auto label = [&](machine::BlockId block) { return block_label(function, block); };
     DataWordSelector selector(function, subtarget_, hir_, options_, plan_.got_base, frame_address, label, diagnostics_);
+    const bool rsp = subtarget_.has_feature(Feature::Rsp);
+    const auto live_out = rsp ? rsp_accumulator_live_out(function, subtarget_) : std::vector<bool>{};
     const bool active = plan_.frame_active;
     std::vector<machine::Instruction> words;
     const auto select = [&](const machine::Instruction& insn) {
@@ -1152,18 +1227,29 @@ void FunctionPlanner::select_data_words(const machine::Function& function,
         const auto& block = function.blocks[id.value];
         plan_.frame_active = plan_.framed[id.value];
         const auto& plan = layout.block(id);
+        std::vector<bool> live;
+        if (rsp) {
+            live.resize(block.instructions.size() + 1);
+            live.back() = live_out[id.value];
+            for (auto i = block.instructions.size(); i-- != 0;)
+                live[i] = rsp_low_before(subtarget_, block.instructions[i], live[i + 1]);
+        }
         for (std::size_t i = 0; i < block.instructions.size(); ++i) {
+            selector.keep_accumulator = rsp && live[i];
             if (!plan.programs.contains(i) || block.instructions[i].opcode == Opcode::Patch)
                 visit(block.instructions[i]);
         }
+        selector.keep_accumulator = rsp && live.back();
         visit_exit(plan.epilogue);
         for (const auto& insn : plan.before_exit) visit(insn);
         if (plan.condition_branch) visit(*plan.condition_branch);
         if (plan.phi_slot) visit(*plan.phi_slot);
         if (plan.edge_jump) visit(plan.edge_jump->transfer);
         if (plan.edge_result) visit(*plan.edge_result);
-        for (const auto& [index, program] : plan.programs)
+        for (const auto& [index, program] : plan.programs) {
+            selector.keep_accumulator = rsp && live[index];
             for (const auto& insn : program.selected) visit(insn);
+        }
         for (const auto& [index, call] : plan.calls)
             for (const auto& insn : call) visit(insn);
         for (const auto& [index, condition] : plan.conditions) {
@@ -1257,6 +1343,8 @@ bool FunctionPlanner::issue_data_words(const machine::Function& function, const 
         const auto fields = word.operands.size() - (symbol || pool || raw ? 1U : 0U);
         const auto reg_text = [&](machine::Register reg) {
             if (reg.id == fcc0.value) return std::string("$fcc0");
+            if (subtarget_.has_feature(Feature::Rsp) && reg.id >= fpr_physical_base)
+                return reg_name(rsp_names[reg.id - fpr_physical_base]);
             return reg_name(reg.id < fpr_physical_base ? gpr_name({reg.id}) : fpr_name({reg.id}));
         };
         const auto register_at = [&](std::size_t i) {
@@ -1291,7 +1379,9 @@ bool FunctionPlanner::issue_data_words(const machine::Function& function, const 
         }
         if (memory_access && form != DataForm::PcLoad) {
             if (!symbol && !pool) field = std::to_string(immediate_at(2));
-            instruction(word, mnemonic, register_at(0) + "," + field + "(" + register_at(1) + ")",
+            instruction(word, mnemonic, register_at(0) +
+                        (subtarget_.has_feature(Feature::Rsp) && (op == Opcode::DataLqv || op == Opcode::DataLrv ||
+                         op == Opcode::DataSqv || op == Opcode::DataSrv) ? ",0," : ",") + field + "(" + register_at(1) + ")",
                         op == Opcode::DataLwc1Pair);
             continue;
         }
@@ -1306,6 +1396,7 @@ bool FunctionPlanner::issue_data_words(const machine::Function& function, const 
                 text += imm.is_signed ? std::to_string(static_cast<std::int64_t>(imm.value)) : std::to_string(imm.value);
             }
         }
+        if (op == Opcode::DataVor || op == Opcode::DataVxor) text += ",0";
         if (symbol || pool) text += "," + field;
         if (op == Opcode::DataRdhwr || op == Opcode::DataEmulatedRdhwr) {
             const bool lacked = unavailable_.erase("rdhwr") != 0;

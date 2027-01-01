@@ -287,7 +287,8 @@ void FunctionPlanner::emit_machine_form(const machine::Function& function,
             const auto id = r->value.kind == machine::RegisterKind::Physical
                 ? machine::PhysicalRegisterId{r->value.id} : *machine::storage_register(function, r->value.id);
             const bool floating = field.register_class == "floating";
-            const auto name = floating ? fpr_name(id) : gpr_name(id);
+            const auto name = !floating ? gpr_name(id) : subtarget_.has_feature(Feature::Rsp)
+                ? rsp_names[id.value - fpr_physical_base] : fpr_name(id);
             number = floating ? id.value - fpr_physical_base : id.value;
             if (field.allow_memory) {
                 base = number;
@@ -364,7 +365,7 @@ void FunctionPlanner::emit_machine_form(const machine::Function& function,
         audit_naked_registers(written, form.assembly_mnemonic, operands);
     }
     std::optional<std::uint32_t> word;
-    if (extension_entry(entry) && branch_target.empty()) {
+    if (extension_entry(entry) && branch_target.empty() && !subtarget_.has_feature(Feature::Rsp)) {
         // The entry's operands in order: literals, the form's operands,
         // and the defaults of those it leaves out.
         std::vector<std::int64_t> values(entry.operands.size());
@@ -716,6 +717,8 @@ static std::optional<machine::PhysicalRegisterId> issued_storage(std::string_vie
     if (name == "hi1") return machine::PhysicalRegisterId{hi1_storage};
     if (name == "lo1") return machine::PhysicalRegisterId{lo1_storage};
     if (name == "sa") return machine::PhysicalRegisterId{sa_storage};
+    for (unsigned i = 0; i < rsp_resources.size(); ++i)
+        if (name == rsp_resources[i]) return machine::PhysicalRegisterId{rsp_storage + i};
     return physical_register_id(name);
 }
 
@@ -2165,7 +2168,9 @@ void FunctionPlanner::build_issued_stream(const machine::Function& function,
     // and floating-point options apply again after it.
     plan_.directives << ".set push\n.set noreorder\n.set noat\n";
     if (pic_ == PicModel::None) plan_.directives << ".option pic0\n";
-    if (subtarget_.has_feature(Feature::Octeon)) {
+    if (subtarget_.has_feature(Feature::Rsp)) {
+        plan_.directives << ".set arch=rsp\n";
+    } else if (subtarget_.has_feature(Feature::Octeon)) {
         const auto arch = subtarget_.has_feature(Feature::HardFloat) ? "octeon3" :
             subtarget_.has_feature(Feature::Octeon2) ? "octeon2" :
             subtarget_.has_feature(Feature::OcteonPlus) ? "octeon+" : "octeon";

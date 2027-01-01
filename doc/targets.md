@@ -1322,6 +1322,19 @@ Displacements are bytes. The signed seven-bit field counts units of
 1, 2, 4 or 8 bytes for byte, short, long or double transfers, 8 for
 packed transfers (`pv`, `uv`), and 16 for the rest.
 
+The `n64-rsp` profile uses the `x32-rsp` Cross ABI. Define an eight-lane
+vector with `typedef i16 V [[ext_vector_type(8)]];` or use `u16` for
+unsigned lanes. Vector arguments use `$v00` through `$v15` in order,
+independent of scalar arguments. A vector result uses `$v00`. All 32
+vector registers are volatile. The scalar result registers `$v0` and
+`$v1` keep their usual meaning in scalar operands.
+
+Whole vectors use `lqv` and `sqv`. A pointer to a vector typedef with
+`[[aligned(1)]]` selects pairs with `lrv` and `srv` for arbitrary byte
+alignment. Spills use 16-byte aligned slots. Lane indices are constants
+from 0 to 7. A register copy can use `vor` only where the accumulator
+low part is dead. Otherwise pairs of `mfc2` and `mtc2` preserve the sum.
+
 #### MIPS errata
 
 The listed CPUs and aliases enable their workarounds with `-march`.

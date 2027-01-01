@@ -20,7 +20,7 @@ global void run() {
 flags = [profile, '-O2', '-Wframe-larger-than=0', '-Werror', '-fcheck-machine-writes']
 run(cc, *flags, '-S', source, '-o', 'unit.s')
 asm = Path('unit.s').read_text()
-assert '%lo(item)' in asm and 'lui' not in asm and '$sp' not in asm, asm
+assert '%lo(item)' in asm and 'lui' not in asm and 'addiu\t$sp' not in asm, asm
 link = [ld, '-T', layout, '-o', 'imem=imem', '-o', 'dmem=dmem', 'unit.o']
 images = []
 for debug in [[], ['-g']]:

@@ -1018,6 +1018,16 @@ void lower_packed_vectors(ManagedFunction& function, hir::Module& module, const 
 
 void lower_fixed_vectors(ManagedFunction& function, hir::Module& module,
                          const Subtarget& subtarget, const CompilerOptions& options) {
+    // Keep RSP vector locals in SSA even in a function that has no
+    // non-native shapes to split. In particular, a partial load updates
+    // the previous register value, without a round trip through DMEM.
+    if (subtarget.target().architecture == "mips" && subtarget.has_feature("rsp")) {
+        std::vector<SlotId> cells;
+        for (const auto& slot : function.slots)
+            if (!slot.is_volatile && !slot.address_taken && !slot.physical_location &&
+                fixed(module, slot.type) && !split(module, subtarget, slot.type)) cells.push_back(slot.id);
+        if (!cells.empty()) promote_scalar_slots(function, module, cells);
+    }
     const bool scalar = use_scalar_lanes(function, module, subtarget, options);
     const auto needs_lowering = [&](const ManagedFunction& f) {
         return std::ranges::any_of(f.values, [&](const auto& v) {

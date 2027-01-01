@@ -131,6 +131,8 @@ std::vector<RegisterEntry> target_registers() {
         result.push_back({names[index], storage[index], 64, "floating",
                           "hard-float", false, std::move(modes), false,
                           std::move(instruction_modes)});
+        result.push_back({mips::rsp_names[index], storage[index], 128, "floating",
+                          "rsp", false, {}, false, {}, true});
     }
     result.push_back({"hi", "hi", 64, "special", "mips1", false, {}});
     result.push_back({"lo", "lo", 64, "special", "mips1", false, {}});
@@ -1091,7 +1093,9 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
     // %gp_rel offsets are relative to _gp, which $gp holds.
     result.data_base_registers = {"gp"};
     // 64-bit integers are native from MIPS III and word pairs before it.
-    result.select_vector = [](const Subtarget&, unsigned, unsigned, bool) { return false; };
+    result.select_vector = [](const Subtarget& cpu, unsigned bits, unsigned lanes, bool floating) {
+        return cpu.has_feature(mips::Feature::Rsp) && !floating && bits == 16 && lanes == 8;
+    };
     // The VFPU flushes subnormals and sums products in its own precision.
     result.vector_float_requires_fast_math = true;
     result.selected_integer_bits = integer_register_bits;

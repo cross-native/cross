@@ -679,7 +679,7 @@ std::size_t MachineLowerer::select_parameter_copies(const hir::Function& entity,
                 const auto pointer = automatic_channel != manual_channels_.end()
                     ? automatic_channel->second : manual_channel->second;
                 const RecordObject object{register_operand(pointer), record_alignment(parameter.type)};
-                if (is_aggregate(hir_, parameter.type)) {
+                if (memory_value(parameter.type)) {
                     const auto slot = value.parameter_slot ? *value.parameter_slot
                         : aggregate_homes_.at(value.defs.front().id);
                     copy_record(frame_record(slot), 0, object, 0,
@@ -722,7 +722,7 @@ std::size_t MachineLowerer::select_parameter_copies(const hir::Function& entity,
                 }
                 selected.back().parameter_address = true;
             } else if ((parameter.mode == ParameterMode::In || named_endpoint(parameter.physical_location)) &&
-                       is_aggregate(hir_, parameter.type)) {
+                       memory_value(parameter.type)) {
                 const auto slot = value.parameter_slot ? *value.parameter_slot : aggregate_homes_.at(value.defs.front().id);
                 const auto object = frame_record(slot);
                 for (const auto& piece : assignment.pieces) {
@@ -796,7 +796,7 @@ std::size_t MachineLowerer::select_parameter_copies(const hir::Function& entity,
 }
 
 void MachineLowerer::select_record_returns(const hir::Function& entity) {
-    if (!is_aggregate(hir_, entity.result_type)) return;
+    if (!memory_value(entity.result_type)) return;
     const auto layout = own_interface_layout(current_);
     if (!layout || layout->results.size() != 1) return;
     const auto& assignment = layout->results.front();
@@ -947,7 +947,7 @@ void MachineLowerer::select_call_results(const ManualCallSites& cells) {
             }
             if (!results.empty() && !indirect) {
                 const auto& pieces = results.front().pieces;
-                if (is_aggregate(hir_, callee->result_type) &&
+                if (memory_value(callee->result_type) &&
                     call.result_composition != machine::ResultComposition::Pieces) {
                     const auto object = call.result_slot ? result_object(*call.result_slot, callee->result_type)
                         : frame_record(aggregate_homes_.at(call.defs.front().id));
@@ -1180,8 +1180,8 @@ void MachineLowerer::select_call_arguments(ManualCallSites& cells) {
                 const auto* input = std::get_if<machine::RegisterOperand>(&call.operands[range.first]);
                 const bool home = input && input->value.kind == machine::RegisterKind::Virtual &&
                     aggregate_homes_.contains(input->value.id);
-                supported = (home || from_record || by_reference || (!is_aggregate(hir_, call.call_argument_types[i]) &&
-                    !is_vector(hir_, call.call_argument_types[i]))) &&
+                supported = (home || from_record || by_reference || (!memory_value(call.call_argument_types[i]) &&
+                    (!is_vector(hir_, call.call_argument_types[i]) || in_fpr(call.call_argument_types[i])))) &&
                     (!assignment.indirect || from_record || home) && !assignment.pieces.empty() &&
                     (range.count == 1 || range.count == assignment.pieces.size());
                 for (std::size_t j = 0; supported && j < assignment.pieces.size(); ++j) {
@@ -1258,7 +1258,7 @@ void MachineLowerer::select_call_arguments(ManualCallSites& cells) {
                 call.result_slot.reset();
                 call.defs.clear();
             } else if (!site->second.results.empty() && site->second.results.front().indirect) {
-                if (!is_aggregate(hir_, signature->result_type)) {
+                if (!memory_value(signature->result_type)) {
                     const auto bytes = storage_size(hir_, signature->result_type, subtarget_.target());
                     const auto alignment = record_alignment(signature->result_type);
                     const auto home = transfer_area(scalar_result_home_, "$abi.result", 0, bytes, alignment, location);
@@ -1460,7 +1460,7 @@ void MachineLowerer::select_call_arguments(ManualCallSites& cells) {
                     }
                     if (record) {
                         if (manual_cell(i) && piece.location.kind == LocationKind::Register &&
-                            pieces.size() == 1 && !is_aggregate(hir_, call.call_argument_types[i])) {
+                            pieces.size() == 1 && !memory_value(call.call_argument_types[i])) {
                             const auto type = call.call_argument_types[i];
                             auto data = cell_temporary(type, location);
                             access_record(*record, 0, data, true, false, location, stores);
