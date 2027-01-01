@@ -12,7 +12,7 @@ global volatile i32 word = 10;
 [[noinline]] global bool same(u32 a, u32 b) { return a == b; }
 
 [[noinline]] global u32 sum_bytes(in const u8 *p) {
-    return (u32)p[1] + p[7] + p[13];
+    return (u32)p[1] + p[7] + p[13] + (p[7] ^ p[1]);
 }
 
 [[noinline]] global i32 distant(u8 n) {
@@ -22,12 +22,20 @@ global volatile i32 word = 10;
     return pick(n, a[0], 9) + a[2999];
 }
 
+[[noinline]] global u32 small_slot(u8 n) {
+    volatile u8 data[5000];
+    volatile u32 count = 5;
+    data[n] = n;
+    return count + data[n];
+}
+
 global i32 test_main() {
+    if (small_slot(8) != 13) return 5;
     u8 bytes[14] = {0};
     bytes[1] = 2;
     bytes[7] = 3;
     bytes[13] = 5;
-    if (sum_bytes(bytes) != 10) return 4;
+    if (sum_bytes(bytes) != 11) return 4;
     if (distant(3) != 56) return 3;
     i16 h = -32000;
     u8 b = 253;

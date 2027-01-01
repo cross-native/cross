@@ -80,6 +80,15 @@ bool frame(native::FunctionLowering& lowering, bool& scratch) {
             p.body_alignment = std::max(p.body_alignment, s.alignment);
         }
     }
+    // A large array can push every spill beyond a signed 12-bit
+    // displacement. Keep scalar homes in reach of the stack pointer.
+    if (lowering.options.register_allocation &&
+        std::ranges::any_of(locals, [&](auto id) { return f.stack_slots[id.value].size >= 2048; })) {
+        std::stable_partition(locals.begin(), locals.end(), [&](auto id) {
+            const auto& slot = f.stack_slots[id.value];
+            return slot.kind == Kind::Spill || slot.size <= 16;
+        });
+    }
     layout.local_size = machine::place_frame_slots(f, locals, outgoing);
     const auto pad = p.body_alignment - p.entry_alignment;
     // Lay out the saved views below the integer variadic home. FLEN

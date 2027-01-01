@@ -70,8 +70,11 @@ for level in ("-O2", "-Os", "-Oz"):
     if level == "-O2":
         assert "czero.eqz" in text and "czero.nez" in text
         fields = text.split("sum_bytes:", 1)[1].split(".size", 1)[0]
-        assert "addi " not in fields and all(f",{n}(" in fields for n in (1, 7, 13))
+        assert all("addi " not in line or line.endswith(",0") for line in fields.splitlines())
+        assert all(f",{n}(" in fields for n in (1, 7, 13))
         assert "lbu t" not in fields  # Keep byte operands in the compact subset for ADDW.
+        small = text.split("small_slot:", 1)[1].split(".size", 1)[0]
+        assert any("lw " in line and "(sp)" in line for line in small.splitlines())
         half = text.split("from_half:", 1)[1].split(".size", 1)[0]
         assert "lh " in half and "slli " not in half
         for name in ("from_byte", "same"):

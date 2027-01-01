@@ -2750,7 +2750,9 @@ instructions, register allocation prefers the short encodings in
 `x8` through `x15` and `f8` through `f15`. Zcmp can combine eligible
 saves and returns into `cm.push` and `cm.popret`. Absolute symbol
 accesses can use the low twelve address bits as a load or store
-displacement. For distant frame slots the compiler splits the offset
+displacement. In frames with a large array,
+the compiler places scalar and spill slots near the stack pointer.
+For distant frame slots the compiler splits the offset
 between the base adjustment and the access itself. A register that
 holds a constant or the high bits of an address serves later uses.
 The allocator prices repeated reloads in loops and can keep reloads
