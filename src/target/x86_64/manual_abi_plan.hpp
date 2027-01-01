@@ -4,6 +4,7 @@
 
 #include "frontend/ast.hpp"
 #include "middle/hir.hpp"
+#include "middle/naked.hpp"
 #include "target/abi_lowering.hpp"
 #include "target/x86_64/manual_endpoint.hpp"
 
@@ -147,8 +148,12 @@ struct ManualAbiPlan {
     ManualX87Layout x87;
 };
 
-struct RawInterface;
-RawInterface raw_interface(const hir::Module& module, const Subtarget& subtarget,
+struct NakedInterface {
+    mir::EndpointRegisters registers;
+    CallLayout stack;
+    std::size_t popped{};
+};
+NakedInterface naked_interface(const hir::Module& module, const Subtarget& subtarget,
                            const hir::Function& function, Diagnostics* diagnostics = nullptr);
 
 class ManualAbiPlans {

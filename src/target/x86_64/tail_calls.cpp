@@ -30,6 +30,35 @@
 
 namespace cross::x86_64 {
 
+void check_naked_transfers(const mir::ManagedFunction& body, const hir::Module& module,
+                           const Subtarget& processor, Diagnostics& diagnostics) {
+    const auto& caller = module.function(body.source);
+    const auto& target = processor.target();
+    const auto* own = find_abi(target, caller.abi);
+    const auto incoming = naked_interface(module, processor, caller, &diagnostics);
+    for (const auto& block : body.blocks) {
+        const auto& term = block.terminator;
+        if (!term.naked_must_tail || !term.value) continue;
+        const auto& address = body.values[term.value->value];
+        if (!address.callee) continue;
+        const auto& callee = module.function(*address.callee);
+        const auto* theirs = find_abi(target, callee.abi);
+        const auto outgoing = naked_interface(module, processor, callee, &diagnostics);
+        if (!own || !theirs) continue;
+        if (const auto hidden = naked_tail_hidden_input(outgoing.stack); !hidden.empty()) {
+            diagnostics.error(term.location, "musttail in a naked function cannot supply the implicit ABI "
+                                             "value in '" + std::string(hidden) + "'");
+            continue;
+        }
+        const auto failure = tail_stack_failure(*own, incoming.stack, incoming.popped,
+                                                *theirs, outgoing.stack, outgoing.popped);
+        if (!failure.empty())
+            diagnostics.error(term.location, "musttail in a naked function cannot reach '" +
+                              callee.source_name + "': " + std::string(failure));
+    }
+}
+
+
 namespace {
 
 std::string_view tail_preservation_failure(

@@ -9,7 +9,6 @@
 #include "target/target.hpp"
 #include "target/x86_64/features.hpp"
 #include "target/x86_64/target.hpp"
-#include "target/x86_64/raw_backend.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1544,9 +1543,9 @@ private:
 
 } // namespace
 
-RawInterface raw_interface(const hir::Module& module, const Subtarget& subtarget,
+NakedInterface naked_interface(const hir::Module& module, const Subtarget& subtarget,
                            const hir::Function& function, Diagnostics* diagnostics) {
-    RawInterface result;
+    NakedInterface result;
     result.registers.resize(function.parameters.size() + 1);
     const auto* abi = find_abi(subtarget.target(), function.abi);
     if (!abi) return result;

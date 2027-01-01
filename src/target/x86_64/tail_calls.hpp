@@ -15,6 +15,8 @@
 
 namespace cross::x86_64 {
 
+void check_naked_transfers(const mir::ManagedFunction&, const hir::Module&, const Subtarget&, Diagnostics&);
+
 bool returns_twice_or_interrupt(const hir::Function& entity);
 
 std::optional<std::vector<std::size_t>> sibling_stack_stores(

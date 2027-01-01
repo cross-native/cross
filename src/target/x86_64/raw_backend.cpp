@@ -4554,7 +4554,7 @@ private:
     mir::RawModule module_;
     mir::RawFunction current_;
     const RawPlacement& place_;
-    RawInterface incoming_;
+    NakedInterface incoming_;
     const hir::Function* current_function_{};
     std::optional<mir::BlockId> current_block_;
     NameMap<const RegisterEntry*> bindings_;

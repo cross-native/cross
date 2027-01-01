@@ -1414,7 +1414,7 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                 }
             } else if (value.slot || value.callee || value.object ||
                        value.rare->patch_sink || value.call_signature ||
-                       value.is_volatile_access ||
+                       (value.is_volatile_access && value.kind != ValueKind::MachineInstruction) ||
                        !value.call_arguments.empty()) {
                 fail(value.location, "pure value carries operation metadata");
             }

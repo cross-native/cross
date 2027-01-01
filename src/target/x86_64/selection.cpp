@@ -2007,6 +2007,8 @@ void MachineLowerer::lower_blocks(const mir::ManagedFunction& source) {
                 target.instructions.push_back(lower_carry_step(managed_value, step->second));
                 continue;
             }
+            if (entity.naked && (managed_value.kind == mir::ValueKind::LifetimeStart ||
+                                 managed_value.kind == mir::ValueKind::LifetimeEnd)) continue;
             if (managed_value.parameter_unused || managed_value.kind == mir::ValueKind::VoidValue ||
                 managed_value.kind == mir::ValueKind::RecordPieces ||
                 managed_value.kind == mir::ValueKind::RecordResultPiece ||
@@ -2175,10 +2177,12 @@ void MachineLowerer::lower_blocks(const mir::ManagedFunction& source) {
                 const auto& address = source.values[end.value->value];
                 auto jump = target_instruction(Opcode::EntryJump, end.location);
                 machine::SymbolOperand symbol;
+                symbol.is_function = true;
                 if (address.kind == mir::ValueKind::FunctionAddress) {
                     symbol.function = address.callee;
                     symbol.name = hir_.function(*address.callee).link_symbol;
                 } else {
+                    symbol.function = hir_.labels[address.label->value].owner;
                     symbol.label = address.label;
                     symbol.name = hir_.labels[address.label->value].link_symbol;
                 }

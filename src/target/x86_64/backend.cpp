@@ -19,6 +19,7 @@
 #include "target/x86_64/manual_abi_plan.hpp"
 #include "target/x86_64/manual_endpoint.hpp"
 #include "target/x86_64/native_backend.hpp"
+#include "target/x86_64/tail_calls.hpp"
 #include "target/x86_64/raw_backend.hpp"
 
 #include <ranges>
@@ -448,14 +449,14 @@ public:
 
     mir::EndpointRegisters abi_endpoint_registers(const hir::Module& module, const Subtarget& subtarget,
                                                   const hir::Function& function) const override {
-        return raw_interface(module, subtarget, function).registers;
+        return naked_interface(module, subtarget, function).registers;
     }
 
     mir::RawModule lower_raw(
         const hir::Module& hir_module, const Subtarget& subtarget,
         Diagnostics& diagnostics) const override {
         return x86_64::lower_raw(hir_module, subtarget, diagnostics, [&](const hir::Function& function) {
-            return raw_interface(hir_module, subtarget, function, &diagnostics);
+            return naked_interface(hir_module, subtarget, function, &diagnostics);
         });
     }
 
@@ -492,6 +493,10 @@ public:
         const Subtarget& subtarget, const CompilerOptions& options,
         Diagnostics& diagnostics) const override {
         const auto& target = subtarget.target();
+        for (const auto& body : managed_module.functions)
+            if (hir_module.function(body.source).naked)
+                check_naked_transfers(body, hir_module, body.processor(subtarget), diagnostics);
+        if (diagnostics.errors()) return false;
         const bool machine_code = options.emit != EmitKind::LlvmTextDebug &&
             options.emit != EmitKind::GimpleTextDebug && options.emit != EmitKind::GimpleRtlTextDebug;
         if (machine_code &&
