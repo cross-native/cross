@@ -116,9 +116,9 @@ for isa in ["i", "ia", "i_zmmul", "imac_zba_zbb_zbs"] + (["e", "ec"] if bits == 
                 run(qemu, "./test")
 
 abi = "lp64d" if bits == "64" else "ilp32d"
-result = subprocess.run([cc, "-target", f"riscv{bits}-unknown-elf", f"-march=rv{bits}gc",
+result = subprocess.run([cc, "-target", f"riscv{bits}-unknown-elf", f"-march=rv{bits}imac",
                          "-mabi=" + abi, "-S", root / "soft.x"], capture_output=True, text=True)
-assert result.returncode and "hardware floating-point ABIs" in result.stderr
+assert result.returncode and "requires the D extension" in result.stderr
 
 if not qemu:
     print("missing qemu-riscv" + bits)

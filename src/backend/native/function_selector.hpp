@@ -483,7 +483,7 @@ protected:
     // Whether `piece` of a record travels in a whole view of a floating-point
     // register and its bytes in memory are `alignment` aligned, so that one
     // access of that view moves them.
-    [[nodiscard]] bool floating_piece(const ValuePiece& piece, unsigned alignment) const;
+    [[nodiscard]] virtual bool floating_piece(const ValuePiece& piece, unsigned alignment) const;
     // The bits of `piece` of a record at `address`, which is `alignment`
     // aligned: in a floating register for a floating piece, otherwise in a
     // general register.

@@ -2878,7 +2878,7 @@ void FunctionSelector::lower_aggregate_parameter(const mir::ManagedValue& item,
         if (floating_piece(piece, aligned)) {
             const auto part = new_floating(bits);
             capture_into(part, *facts_.unit(piece.location.reg));
-            store(part, Address::in_slot(slot, offset), bits / 8U);
+            store(part, Address::in_slot(slot, offset), bits / 8U, aligned);
             continue;
         }
         const auto part = incoming_piece(piece, bits, item.location);
@@ -2979,7 +2979,7 @@ Register FunctionSelector::load_transported(const Address& address, const ValueP
     if (!floating_piece(piece, alignment))
         return load_piece(address, piece.value_bits, alignment, false, piece.carrier_bits);
     const auto to = new_floating(piece.value_bits);
-    load_bytes(to, address, piece.value_bits / 8U, false, false);
+    load_bytes(to, address, piece.value_bits / 8U, false, false, alignment);
     return to;
 }
 
@@ -3524,7 +3524,7 @@ void FunctionSelector::lower_call(const mir::ManagedValue& item) {
             if (floating_piece(*piece, aligned)) {
                 const auto part = new_floating(piece->value_bits);
                 copy(part, hard_register(physical.id, piece->value_bits));
-                store(part, to, piece->value_bits / 8U);
+                store(part, to, piece->value_bits / 8U, aligned);
                 continue;
             }
             const auto part = new_register(word_bits_);

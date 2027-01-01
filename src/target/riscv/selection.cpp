@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/riscv/machine.hpp"
+#include "target/riscv/floating.hpp"
 
 #include "backend/native/jump_tables.hpp"
 #include "backend/native/tls.hpp"
@@ -34,8 +35,13 @@ private:
     native::RegisterFile register_file(const AbiEntry& abi) const override {
         return registers(subtarget_, options_, abi);
     }
-    bool lives_in_floating(hir::TypeId) const override { return false; }
-    bool lives_in_pair(hir::TypeId type) const override { return type_bits(hir_, type) == 2 * word_bits_; }
+    bool lives_in_floating(hir::TypeId type) const override {
+        return is_floating(hir_, type) && !software_float_width(target_.software_float_expansion(subtarget_, true),
+                                                                type_bits(hir_, type));
+    }
+    bool lives_in_pair(hir::TypeId type) const override {
+        return type_bits(hir_, type) == 2 * word_bits_ && !lives_in_floating(type);
+    }
     std::string_view unsupported_type(hir::TypeId type) const override {
         if (is_floating(hir_, type) && type_bits(hir_, type) != 80) return {};
         if (is_void(hir_, type) || native::interfaces::is_general_scalar(hir_, type) ||
@@ -45,8 +51,21 @@ private:
     void prepare(const hir::Function&) override {
         count_uses();
         find_fused_comparisons(true);
+        if (!floating_contraction(options_)) return;
+        for (const auto& v : source_->values) {
+            if (v.kind != K::Binary || (v.binary != B::Add && v.binary != B::Subtract) ||
+                !lives_in_floating(v.type)) continue;
+            for (auto id : v.operands) {
+                const auto& product = value(id);
+                if (product.kind == K::Binary && product.binary == B::Multiply && uses_[id.value] == 1 &&
+                    block_of(id) == block_of(v.id)) {
+                    fused_.insert(id.value);
+                    break;
+                }
+            }
+        }
     }
-    bool compared_type(hir::TypeId type) const override { return type_bits(hir_, type) <= word_bits_; }
+    bool compared_type(hir::TypeId type) const override { return !is_floating(hir_, type) && type_bits(hir_, type) <= word_bits_; }
     bool absorbed(Id id) const override { return fused_.contains(id.value); }
     Register zero() const { return native::hard_register(0, word_bits_); }
     Register temp() { return new_register(word_bits_); }
@@ -62,15 +81,58 @@ private:
             define(Op::Addiw, to, {from}, {0});
         else FunctionSelector::copy(to, from);
     }
-    void move(Register to, Register from) override { copy(to, from); }
+    void move(Register to, Register from) override {
+        const auto fp = floating_register(to);
+        if (fp == floating_register(from)) return copy(to, from);
+        const bool single = (fp ? to : from).mode.bits == 32;
+        define(fp ? (single ? Op::FmvWX : Op::FmvDX) : (single ? Op::FmvXW : Op::FmvXD), to, {from});
+    }
     void constant(Register to, std::uint64_t n) override {
         if (word_bits_ == 32) n = static_cast<std::uint32_t>(n);
         else if (word(to.mode.bits)) n = static_cast<std::uint64_t>(std::int32_t(n));
         define(Op::Constant, to, {}, {n});
     }
-    void floating_constant(Register to, std::uint64_t n) override { constant(to, n); }
-    void join_pair(Register, Register, Register) override { unsupported(location_, "floating registers"); }
-    void split_pair(Register, Register, Register) override { unsupported(location_, "floating registers"); }
+    void floating_constant(Register to, std::uint64_t n) override {
+        const bool single = to.mode.bits == 32;
+        if (single) n &= UINT32_MAX;
+        if (has("zfa")) {
+            for (unsigned i = 0; i < fli_values.size(); ++i) {
+                const double x = fli_value(i, single ? 's' : 'd');
+                const auto bits = single ? std::bit_cast<std::uint32_t>(static_cast<float>(x))
+                                         : std::bit_cast<std::uint64_t>(x);
+                if (bits != n) continue;
+                define(single ? Op::FliS : Op::FliD, to, {}, {i});
+                return;
+            }
+        }
+        if (!n && !single && word_bits_ == 32) {
+            define(Op::FcvtDW, to, {zero()});
+        } else if (single || (word_bits_ == 64 && fits(std::int64_t(n)))) {
+            move(to, n ? constant(to.mode.bits, n) : zero());
+        } else {
+            const auto base = temp();
+            define(Op::Address, base, {}).operands.emplace_back(
+                machine::LiteralPoolOperand{{n, 0, to.mode, false}, {}, 0, machine::LiteralPoolKind::Floating});
+            load_bytes(to, Address::at(base), 8, false, false);
+        }
+    }
+    std::optional<machine::StackSlotId> transfer_;
+    Address transfer_slot() {
+        if (!transfer_) transfer_ = temporary_slot(8, 8, "$transfer", location_);
+        return Address::in_slot(*transfer_);
+    }
+    void join_pair(Register to, Register low, Register high) override {
+        const auto slot = transfer_slot();
+        store(low, slot, 4);
+        store(high, advanced(slot, 4, 4), 4);
+        load_bytes(to, slot, 8, false, false);
+    }
+    void split_pair(Register low, Register high, Register from) override {
+        const auto slot = transfer_slot();
+        store(from, slot, 8);
+        load_bytes(low, slot, 4, false, false);
+        load_bytes(high, advanced(slot, 4, 4), 4, false, false);
+    }
     std::optional<Register> vector_piece(Register, const ValuePiece&) override { return {}; }
     void compose_vector(Register, const std::vector<std::pair<Register, const ValuePiece*>>&) override {
         unsupported(location_, "vectors");
@@ -310,6 +372,10 @@ private:
         boolean(bit, condition(id));
         const auto mask = calc(Op::Sub, zero(), bit);
         for (const auto& c : choices) {
+            if (floating_register(c.to)) {
+                define(Op::FloatSelect, c.to, {bit, c.truth, c.falsity});
+                continue;
+            }
             const auto delta = calc(Op::Xor, c.truth, c.falsity);
             const auto selected = calc(Op::And, delta, mask);
             define(Op::Xor, c.to, {selected, c.falsity});
@@ -408,14 +474,25 @@ private:
         i.operands.push_back(register_operand(a.base));
         i.operands.push_back(immediate_operand(static_cast<std::uint64_t>(a.offset), true));
     }
+    // load_bytes and store split unaligned floating accesses themselves.
+    bool floating_piece(const ValuePiece& piece, unsigned) const override {
+        return FunctionSelector::floating_piece(piece, 16);
+    }
     void load_bytes(Register to, const Address& a, unsigned bytes, bool sign, bool vol, unsigned alignment = 16) override {
         if (alignment < bytes) {
+            if (floating_register(to) && bytes * 8 > word_bits_) {
+                const auto low = load_piece(a, 32, alignment, vol);
+                const auto high = load_piece(advanced(a, 4, 4), 32, alignment, vol);
+                return join_pair(to, low, high);
+            }
             const auto raw = load_piece(a, bytes * 8, alignment, vol);
+            if (floating_register(to)) return move(to, raw);
             if (word(to.mode.bits) && bytes == 4) copy(to, raw);
             else copy(to, extend(raw, bytes * 8, sign, word_bits_));
             return;
         }
-        auto i = target(access(true, bytes, sign || bytes == word_bits_ / 8 || (bytes == 4 && word(to.mode.bits))));
+        auto i = target(floating_register(to) ? fp_access(true, bytes) :
+                        access(true, bytes, sign || bytes == word_bits_ / 8 || (bytes == 4 && word(to.mode.bits))));
         i.defs = {to};
         i.may_load = true;
         i.has_side_effects = vol;
@@ -423,8 +500,14 @@ private:
         emit(std::move(i));
     }
     void store(Register data, const Address& a, unsigned bytes, unsigned alignment = 16, bool vol = false) override {
-        if (alignment < bytes) return store_piece(data, a, bytes * 8, alignment, vol);
-        auto i = target(access(false, bytes));
+        if (alignment < bytes) {
+            const auto parts = split_bits(data);
+            const auto bits = bytes * 8 / static_cast<unsigned>(parts.size());
+            for (unsigned i = 0; i < parts.size(); ++i)
+                store_piece(parts[i], advanced(a, i * bits / 8, bits / 8), bits, alignment, vol);
+            return;
+        }
+        auto i = target(floating_register(data) ? fp_access(false, bytes) : access(false, bytes));
         i.uses = {data};
         i.operands = {register_operand(data)};
         i.may_store = true;
@@ -616,6 +699,98 @@ private:
         }
         copy(to, result);
     }
+    void floating_binary(const V& v) {
+        const auto left = v.operands[0], right = v.operands[1];
+        const auto to = reg(v.id);
+        auto a = reg(left), b = reg(right);
+        const bool s = a.mode.bits == 32;
+        if (mir::is_comparison(v.binary)) {
+            auto op = v.binary;
+            if (op == B::SignedGreater || op == B::SignedGreaterEqual) {
+                std::swap(a, b);
+                op = mir::swapped_comparison(op);
+            }
+            if (op == B::NotEqual) {
+                const auto equal = calc(s ? Op::FeqS : Op::FeqD, a, b);
+                define(Op::Xori, to, {equal}, {1});
+                return;
+            }
+            define(op == B::Equal ? (s ? Op::FeqS : Op::FeqD) : op == B::SignedLess ?
+                   (s ? Op::FltS : Op::FltD) : (s ? Op::FleS : Op::FleD), to, {a, b});
+            return;
+        }
+        for (const auto id : {left, right}) {
+            if (!absorbed(id)) continue;
+            const auto& product = value(id);
+            const auto op = v.binary == B::Add ? (s ? Op::FmaddS : Op::FmaddD) :
+                            id == left ? (s ? Op::FmsubS : Op::FmsubD) : (s ? Op::FnmsubS : Op::FnmsubD);
+            define(op, to, {reg(product.operands[0]), reg(product.operands[1]), id == left ? b : a});
+            return;
+        }
+        switch (v.binary) {
+        case B::Add: define(s ? Op::FaddS : Op::FaddD, to, {a, b}); return;
+        case B::Subtract: define(s ? Op::FsubS : Op::FsubD, to, {a, b}); return;
+        case B::Multiply: define(s ? Op::FmulS : Op::FmulD, to, {a, b}); return;
+        case B::SignedDivide: define(s ? Op::FdivS : Op::FdivD, to, {a, b}); return;
+        default: unsupported(v.location, "this floating-point operation");
+        }
+    }
+    void floating_cast(const V& v) {
+        using C = mir::CastOperation;
+        const auto id = v.operands.front();
+        const auto to = reg(v.id), from = reg(id);
+        if (v.cast == C::Reinterpret) return move(to, from);
+        if (v.cast == C::FloatExtend || v.cast == C::FloatTruncate) {
+            define(v.cast == C::FloatExtend ? Op::FcvtDS : Op::FcvtSD, to, {from});
+            return;
+        }
+        if (floating_register(to)) {
+            const bool sign = v.cast == C::SignedIntegerToFloat;
+            const bool s = to.mode.bits == 32;
+            const auto input = extend(from, bits_of(id), sign, 32);
+            const auto op = bits_of(id) == 64 ?
+                (sign ? (s ? Op::FcvtSL : Op::FcvtDL) : (s ? Op::FcvtSLu : Op::FcvtDLu)) :
+                (sign ? (s ? Op::FcvtSW : Op::FcvtDW) : (s ? Op::FcvtSWu : Op::FcvtDWu));
+            define(op, to, {input});
+        } else {
+            const bool sign = v.cast == C::FloatToSignedInteger;
+            const bool s = from.mode.bits == 32;
+            const auto op = to.mode.bits == 64 ?
+                (sign ? (s ? Op::FcvtLS : Op::FcvtLD) : (s ? Op::FcvtLuS : Op::FcvtLuD)) :
+                (sign ? (s ? Op::FcvtWS : Op::FcvtWD) : (s ? Op::FcvtWuS : Op::FcvtWuD));
+            define(op, to, {from});
+        }
+    }
+    void floating_intrinsic(const V& v) {
+        using I = mir::IntrinsicOperation;
+        const auto to = reg(v.id), x = reg(v.operands[0]);
+        const bool s = to.mode.bits == 32;
+        if (v.intrinsic == I::Sqrt) {
+            define(s ? Op::FsqrtS : Op::FsqrtD, to, {x});
+            return;
+        }
+        if (v.intrinsic == I::Fabs) {
+            define(s ? Op::FsgnjxS : Op::FsgnjxD, to, {x, x});
+            return;
+        }
+        const auto y = reg(v.operands[1]);
+        if (v.intrinsic == I::Copysign) {
+            define(s ? Op::FsgnjS : Op::FsgnjD, to, {x, y});
+            return;
+        }
+        const bool minimum = v.intrinsic == I::Fmin;
+        if (options_.finite_math_only && !options_.signed_zeros) {
+            define(minimum ? (s ? Op::FminS : Op::FminD) : (s ? Op::FmaxS : Op::FmaxD), to, {x, y});
+            return;
+        }
+        // Choose y for an unordered x or a strict improvement. Ties
+        // (including opposite zeros) keep the first operand's bits.
+        const auto kind = compute(s ? Op::FclassS : Op::FclassD, word_bits_, {x});
+        const auto nan = unary(Op::Srli, kind, 8);
+        const auto better = calc(s ? Op::FltS : Op::FltD, minimum ? y : x, minimum ? x : y);
+        const auto take = calc(Op::Or, nan, better);
+        define(Op::FloatSelect, to, {take, y, x});
+    }
     void lower_operation(const V& v) override {
         using C = mir::CastOperation;
         using I = mir::IntrinsicOperation;
@@ -628,6 +803,7 @@ private:
         case K::Cast: {
             const auto id = v.operands.front();
             const auto to = reg(v.id);
+            if (floating_register(to) || floating_register(reg(id))) return floating_cast(v);
             if (v.cast == C::SignExtend || v.cast == C::ZeroExtend)
                 copy(to, extend(reg(id), bits_of(id), v.cast == C::SignExtend, bits_of(v.id)));
             else copy(to, reg(id));
@@ -636,18 +812,32 @@ private:
         case K::Unary: {
             const auto a = reg(v.operands.front());
             const auto to = reg(v.id);
+            if (floating_register(a)) {
+                const bool s = a.mode.bits == 32;
+                if (v.unary == mir::UnaryOperation::Negate) define(s ? Op::FsgnjnS : Op::FsgnjnD, to, {a, a});
+                else {
+                    const auto z = new_floating(a.mode.bits);
+                    floating_constant(z, 0);
+                    define(s ? Op::FeqS : Op::FeqD, to, {a, z});
+                }
+                return;
+            }
             if (v.unary == mir::UnaryOperation::Negate) define(word(to.mode.bits) ? Op::Subw : Op::Sub, to, {zero(),a});
             else if (v.unary == mir::UnaryOperation::IsZero) boolean(to, comparison(v));
             else define(Op::Xori, to, {a}, {UINT64_MAX});
             return;
         }
-        case K::Binary: return binary(v);
+        case K::Binary:
+            if (lives_in_floating(value(v.operands.front()).type)) return floating_binary(v);
+            return binary(v);
         case K::Select: return choose(v.operands[0], {{reg(v.id), reg(v.operands[1]), reg(v.operands[2])}});
         case K::Intrinsic:
             switch (v.intrinsic) {
             case I::Trap: case I::Unreachable: case I::Assume: return;
             case I::MachineNop: emit(target(Op::Nop)).has_side_effects = true; return;
             case I::Expect: return copy(reg(v.id), reg(v.operands[0]));
+            case I::Sqrt: case I::Fabs: case I::Copysign: case I::Fmin: case I::Fmax:
+                return floating_intrinsic(v);
             case I::Clz: return clz(reg(v.id), reg(v.operands[0]), bits_of(v.operands[0]));
             case I::Bswap: return bswap(reg(v.id), reg(v.operands[0]), bits_of(v.operands[0]));
             default: return unsupported(v.location, "this intrinsic");

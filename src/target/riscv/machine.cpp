@@ -58,6 +58,15 @@ native::RegisterFile registers(const Subtarget& cpu, const CompilerOptions& opti
         if (i < 8 || (i >= 10 && i <= 17) || i >= 28) tails.insert(i);
     }
     file.class_rules.push_back({machine::VirtualRegisterClass::Integer, 1, bits, 0});
+    if (cpu.has_feature("f")) {
+        const std::uint16_t width = cpu.has_feature("d") ? 64 : 32;
+        auto& fprs = file.classes.emplace_back();
+        for (unsigned i = 32; i < 64; ++i) {
+            file.units[i].bits = width;
+            fprs.order.push_back({static_cast<std::uint16_t>(i)});
+        }
+        file.class_rules.push_back({machine::VirtualRegisterClass::Floating, 32, width, 1});
+    }
     return file;
 }
 
@@ -70,7 +79,7 @@ static native::TargetFacts make_facts(unsigned bits, bool embedded) {
         .cell_registers = {"x10","x11","x12","x13","x14","x15"},
         .unit = unit,
         .floating = [](unsigned id) { return id >= 32; },
-        .transports = [](unsigned id) { return id >= 5 && id < 32; },
+        .transports = [](unsigned id) { return id >= 5 && id < 64; },
         .dwarf_register = [](unsigned id) { return id; },
         .needs_symbol_quotes = [](std::string_view name) { return name.find('@') != name.npos; },
         .data_directives = {".byte", ".short", ".long", ".quad"},

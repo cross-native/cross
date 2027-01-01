@@ -2940,8 +2940,12 @@ bool expand_wide_integers(ManagedFunction& function, hir::Module& hir_module,
     if (selected == 32)
         changed |= WideIntegerExpansion(function, hir_module, subtarget, diagnostics, 32, options)
                        .invariant_divisions();
-    for (unsigned half = 64; half >= selected; half /= 2)
-        changed |= WideIntegerExpansion(function, hir_module, subtarget, diagnostics, half, options, split_floating).run();
+    const auto expansion = subtarget.target().software_float_expansion;
+    for (unsigned half = 64; half >= selected; half /= 2) {
+        // Splitting a software quad must leave native doubles intact.
+        const bool split = split_floating && (!expansion || software_float_width(expansion(subtarget, true), half * 2));
+        changed |= WideIntegerExpansion(function, hir_module, subtarget, diagnostics, half, options, split).run();
+    }
     return changed;
 }
 

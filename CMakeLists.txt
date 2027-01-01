@@ -20558,6 +20558,10 @@ if(BUILD_TESTING)
                     ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
                         ${bits} x "-${level} -fcheck-machine-writes")
             endforeach()
+            cross_target_tests(cross_floating_rv${bits} "${CMAKE_SOURCE_DIR}/test/target/riscv/floating.py"
+                ARCHS riscv LABELS check.runtime backend.native feature.floating feature.abi isa.rv${bits}gc
+                SKIP_RETURN_CODE 77
+                ARGS "$<TARGET_FILE:cross_cc>" "$<TARGET_FILE:cross_as>" "$<TARGET_FILE:cross_ld>" "${bits}")
             cross_target_tests(cross_codegen_rv${bits} "${CMAKE_SOURCE_DIR}/test/target/riscv/codegen.py"
                 ARCHS riscv LABELS backend.native feature.integer feature.frame feature.debug SKIP_RETURN_CODE 77
                 ARGS "$<TARGET_FILE:cross_cc>" "$<TARGET_FILE:cross_as>" "$<TARGET_FILE:cross_ld>" "${bits}")

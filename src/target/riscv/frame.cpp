@@ -82,7 +82,14 @@ bool frame(native::FunctionLowering& lowering, bool& scratch) {
     }
     layout.local_size = machine::place_frame_slots(f, locals, outgoing);
     const auto pad = p.body_alignment - p.entry_alignment;
-    const auto total = std::uint64_t(layout.local_size) + pad + (home ? home->size : 0) + saves.size() * (bits / 8);
+    // Lay out the saved views below the integer variadic home. FLEN
+    // can differ from both XLEN and the width preserved by the ABI.
+    unsigned saved = home ? home->size : 0;
+    for (auto* slot : saves) {
+        saved = aligned(saved + slot->size, slot->alignment);
+        slot->frame_offset = -static_cast<int>(saved);
+    }
+    const auto total = std::uint64_t(layout.local_size) + pad + saved;
     if (total + p.entry_alignment > INT32_MAX) return error("RISC-V frame exceeds signed 32-bit offsets");
     const auto size = aligned(static_cast<unsigned>(total), p.entry_alignment);
     p.target_stack_effects = pad != 0;
@@ -116,8 +123,7 @@ bool frame(native::FunctionLowering& lowering, bool& scratch) {
         pair(e, exit, !fits(size));
     }
     for (auto* slot : saves) {
-        top -= bits / 8;
-        const auto offset = static_cast<int>(top);
+        const auto offset = static_cast<int>(size) + *slot->frame_offset;
         slot->frame_offset = offset;
         machine::FrameEffect e;
         e.base = stack;
@@ -185,12 +191,15 @@ private:
         if (i.defs.empty() || i.uses.empty()) {
             const bool load = !i.defs.empty();
             const auto r = load ? i.defs.front() : i.uses.front();
-            i.opcode = access(load, (r.mode.bits + 7) / 8);
+            i.opcode = r.id >= 32 ? fp_access(load, r.mode.bits / 8) : access(load, (r.mode.bits + 7) / 8);
             if (!load) i.operands.insert(i.operands.begin(), register_operand(r));
             frame_access(i);
         } else if (i.defs.front().id == i.uses.front().id) {
             debug_anchor();
             keep_ = false;
+        } else if (i.defs.front().id >= 32) {
+            i.opcode = i.defs.front().mode.bits == 32 ? Opcode::FmvS : Opcode::FmvD;
+            i.operands = {register_operand(i.uses.front())};
         } else {
             i.opcode = Opcode::Addi;
             i.operands = {register_operand(i.uses.front()), imm(0)};
@@ -231,44 +240,8 @@ private:
 
 } // namespace
 
-bool allocate(native::FunctionLowering& lowering, const native::AllocationPolicy& policy) {
-    auto& selected = lowering.selected;
-    auto& f = selected.function;
-    auto& file = lowering.file;
-    auto busy = file.reserved;
-    machine::for_each_instruction(f, [&](const auto& i) {
-        for (const auto* list : {&i.defs, &i.uses}) for (const auto r : *list)
-            if (r.kind == machine::RegisterKind::Physical) busy.insert(r.id);
-    });
-    if (f.frame.dynamic_stack || f.frame.cfa_anchor_register) {
-        unsigned id = fp;
-        while (id < 32 && (busy.contains(id) || !lowering.own.preserved_bits[id])) ++id;
-        if (id == 32) {
-            lowering.diagnostics.error(f.location, "no available RISC-V frame pointer");
-            return false;
-        }
-        f.frame.cfa_anchor_register = machine::PhysicalRegisterId{id};
-        file.reserved.insert(id);
-    }
-    auto original = selected;
-    for (;;) {
-        if (!native::allocate_registers(f, file, lowering.own, policy, lowering.diagnostics).valid) return false;
-        bool scratch{};
-        if (!frame(lowering, scratch)) return false;
-        if (!scratch || f.expansion_registers) break;
-        unsigned id = 5;
-        while (id < 32 && (busy.contains(id) || lowering.own.preserved_bits[id])) ++id;
-        if (id == 32) {
-            lowering.diagnostics.error(f.location, "no temporary for a large RISC-V frame");
-            return false;
-        }
-        selected = std::move(original);
-        file.reserved.insert(id);
-        file.home_address = id;
-        f.expansion_registers.emplace().front().value = id;
-    }
-    lowering.printer.print(native::MachinePoint::Allocation, f);
-    return true;
+bool plan_frame(native::FunctionLowering& lowering, bool& scratch) {
+    return frame(lowering, scratch);
 }
 
 void final_words(machine::Function& f, const native::TargetFacts& facts, bool debug, Diagnostics& d) {

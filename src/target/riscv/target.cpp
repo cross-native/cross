@@ -43,7 +43,9 @@ const SubtargetTable extensions{
 #undef RV_FEATURE
     },
     {{"load", 1, 64, true}, {"mul", 1, 64, true}, {"div-min", 1, 128, true}, {"div-max", 1, 128, true}},
-    {}, {{"x", "e", 32, "ilp32e"}}
+    {}, {{"x", "e", 32, "ilp32e"}, {"auto", "e", 32, "ilp32e"},
+         {"auto", "d", 32, "ilp32d"}, {"auto", "d", 64, "lp64d"},
+         {"auto", "f", 32, "ilp32f"}, {"auto", "f", 64, "lp64f"}}
 };
 
 std::optional<unsigned> reg_number(std::string_view name) {
@@ -141,8 +143,11 @@ TargetInfo make_target() {
     t.supports_manual_variadic_parameters = true;
     t.supports_manual_tail_outputs = true;
     t.select_vector = [](const Subtarget&, unsigned, unsigned, bool) { return false; };
-    t.software_float_expansion = [](const Subtarget&, bool native) {
-        return native ? SoftwareFloatExpansion::Binary32_64_128 : SoftwareFloatExpansion::None;
+    t.software_float_expansion = [](const Subtarget& cpu, bool native) {
+        if (!native) return SoftwareFloatExpansion::None;
+        if (cpu.has_feature("d")) return SoftwareFloatExpansion::Binary128;
+        if (cpu.has_feature("f")) return SoftwareFloatExpansion::Binary64_128;
+        return SoftwareFloatExpansion::Binary32_64_128;
     };
     t.selected_integer_bits = [](const Subtarget& cpu) { return cpu.abi_info().address_bits; };
     t.cost_model.integer_register_bits = t.selected_integer_bits;

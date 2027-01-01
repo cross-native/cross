@@ -2533,7 +2533,7 @@ compute `(f32)*p * 0.25f32` from an `i8` and a store compute
 Use a little-endian `riscv32-*` or `riscv64-*` triple. The ELF profiles
 are `riscv32-elf`, `riscv64-elf`, `riscv32-linux` and `riscv64-linux`.
 The defaults are RV32IMAC or RV64IMAFDC with Zicsr and Zifencei.
-`cc` emits assembly and ELF objects for integer code. The width of an
+`cc` emits assembly and ELF objects for integer and floating-point code. The width of an
 integer register follows the triple. The compiler uses the M extension
 for division and either M or Zmmul for multiplication. It can use Zba,
 Zbb and Zbs instructions where enabled. For example, inspect the
@@ -2556,12 +2556,15 @@ The CPU models include `hazard3`, `sifive-u74`, `sifive-p550`,
 mode. A feature in a profile does not guarantee an instruction form.
 The table covers scalar instructions. It has no vector forms.
 
-The default ABI `x` uses the integer convention for the selected width.
+The default ABI follows the selected extensions. D selects `ilp32d` or
+`lp64d`, F alone selects `ilp32f` or `lp64f`, and E selects `ilp32e`.
+Otherwise the compiler uses the integer convention for the selected
+width. An explicit `-mabi=x` selects that integer convention too.
 The C models `ilp32` and `lp64` pass up to eight words in x10 through
 x17, with the remainder on the stack. Results start at x10. A value
 of two words can occupy the last register and the first stack slot.
 Larger integer-convention values travel indirectly. The stack alignment
-is 16 bytes. On RV32E the default `x` selects `ilp32e` with x10
+is 16 bytes. On RV32E `x` selects `ilp32e` with x10
 through x15 and four-byte alignment. Select that convention explicitly
 with `-march=rv32e -mabi=ilp32e`.
 
@@ -2581,13 +2584,17 @@ registers of the selected width. In a naked function `$::_ret()`
 returns through x1. Declare any scratch registers with `clobber` as
 usual. A naked function cannot require storage on the stack.
 
-The compiler implements `f32`, `f64` and `f128` in software. The integer
-conventions carry floating-point values as bit patterns, including
-unnamed arguments and record members. Selecting F or D in `-march`
-does not change the calling convention or enable hardware arithmetic.
+F enables hardware `f32` arithmetic and D adds `f64`. Other formats,
+including `f128`, use software. F registers hold NaN-boxed single
+values when D is present. Arithmetic rounds to nearest, ties to even.
+Conversions to integers truncate toward zero. As elsewhere, a finite
+result outside the integer range is undefined. The compiler can fuse
+multiply-add operations when contraction is enabled and use Zfa to
+materialize floating-point constants.
 
-Hardware floating-point conventions are available for layout queries
-and assembly only. The suffixes `f` and `d` select
+Integer conventions carry floating-point values as bit patterns even
+when arithmetic uses floating-point registers. For the hardware
+conventions, the suffixes `f` and `d` select
 `ilp32f`, `ilp32d`, `lp64f` and `lp64d`. Named arguments and results use
 f10 through f17 and f10 through f11 respectively for eligible values
 up to 32 or 64 bits per floating-point member. A record of at most

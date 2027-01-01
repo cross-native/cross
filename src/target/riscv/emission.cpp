@@ -1,12 +1,14 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/riscv/emission.hpp"
+#include "target/riscv/floating.hpp"
 
 #include "backend/native/function_emitter.hpp"
 #include "target/riscv/machine.hpp"
 
 #include <algorithm>
 #include <bit>
+#include <charconv>
 
 namespace cross::riscv {
 namespace {
@@ -31,6 +33,7 @@ private:
         if (name == "call" || name == "jalr") writes.insert(ra);
         else if (name == "tail") writes.insert(6);
         else if (space != text.npos && name != "sb" && name != "sh" && name != "sw" && name != "sd" &&
+                 name != "fsw" && name != "fsd" &&
                  name != "beq" && name != "bne" && name != "blt" && name != "bge" && name != "bltu" &&
                  name != "bgeu" && name != "jr" && name != "j") {
             const auto dest = text.substr(space + 1, text.find(',') - space - 1);
@@ -39,6 +42,7 @@ private:
         return writes;
     }
     std::string operand(const machine::Operand& arg) {
+        if (std::holds_alternative<machine::LiteralPoolOperand>(arg)) return literal(arg);
         if (auto r = std::get_if<machine::RegisterOperand>(&arg)) return reg_name(r->value.id);
         if (auto n = std::get_if<machine::ImmediateOperand>(&arg)) return std::to_string(std::int64_t(n->value));
         return branch_target(arg);
@@ -219,6 +223,29 @@ private:
         case Opcode::SoftMultiply: case Opcode::SoftDivide: software(i); return;
         case Opcode::Fence: line("fence rw,rw"); return;
         case Opcode::Atomic: atomic(i); return;
+        case Opcode::FloatSelect: {
+            const auto done = label();
+            const std::string move = i.defs.front().mode.bits == 32 ? "fmv.s " : "fmv.d ";
+            if (dest() == arg(1)) {
+                line("bne " + arg(0) + ",zero," + done);
+                line(move + dest() + "," + arg(2));
+            } else {
+                if (dest() != arg(2)) line(move + dest() + "," + arg(2));
+                line("beq " + arg(0) + ",zero," + done);
+                line(move + dest() + "," + arg(1));
+            }
+            place(done);
+            return;
+        }
+        case Opcode::FliS: case Opcode::FliD: {
+            const auto index = static_cast<unsigned>(immediate_at(i, 0));
+            char buffer[32];
+            const auto result = std::to_chars(buffer, buffer + sizeof(buffer), fli_values[index]);
+            const auto value = index == 1 ? "min" : index == 30 ? "inf" : index == 31 ? "nan" :
+                               std::string(buffer, result.ptr);
+            line(text + " " + dest() + "," + value);
+            return;
+        }
         case Opcode::Constant: line("li " + dest() + "," + arg(0)); return;
         case Opcode::Address: address(dest(), arg(0)); return;
         case Opcode::LocalTLS:
@@ -264,6 +291,21 @@ private:
         } else {
             text += " " + dest();
             for (const auto& a : i.operands) text += "," + operand(a);
+            switch (op) {
+            case Opcode::FcvtWS: case Opcode::FcvtWuS: case Opcode::FcvtLS: case Opcode::FcvtLuS:
+            case Opcode::FcvtWD: case Opcode::FcvtWuD: case Opcode::FcvtLD: case Opcode::FcvtLuD:
+                text += ",rtz";
+                break;
+            case Opcode::FaddS: case Opcode::FsubS: case Opcode::FmulS: case Opcode::FdivS: case Opcode::FsqrtS:
+            case Opcode::FaddD: case Opcode::FsubD: case Opcode::FmulD: case Opcode::FdivD: case Opcode::FsqrtD:
+            case Opcode::FmaddS: case Opcode::FmsubS: case Opcode::FnmsubS:
+            case Opcode::FmaddD: case Opcode::FmsubD: case Opcode::FnmsubD:
+            case Opcode::FcvtSW: case Opcode::FcvtSWu: case Opcode::FcvtSL: case Opcode::FcvtSLu:
+            case Opcode::FcvtDL: case Opcode::FcvtDLu: case Opcode::FcvtSD:
+                text += ",rne";
+                break;
+            default: break;
+            }
             line(text);
         }
     }
@@ -291,7 +333,8 @@ private:
                 r = tmp;
                 offset = 0;
             }
-            const auto op = access(e.operation == F::Restore, t.reg.mode.bits / 8);
+            const auto op = t.reg.id >= 32 ? fp_access(e.operation == F::Restore, t.reg.mode.bits / 8) :
+                                             access(e.operation == F::Restore, t.reg.mode.bits / 8);
             line(std::string(mnemonic(op)) + " " + reg_name(t.reg.id) + "," + std::to_string(offset) + "(" + r + ")");
         }
     }

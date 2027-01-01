@@ -39,8 +39,10 @@ public:
                       Diagnostics& diagnostics) const override {
         if (options.position_independent) diagnostics.command_error("RISC-V PIC code generation is unsupported");
         const auto unsupported = [](const AbiEntry& abi, const Subtarget& processor) -> std::string_view {
-            if (abi.elf_abi_tag == "single" || abi.elf_abi_tag == "double")
-                return "RISC-V hardware floating-point ABIs are unsupported";
+            if (abi.elf_abi_tag == "single" && !processor.has_feature("f"))
+                return "the single-float ABI requires the F extension";
+            if (abi.elf_abi_tag == "double" && !processor.has_feature("d"))
+                return "the double-float ABI requires the D extension";
             if (processor.has_feature("e") && abi.elf_abi_tag != "embedded")
                 return "the reduced RISC-V register set requires the ilp32e ABI";
             return {};
@@ -89,6 +91,47 @@ private:
         native::place_implicit_defs(f, policy.is_phi);
         if (!allocate(lowering, policy)) return {};
         return lowering.module.address_bits;
+    }
+
+    bool allocate(native::FunctionLowering& lowering, const native::AllocationPolicy& policy) const {
+        auto& selected = lowering.selected;
+        auto& f = selected.function;
+        auto& file = lowering.file;
+        auto busy = file.reserved;
+        machine::for_each_instruction(f, [&](const auto& i) {
+            for (const auto* list : {&i.defs, &i.uses}) for (const auto r : *list)
+                if (r.kind == machine::RegisterKind::Physical) busy.insert(r.id);
+        });
+        if (f.frame.dynamic_stack || f.frame.cfa_anchor_register) {
+            unsigned id = fp;
+            while (id < 32 && (busy.contains(id) || !lowering.own.preserved_bits[id])) ++id;
+            if (id == 32) {
+                lowering.diagnostics.error(f.location, "no available RISC-V frame pointer");
+                return false;
+            }
+            f.frame.cfa_anchor_register = machine::PhysicalRegisterId{id};
+            file.reserved.insert(id);
+        }
+        auto original = selected;
+        for (;;) {
+            if (!native::allocate_registers(f, file, lowering.own, policy, lowering.diagnostics).valid) return false;
+            reserve_exchange_slot(f, file, lowering.own);
+            bool scratch{};
+            if (!plan_frame(lowering, scratch)) return false;
+            if (!scratch || f.expansion_registers) break;
+            unsigned id = 5;
+            while (id < 32 && (busy.contains(id) || lowering.own.preserved_bits[id])) ++id;
+            if (id == 32) {
+                lowering.diagnostics.error(f.location, "no temporary for a large RISC-V frame");
+                return false;
+            }
+            selected = std::move(original);
+            file.reserved.insert(id);
+            file.home_address = id;
+            f.expansion_registers.emplace().front().value = id;
+        }
+        lowering.printer.print(native::MachinePoint::Allocation, f);
+        return true;
     }
 
     bool finalize_machine(machine::Module& module, const hir::Module& hir_module,

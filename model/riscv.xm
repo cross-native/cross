@@ -112,7 +112,7 @@ abi "ilp32" {
 abi "rvx32" {
     architecture = "riscv";
     inherits = "ilp32";
-    aliases = ["x"];
+    aliases = ["x", "auto"];
     private_carrier_bits = 32;
 }
 
@@ -341,7 +341,7 @@ abi "lp64" {
 abi "rvx64" {
     architecture = "riscv";
     inherits = "lp64";
-    aliases = ["x"];
+    aliases = ["x", "auto"];
     private_carrier_bits = 64;
 }
 
@@ -527,7 +527,7 @@ cpu "rva23" { architecture = "riscv"; address_bits = 64; inherits = "rva23u64"; 
 profile "riscv32-elf" {
     target = "riscv32-unknown-elf";
     default_for = ["riscv32-*"];
-    abi = "x";
+    abi = "auto";
     mangling = "cross";
     m.arch = "generic-rv32";
 }
@@ -535,7 +535,7 @@ profile "riscv32-elf" {
 profile "riscv32-linux" {
     target = "riscv32-unknown-linux-gnu";
     default_for = ["riscv32-*-linux*", "riscv32-linux*"];
-    abi = "x";
+    abi = "auto";
     mangling = "cross";
     m.arch = "generic-rv32";
 }
@@ -543,7 +543,7 @@ profile "riscv32-linux" {
 profile "riscv64-elf" {
     target = "riscv64-unknown-elf";
     default_for = ["riscv64-*"];
-    abi = "x";
+    abi = "auto";
     mangling = "cross";
     m.arch = "generic-rv64";
 }
@@ -551,7 +551,7 @@ profile "riscv64-elf" {
 profile "riscv64-linux" {
     target = "riscv64-unknown-linux-gnu";
     default_for = ["riscv64-*-linux*", "riscv64-linux*"];
-    abi = "x";
+    abi = "auto";
     mangling = "cross";
     m.arch = "generic-rv64";
 }

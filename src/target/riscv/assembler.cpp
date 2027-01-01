@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/riscv/assembler.hpp"
+#include "target/riscv/floating.hpp"
 
 #include "assembler/assembler.hpp"
 #include "model/model.hpp"
@@ -78,10 +79,7 @@ std::optional<unsigned> fp_immediate(const std::string& s, char format) {
     char* end{};
     const auto value = std::strtod(s.c_str(), &end);
     if (*end || end == s.c_str()) return {};
-    const double constants[] = {-1, format == 'h' ? 0x1p-14 : format == 's' ? 0x1p-126 : 0x1p-1022,
-        0x1p-16, 0x1p-15, 0x1p-8, 0x1p-7, .0625, .125, .25, .3125, .375, .4375, .5, .625,
-        .75, .875, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 8, 16, 128, 256, 32768, 65536};
-    for (unsigned i = 0; i < 30; ++i) if (constants[i] == value) return i;
+    for (unsigned i = 0; i < 30; ++i) if (fli_value(i, format) == value) return i;
     return {};
 }
 
