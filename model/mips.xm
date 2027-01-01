@@ -1669,6 +1669,7 @@ cpu "rsp" {
                 "fpu-transfer-interlocks", "unaligned-access"];
     issue_width = 2;
     in_order = true;
+    function_alignment = 8;
     schedule = ["pipe.alu=1", "pipe.branch=1", "pipe.memory=1", "pipe.sync=1",
                 "pipe.lzc=1", "pipe.eret=1", "pipe.sa=1", "pipe.cop0=1",
                 "pipe.cop1=1", "pipe.cop2=2", "pipe.move1=1", "pipe.move2=1",

@@ -818,7 +818,7 @@ if(BUILD_TESTING)
         cross_target_tests(cross_rsp_schedule "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/rsp_schedule.py"
             ARCHS mips
             LABELS feature.model feature.optimization feature.delay_slots feature.codegen isa.rsp check.compile
-            ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as>)
+            ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_SOURCE_DIR}/model/rsp.ld")
         cross_target_tests(cross_rsp_contract "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/rsp_contract.py"
             ARCHS mips
             LABELS feature.codegen feature.linker feature.abi isa.rsp check.compile

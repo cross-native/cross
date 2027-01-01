@@ -113,7 +113,8 @@ std::vector<SharedMaskedInduction> find_shared_masked_inductions(
 
 std::optional<UnrollLoopPattern> find_unrollable_loop(
     const ManagedFunction& function, const hir::Module& hir_module,
-    const CanonicalLoop& loop, const std::vector<std::optional<BlockId>>& definitions) {
+    const CanonicalLoop& loop, const std::vector<std::optional<BlockId>>& definitions,
+    const TargetInfo* vector_target) {
     if (loop.blocks.size() < 2 ||
         std::any_of(function.labels.begin(), function.labels.end(),
                     [&](const ManagedLabel& label) {
@@ -275,8 +276,19 @@ std::optional<UnrollLoopPattern> find_unrollable_loop(
         const bool ordinary_store =
             !value.is_volatile_access &&
             value.kind == ValueKind::PointerStore;
+        // A register operation can update shared state such as a
+        // carry flag. Clone it on the effect chain in iteration order.
+        const auto vector_op = [&] {
+            if (!vector_target || value.kind != ValueKind::MachineInstruction ||
+                !vector_type(hir_module, value.type)) return false;
+            const auto& form = instruction_form(*vector_target, value.instruction_form);
+            return !form.volatile_effect && !form.privileged &&
+                form.control == InstructionControlEffect::None && !form.stack_delta &&
+                !form.ordered_stack_delta && !form.ordered_stack_reset &&
+                std::ranges::none_of(form.operands, &InstructionOperandEntry::allow_memory);
+        };
         if ((is_effectful_value(value) &&
-             !ordinary_read && !ordinary_store) ||
+             !ordinary_read && !ordinary_store && !vector_op()) ||
             value.kind == ValueKind::Phi ||
             value.kind == ValueKind::Parameter ||
             value.kind == ValueKind::VariadicState ||
@@ -1368,6 +1380,14 @@ void unroll_loops(ManagedFunction& function,
     if (options.unroll_factor < 2 || loops.empty()) return;
     const bool native_vectors =
         preferred_vector_bits(subtarget, options, false, 32) != 0;
+    unsigned load_latency = 0;
+    if (const auto describe = subtarget.target().cost_model.register_pressure;
+        describe && subtarget.in_order() && subtarget.issue_width() > 1 && !subtarget.schedule().empty() &&
+        std::ranges::any_of(function.values, [](const auto& v) { return v.kind == ValueKind::MachineInstruction; })) {
+        const auto regs = describe(subtarget, options, loop_register_query(function, hir_module, subtarget, options));
+        if (regs.floating.vector_bits && regs.floating.loop_load_interlock)
+            load_latency = 1 + regs.floating.loop_load_interlock;
+    }
     std::vector<CompletePeel> remainders;
     bool fold_exits = false;
     const auto initial_blocks = function.blocks.size();
@@ -1380,7 +1400,8 @@ void unroll_loops(ManagedFunction& function,
     for (const auto& loop : loops) {
         if (function.blocks[loop.header.value].copies_priced) continue;
         const auto pattern =
-            find_unrollable_loop(function, hir_module, loop, definitions);
+            find_unrollable_loop(function, hir_module, loop, definitions,
+                                 load_latency ? &subtarget.target() : nullptr);
         if (!pattern || pattern->body_values.empty() || pattern->body_values.size() > 48) continue;
         if (!counts.empty() && std::max(counts[pattern->body.value].executions,
                                         counts[loop.preheader.value].executions) < growth_threshold) continue;
@@ -1390,9 +1411,38 @@ void unroll_loops(ManagedFunction& function,
         std::optional<DominatorTree> updated;
         if (function.blocks.size() != initial_blocks) updated.emplace(function);
         const auto inner = forest.innermost_loop(loop.header);
-        const auto price = price_unroll(function, hir_module, subtarget, options, *pattern, counts,
+        auto price = price_unroll(function, hir_module, subtarget, options, *pattern, counts,
                                         updated ? *updated : dom, inner && forest.loops()[*inner].parent);
         unsigned factor = options.unroll_factor;
+        if (load_latency) {
+            // Measure the longest vector path from an independent load
+            // to a store. A carried value supplies no extra parallelism.
+            std::unordered_map<std::uint32_t, unsigned> ready;
+            unsigned memory = 0, arithmetic = 0;
+            for (const auto id : pattern->body_values) {
+                const auto& v = function.values[id.value];
+                unsigned start = 0;
+                for (auto input : v.operands)
+                    if (auto it = ready.find(input.value); it != ready.end())
+                        start = std::max(start, it->second);
+                if (ordinary_load_kind(v.kind) && vector_type(hir_module, v.type)) {
+                    ready[id.value] = load_latency;
+                    ++memory;
+                } else if (v.kind == ValueKind::MachineInstruction && vector_type(hir_module, v.type)) {
+                    if (start) ready[id.value] = start + subtarget.latency(
+                        subtarget.target().form_instructions.at(v.instruction_form.value));
+                    ++arithmetic;
+                } else if (v.kind == ValueKind::PointerStore && start) {
+                    ++memory;
+                    price.chain = std::max(price.chain, start + 1);
+                }
+            }
+            if (arithmetic && price.chain) {
+                price.interval = std::max({memory, arithmetic, (price.body + price.issue - 1) / price.issue});
+                const auto needed = (price.chain + price.interval - 1) / price.interval;
+                factor = std::min(factor, std::bit_ceil(needed));
+            } else price.chain = 0;
+        }
         // A source vector wider than a native instruction already supplies
         // independent groups of lanes in each iteration. Count those groups
         // toward the interleave factor before cloning the loop and its tail.

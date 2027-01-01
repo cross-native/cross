@@ -196,7 +196,15 @@ RegisterPressureModel register_pressure(
     }
     auto& floating = result.floating;
     floating.register_class = "floating";
-    if (subtarget.has_feature(Feature::HardFloat)) {
+    if (subtarget.has_feature(Feature::Rsp)) {
+        floating.register_bits = floating.vector_bits = 128;
+        floating.registers.assign(mips::rsp_names.begin(), mips::rsp_names.end());
+        if (options.optimize_for == OptimizationGoal::Speed && options.register_allocation &&
+            options.schedule_insns) {
+            const auto load = subtarget.instruction_cost(*find_instruction_cost(subtarget.target(), "lqv"));
+            if (load.latency > load.issue) floating.loop_load_interlock = load.latency - load.issue;
+        }
+    } else if (subtarget.has_feature(Feature::HardFloat)) {
         const bool fp64 = subtarget.has_feature(Feature::Fp64);
         const bool paired = !fp64 &&
                            !subtarget.has_feature(Feature::SingleFloat);
@@ -519,6 +527,8 @@ std::vector<InstructionCostId> vector_operation(const Subtarget& cpu, const Vect
 // Release 6, and a halfword two byte accesses with a shift.
 unsigned memory_access_instructions(const Subtarget& subtarget, const CompilerOptions&,
                                     const MemoryAccessCostQuery& query) {
+    if (query.vector && query.bytes == 16 && subtarget.has_feature(mips::Feature::Rsp))
+        return query.alignment >= 16 ? 1U : 2U;
     if (query.vector && query.bytes == 16 && mmi_vectors(subtarget)) {
         if (query.alignment >= 16) return 1;
         return (query.alignment >= 8 ? 2U : 4U) + (query.store ? 3U : 1U);

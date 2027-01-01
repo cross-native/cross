@@ -29,7 +29,8 @@ struct UnrollLoopPattern {
 
 std::optional<UnrollLoopPattern> find_unrollable_loop(
     const ManagedFunction& function, const hir::Module& hir_module,
-    const CanonicalLoop& loop, const std::vector<std::optional<BlockId>>& definitions);
+    const CanonicalLoop& loop, const std::vector<std::optional<BlockId>>& definitions,
+    const TargetInfo* vector_target = nullptr);
 
 bool ordinary_load_kind(ValueKind kind);
 
@@ -49,6 +50,8 @@ struct UnrollPrice {
     unsigned ordered_slots;
     unsigned paired_loads;
     std::optional<std::pair<unsigned, unsigned>> short_trips;
+
+    unsigned chain{}, interval{};
 
     bool guard_group(unsigned factor, bool folded_scale) const {
         if (exact || factor <= 2 || factor > issue || indirect < test) return false;
@@ -71,6 +74,12 @@ struct UnrollPrice {
 
     unsigned group_work(unsigned factor) const {
         const auto work = factor * body;
+        if (chain) {
+            // Independent iterations cover a load-to-use chain with
+            // useful work on both pipes. Charge only the remaining gap.
+            const auto covered = std::min(chain, factor * interval);
+            return work + control + (chain - covered) * issue;
+        }
         if (!ordered_slots) return work + control - (factor - 1U) * parallel;
         // The ordered arithmetic bounds the body. Count loop control once
         // per group so that increasing an already paired group can still

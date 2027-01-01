@@ -12,6 +12,7 @@
 #include "target/mips/relaxation.hpp"
 
 #include <numeric>
+#include <ranges>
 
 namespace cross::mips::detail {
 
@@ -1093,6 +1094,71 @@ bool has_slot(WordFlow flow) {
            flow == WordFlow::Jump || flow == WordFlow::Call;
 }
 
+// A pair at the head need not shorten the loop. It can displace
+// another pair or merely wait longer for the same result. Replay the
+// entire straight path from one taken edge to the next.
+void align_paired_loops(HazardPass& hazards, const Subtarget& cpu, const EdgeCounts& edges,
+                        unsigned entry_alignment, IssuedInstruction nop) {
+    const auto alignment = 1U << PairIssue(cpu).cost(IssueClass::TargetAlign);
+    if (alignment <= 4 || entry_alignment < alignment) return;
+    const auto& code = hazards.code();
+    const IssueLayout layout(code);
+    std::vector<std::size_t> pads;
+    unsigned added = 0;
+    std::size_t start = 0;
+    for (std::size_t i = 0; i + 1 < code.size(); ++i) {
+        const auto* word = std::get_if<IssuedInstruction>(&code[i]);
+        if (!word) {
+            if (std::holds_alternative<LayoutDirective>(code[i])) break;
+            continue;
+        }
+        if (word->flow == WordFlow::Next) continue;
+        const auto target = layout.target(*word);
+        const auto previous = start;
+        start = i + 2;
+        if (!target || *target < previous || *target >= i ||
+            (word->flow != WordFlow::Conditional && word->flow != WordFlow::Jump) ||
+            !std::holds_alternative<IssuedInstruction>(code[i + 1])) continue;
+        const auto pc = layout.pc[*target] + added;
+        if ((pc + 4) % alignment) continue;
+        std::size_t head = *target;
+        while (head > previous && std::holds_alternative<PlannedLabel>(code[head - 1])) --head;
+        auto first = head;
+        while (first < i && std::holds_alternative<PlannedLabel>(code[first])) ++first;
+        if (first == i) continue;
+        // One word on entry must buy more than one cycle on backedges.
+        if (word->flow == WordFlow::Conditional && (word->block.value >= edges.size() ||
+            native::edge_probability(edges, word->block.value,
+                std::get<IssuedInstruction>(code[first]).block.value) <= branch_certain / 2)) continue;
+        std::vector<IssuedOp> body;
+        for (auto j = first; j <= i + 1; ++j)
+            if (const auto* op = std::get_if<IssuedInstruction>(&code[j]))
+                body.push_back(issued_op<true>(cpu, *op, false));
+        PairClock clock(cpu);
+        clock.issue(body.front());
+        if (!clock.probe(body[1]).paired) continue;
+        for (std::size_t j = 1; j < body.size(); ++j) clock.issue(body[j]);
+        const auto finish = [&](unsigned address) {
+            auto next = clock;
+            next.taken(address);
+            for (const auto& op : body) next.issue(op);
+            return next.cycle();
+        };
+        if (finish(pc + 4) < finish(pc)) {
+            pads.push_back(head);
+            added += 4;
+        }
+    }
+    if (pads.empty()) return;
+    auto padded = hazards.take_code();
+    nop.effects.events.set(static_cast<unsigned>(HazardEvent::Instruction));
+    for (auto at : std::views::reverse(pads)) {
+        nop.directive_offset = std::get<PlannedLabel>(padded[at]).directive_offset;
+        padded.insert(padded.begin() + static_cast<std::ptrdiff_t>(at), nop);
+    }
+    hazards.rebuild(std::move(padded));
+}
+
 } // namespace
 
 // Order the words between labels, transfers, and words with other effects
@@ -1357,6 +1423,10 @@ bool FunctionPlanner::lower_function_plan(machine::Function& function, const Bou
         plan_.issued_debug->finish(plan_.directives, plan_.hazards.records());
         plan_.issued_debug.reset();
     }
+    if (schedule_words && pair_schedule(subtarget_) && options_.optimize_for == OptimizationGoal::Speed &&
+        PairIssue(subtarget_).cost(IssueClass::TargetAlign))
+        align_paired_loops(plan_.hazards, subtarget_, plan_.profile_edges, plan_.entry_alignment,
+                           issued_word("nop", {}));
     if (needs_branch_base) {
         if (!branch_overflows(plan_.hazards.code(), plan_.entry_alignment).empty())
             *needs_branch_base = true;

@@ -712,7 +712,7 @@ each path and the number of instructions copied per function (see
 | `-ftree-loop-distribute-patterns` | O2 O3 Os Oz | Recognize fills, bit counts and bounded searches and replace loops with inline operations. No library call is introduced. |
 | `-ftree-loop-rotate` | O2 O3 Os Oz | Test continuation at the bottom of the loop. A guard can skip the first pass. Size goals avoid adding the guard. |
 | `-funroll-factor=N` 1..16 | 2 / 4 O2 O3 / AArch64 6 | Maximum number of original iterations per unrolled iteration. |
-| `-funroll-loops` | O2 O3 | Run several iterations per test. This saves branches and exposes independent work at the cost of larger code and sometimes a remainder loop. |
+| `-funroll-loops` | O2 O3 | Run several iterations per test. This saves branches and exposes independent work at the cost of larger code and sometimes a remainder loop. The RSP limits the group by the vector load and computation latency that independent iterations can cover. |
 | `-funroll-register-pressure` | O2 O3 Os Oz | Limit unrolling by the registers the copies need in each register bank. Turning it off can increase spills. |
 
 Array extents and signed overflow are separate assumptions here.
@@ -853,7 +853,7 @@ with `-ffixed-REG` leaves fewer available.
 | `-frematerialize` | O2 O3 Os Oz | Recompute cheap constants and addresses to save spill traffic. On x86-64 this includes restoring them after calls at size goals. |
 | `-frename-registers` | O2 O3 Os Oz | Use a different free register to break false dependencies after allocation, notably on MIPS, ARM and AArch64. |
 | `-fschedule-insns` | O2 O3 Os Oz | Reorder instructions before register allocation to overlap independent work. On AArch64 this also groups memory accesses for pairing. On the RSP at speed goals the scheduler overlaps vector results with independent work up to the available register count. It preserves the order of accesses to each accumulator slice, flag and divider resource. |
-| `-fschedule-insns2` | O2 O3 Os Oz | Reorder instructions after allocation to reduce stalls using the tuning CPU's instruction costs. |
+| `-fschedule-insns2` | O2 O3 Os Oz | Reorder instructions after allocation to reduce stalls using the tuning CPU's instruction costs. At speed goals on the RSP, one word of padding can align a hot loop to eight bytes when a pair at its head shortens the loop. |
 | `-fspill-to-registers` | O1 O2 O3 Os Oz | On MIPS, spill to a free register of another bank when cheaper than a stack slot. Other targets use stack slots. |
 
 At size goals on x86-64 ELF, `-fpeephole2` can use a register save and
