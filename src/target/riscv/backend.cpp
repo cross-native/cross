@@ -275,8 +275,9 @@ void optimize(native::FunctionLowering& lowering) {
     const bool enabled = options.register_allocation && !lowering.entity.naked;
     const auto bits = lowering.module.address_bits;
     native::MachineFunctionPassManager manager;
+    // A naked function has few registers at any level: see its offsets below.
     manager.add(passes[0], [&](auto& f) {
-        return options.cprop_registers && native::propagate_word_copies(f, Opcode::Phi);
+        return (options.cprop_registers || lowering.entity.naked) && native::propagate_word_copies(f, Opcode::Phi);
     });
     manager.add(passes[1], [&](auto& f) {
         if (!enabled || !options.cprop_registers || !simplify_extensions(f, bits)) return false;
@@ -284,7 +285,7 @@ void optimize(native::FunctionLowering& lowering) {
         return true;
     });
     manager.add(passes[2], [&](auto& f) {
-        return enabled && options.combine_addresses &&
+        return (lowering.entity.naked || (enabled && options.combine_addresses)) &&
             (bits == 64 ? fold_offsets<std::uint64_t>(f) : fold_offsets<std::uint32_t>(f));
     });
     manager.add(passes[3], [&](auto& f) {

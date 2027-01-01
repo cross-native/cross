@@ -40,7 +40,7 @@ names = ", ".join(f'"{name}"' for name in [*held, *free, "memory"])
 bound = ", ".join(f'{name} "{reg}"' for name, reg in zip("abc", held))
 Path("registers.x").write_text(program.split('[[abi("linux-start")')[0] + f"""
 // Three registers are set first. Everything that follows needs others.
-[[naked, clobber("memory", "{free[0]}")]] global void store(uptr *to "{pointer}") {{
+[[naked, clobber("memory")]] global void store(uptr *to "{pointer}") {{
     register uptr {bound};
     to[4] = a;
     to[5] = b;

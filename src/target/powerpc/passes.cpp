@@ -873,8 +873,9 @@ void optimize_selected(native::FunctionLowering& lowering) {
     const auto& options = lowering.options;
     auto& function = lowering.selected.function;
     native::MachineFunctionPassManager passes;
+    // A naked function has few registers at any level: see its offsets below.
     passes.add(pass_infos[0], [&](machine::Function& f) {
-        return options.cprop_registers && native::propagate_word_copies(f, Opcode::Phi);
+        return (options.cprop_registers || lowering.entity.naked) && native::propagate_word_copies(f, Opcode::Phi);
     });
     passes.add(pass_infos[5], [&](machine::Function& f) {
         if (!options.machine_combine || !fold_fields(f)) return false;
@@ -909,7 +910,7 @@ void optimize_selected(native::FunctionLowering& lowering) {
         });
     });
     passes.add(pass_infos[10], [&](machine::Function& f) {
-        return options.machine_combine && options.register_allocation && fold_offsets(f);
+        return ((options.machine_combine && options.register_allocation) || lowering.entity.naked) && fold_offsets(f);
     });
     passes.add(pass_infos[3], [&](machine::Function& f) {
         return options.register_allocation && native::eliminate_dead_definitions(f, {}, true);

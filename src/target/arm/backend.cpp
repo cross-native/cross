@@ -1108,7 +1108,10 @@ void optimize(native::FunctionLowering& lowering) {
     const Encoding state(lowering.subtarget);
     const bool compact = state.thumb &&
         (options.optimize_for == OptimizationGoal::Size || options.optimize_for == OptimizationGoal::MinimumSize);
-    manager.add(passes[0], [&](auto& f) { return options.cprop_registers && native::propagate_word_copies(f, Op::Phi); });
+    // A naked function has few registers at any level: see its offsets below.
+    manager.add(passes[0], [&](auto& f) {
+        return (options.cprop_registers || lowering.entity.naked) && native::propagate_word_copies(f, Op::Phi);
+    });
     manager.add(passes[1], [&](auto& f) {
         return options.machine_cse && native::eliminate_redundant_expressions(f, [](const auto& i) {
             const auto virt = [](auto r) { return r.kind == machine::RegisterKind::Virtual; };
@@ -1122,8 +1125,9 @@ void optimize(native::FunctionLowering& lowering) {
                combine_products(f, lowering.subtarget, options.optimize_for);
     });
     manager.add(passes[3], [&](auto& f) {
-        bool changed = options.combine_addresses && !lowering.entity.naked &&
-                       fold_offsets(f, !state.t16 && options.peephole2 && options.register_allocation, state);
+        bool changed = (options.combine_addresses || lowering.entity.naked) &&
+                       fold_offsets(f, !state.t16 && options.peephole2 && options.register_allocation &&
+                                       !lowering.entity.naked, state);
         if (compact && options.machine_load_cse && !lowering.entity.naked)
             changed |= native::eliminate_redundant_loads(f, [](const auto& i) {
                 return !i.is_volatile_access && i.clobbers.empty() &&
