@@ -540,6 +540,10 @@ private:
         case K::Cast:
             if (item.cast == mir::CastOperation::ZeroExtend || item.cast == mir::CastOperation::SignExtend)
                 define(item.cast == mir::CastOperation::SignExtend ? Op::Nsxtl : Op::Nuxtl, to, {input(0)}, {bits / 2, 0});
+            else if (item.cast == mir::CastOperation::SignedIntegerToFloat) define(Op::Nsigned, to, {input(0)});
+            else if (item.cast == mir::CastOperation::UnsignedIntegerToFloat) define(Op::Nunsigned, to, {input(0)});
+            else if (item.cast == mir::CastOperation::FloatToSignedInteger) define(Op::NtoSigned, to, {input(0)});
+            else if (item.cast == mir::CastOperation::FloatToUnsignedInteger) define(Op::NtoUnsigned, to, {input(0)});
             else copy(to, input(0));
             return;
         case K::Binary: return simd_binary(item, to);

@@ -166,6 +166,18 @@ std::vector<InstructionCostId> vector_operation(const Subtarget& cpu, const Vect
     case O::Add: op = "vadd" + type; break;
     case O::Subtract: op = "vsub" + type; break;
     case O::Multiply: if (bits == 64) return {}; op = "vmul" + type; break;
+    case O::PackSignedToFloat: {
+        if (!q.floating) return {};
+        const auto cost = [&](std::string_view name) { return *find_instruction_cost(cpu.target(), name); };
+        std::vector<InstructionCostId> path(q.vector_bits / bits, cost("vmov.32"));
+        path.front() = cost("vdup.32");
+        path.push_back(cost("vcvt.f32.s32"));
+        return path;
+    }
+    case O::SignedLanesToFloat: if (!q.floating) return {}; op = "vcvt.f32.s32"; break;
+    case O::UnsignedLanesToFloat: if (!q.floating) return {}; op = "vcvt.f32.u32"; break;
+    case O::SaturatingFloatToSigned: if (!q.floating) return {}; op = "vcvt.s32.f32"; break;
+    case O::SaturatingFloatToUnsigned: if (!q.floating) return {}; op = "vcvt.u32.f32"; break;
     case O::BroadcastWord:
         if (bits != 16 && bits != 32) return {};
         op = "vdup." + std::to_string(bits);

@@ -226,6 +226,8 @@ upper sixteen D registers have no S views. Other lengths split into
 native widths and scalar lanes. Integer lanes can use Advanced SIMD
 without changing arithmetic options. Packed `f32` arithmetic requires
 `-ffast-math` because NEON flushes subnormals and rounds to nearest.
+The same restriction applies to packed conversions between `f32` and
+32-bit integer lanes. Conversion to integer truncates toward zero.
 The compiler uses scalar operations for `f64` lanes.
 
 The 64- and 128-bit containerized vectors of `aapcs` return in r0–r1 and

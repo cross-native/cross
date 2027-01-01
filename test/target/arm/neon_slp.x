@@ -11,7 +11,22 @@
     return (a/b + a*b) + (c/d + c*d);
 }
 
+[[noinline]] global void scale(i32 *a, u32 *b, f32 k) {
+    for (i32 i = 0; i < 16; ++i) a[i] = (i32)((f32)a[i]*k);
+    for (i32 i = 0; i < 16; ++i) b[i] = (u32)((f32)b[i]*k);
+}
+
 global i32 test_main() {
+    i32 a[16];
+    u32 b[16];
+    for (i32 i = 0; i < 16; ++i) {
+        a[i] = i - 8;
+        b[i] = 0x80000000u32 + ((u32)i << 20);
+    }
+    scale(a, b, 0.5f32);
+    for (i32 i = 0; i < 16; ++i) {
+        if (a[i] != (i - 8)/2 || b[i] != 0x40000000u32 + ((u32)i << 19)) return 3;
+    }
     if (doubles(3, 2, 1, 4) != 126) return 1;
     if (quotients(6, 2, 8, 4) != 49) return 2;
     return 0;

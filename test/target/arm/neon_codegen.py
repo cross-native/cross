@@ -42,6 +42,11 @@ for mode in ("-marm", "-mthumb"):
         subprocess.run([cc, "-target", "arm-linux-gnueabihf", "-mabi=aapcs_vfp", mode, "-O2",
                         "-fcheck-machine-writes", *flags, "-c", src, "-o", asm.with_suffix(".o")], check=True)
         text = asm.read_text()
+        conversions = subprocess.check_output([cc, "-target", "arm-linux-gnueabihf", mode, "-O2",
+                                                *flags, "-S", Path(__file__).with_name("neon_slp.x"),
+                                                "-o", "-"], text=True)
+        for op in ("f32.s32", "f32.u32", "s32.f32", "u32.f32"):
+            assert ("vcvt." + op + " q" in conversions) == ("-ffast-math" in flags)
         for pattern, expected in [
             (r"vadd\.i32\s+q", bool(flags)), (r"vadd\.i8\s+d", bool(flags)),
             (r"vmul\.f32\s+[qd]", "-ffast-math" in flags), (r"vmul\.f64\s+q", False),

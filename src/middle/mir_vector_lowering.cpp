@@ -453,11 +453,22 @@ private:
         if (channels_ && !target_.target().legalize_vector_arithmetic) return true;
         if (v.kind == K::Cast && target_.target().legalize_vector_arithmetic &&
             v.cast != C::Reinterpret) {
-            if (v.cast != C::SignExtend && v.cast != C::ZeroExtend) return false;
             const auto bits = type_bits(m_, *m_.type(v.type).element);
             const auto from = type_bits(m_, *m_.type(type(v.operands[0])).element);
-            if (bits != 2 * from) return false;
             using Op = CostedVectorOperation;
+            if (bits == from) {
+                Op conversion;
+                switch (v.cast) {
+                case C::SignedIntegerToFloat: conversion = Op::SignedLanesToFloat; break;
+                case C::UnsignedIntegerToFloat: conversion = Op::UnsignedLanesToFloat; break;
+                case C::FloatToSignedInteger: conversion = Op::SaturatingFloatToSigned; break;
+                case C::FloatToUnsignedInteger: conversion = Op::SaturatingFloatToUnsigned; break;
+                default: return false;
+                }
+                const auto code = target_.vector_operation({conversion, bits, bits * p.count, true});
+                return code && !code->empty();
+            }
+            if ((v.cast != C::SignExtend && v.cast != C::ZeroExtend) || bits != 2 * from) return false;
             const auto op = v.cast == C::SignExtend ? Op::SignExtendHalfWidth : Op::ZeroExtendHalfWidth;
             const auto code = target_.vector_operation({op, bits, bits * p.count, false});
             return code && !code->empty();
