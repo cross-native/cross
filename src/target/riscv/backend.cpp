@@ -37,6 +37,11 @@ bool simplify_extensions(machine::Function& f, unsigned width) {
         }
         case Opcode::Andi:
             return zero(std::min(source().zero, static_cast<unsigned>(std::bit_width(immediate(i)))));
+        case Opcode::And: case Opcode::Or: case Opcode::Xor: {
+            if (i.uses.size() != 2 || !virt(i.uses[1])) return {};
+            const auto a = source().zero, b = inputs[i.uses[1].id].zero;
+            return zero(i.opcode == Opcode::And ? std::min(a, b) : std::max(a, b));
+        }
         case Opcode::Lbu: return zero(8);
         case Opcode::Lhu: case Opcode::Zexth: return zero(16);
         case Opcode::Lwu: return zero(32);
@@ -68,6 +73,9 @@ bool simplify_extensions(machine::Function& f, unsigned width) {
         case Opcode::Sextb: if (known[from].sign > 8) continue; break;
         case Opcode::Sexth: if (known[from].sign > 16) continue; break;
         case Opcode::Zexth: if (known[from].zero > 16) continue; break;
+        case Opcode::Adduw:
+            if (known[from].zero > 32 || std::get<machine::RegisterOperand>(i.operands[1]).value.id != 0) continue;
+            break;
         case Opcode::Addiw: if (immediate(i) || known[from].sign > 32) continue; break;
         case Opcode::Srai: case Opcode::Srli: {
             const auto* up = left[from];
@@ -81,6 +89,50 @@ bool simplify_extensions(machine::Function& f, unsigned width) {
         default: continue;
         }
         native::replace_with_copy(i);
+        changed = true;
+    }
+    return changed;
+}
+
+// A branch on the truth of a comparison can use the original inputs.
+// The hard zero register is immutable, unlike an ABI argument register.
+bool fold_branches(machine::Function& f) {
+    const auto virt = [](auto r) { return r.kind == machine::RegisterKind::Virtual; };
+    std::vector<const machine::Instruction*> defs(f.virtual_registers.size());
+    for (const auto& b : f.blocks) for (const auto& i : b.instructions)
+        if (i.defs.size() == 1 && virt(i.defs[0])) defs[i.defs[0].id] = &i;
+    bool changed = false;
+    for (auto& b : f.blocks) {
+        if (b.instructions.empty()) continue;
+        auto& i = b.instructions.back();
+        if (i.kind != machine::InstructionKind::ConditionalBranch || i.uses.size() != 1 || !virt(i.uses[0])) continue;
+        auto& test = std::get<machine::ImmediateOperand>(i.operands[0]).value;
+        if (test != Eq && test != Ne) continue;
+        const auto* compare = defs[i.uses[0].id];
+        // Copies can change the machine mode of a boolean. Both modes
+        // preserve zero and one.
+        while (compare && native::plain_copy(*compare) && virt(compare->uses.front()))
+            compare = defs[compare->uses.front().id];
+        if (!compare || compare->uses.empty()) continue;
+        auto a = compare->uses.front();
+        auto c = native::hard_register(0, a.mode.bits);
+        const auto op = decode(compare->opcode);
+        if (op == Opcode::Sltiu && std::get<machine::ImmediateOperand>(compare->operands.back()).value == 1) {
+            if (!virt(a)) continue;
+            test ^= 1;
+        } else if (op == Opcode::Slt || op == Opcode::Sltu || op == Opcode::Xor) {
+            if (op == Opcode::Xor && compare->defs.front() != i.uses.front()) continue;
+            a = std::get<machine::RegisterOperand>(compare->operands[0]).value;
+            c = std::get<machine::RegisterOperand>(compare->operands[1]).value;
+            if ((!virt(a) && a.id != 0) || (!virt(c) && c.id != 0)) continue;
+            if (op == Opcode::Sltu && !virt(a)) std::swap(a, c);
+            else if (op != Opcode::Xor) test = (op == Opcode::Slt ? Lt : Ltu) + (test == Eq);
+        } else continue;
+        i.uses.clear();
+        if (virt(a)) i.uses.push_back(a);
+        if (virt(c)) i.uses.push_back(c);
+        i.operands[1] = native::register_operand(a);
+        i.operands[2] = native::register_operand(c);
         changed = true;
     }
     return changed;
@@ -204,7 +256,7 @@ bool hoist(native::FunctionLowering& lowering) {
     return native::hoist_loop_constants(f, policy);
 }
 
-enum class Pass { Copies, Extensions, Offsets, Transfers, Expressions, Loads, Dead, Constants };
+enum class Pass { Copies, Extensions, Offsets, Transfers, Expressions, Loads, Branches, Dead, Constants };
 using Stage = native::MachineStage;
 constexpr native::MachinePassInfo passes[] = {
     {Pass::Copies, Stage::Canonicalization, "propagate-copies"},
@@ -213,6 +265,7 @@ constexpr native::MachinePassInfo passes[] = {
     {Pass::Transfers, Stage::Canonicalization, "fold-floating-transfers"},
     {Pass::Expressions, Stage::Canonicalization, "eliminate-redundant-expressions"},
     {Pass::Loads, Stage::Canonicalization, "eliminate-redundant-loads"},
+    {Pass::Branches, Stage::Canonicalization, "fold-comparison-branches"},
     {Pass::Dead, Stage::Canonicalization, "eliminate-dead-machine-values"},
     {Pass::Constants, Stage::ControlFlow, "hoist-loop-constants"},
 };
@@ -251,9 +304,12 @@ void optimize(native::FunctionLowering& lowering) {
         });
     });
     manager.add(passes[6], [&](auto& f) {
+        return enabled && options.machine_combine && fold_branches(f);
+    });
+    manager.add(passes[7], [&](auto& f) {
         return options.register_allocation && native::eliminate_dead_definitions(f, {}, true);
     });
-    manager.add(passes[7], [&](auto&) {
+    manager.add(passes[8], [&](auto&) {
         return enabled && options.move_loop_invariants && options.optimize_for == OptimizationGoal::Speed &&
                hoist(lowering);
     });
@@ -363,7 +419,7 @@ private:
             policy.call_split = [speed](const native::CallSplitCosts& c) {
                 return speed ? c.use_weight + c.hottest_use >= 2 * c.call_weight : c.uses + 1 >= 2 * c.calls;
             };
-            if (lowering.subtarget.has_feature("zca"))
+            if (size && lowering.subtarget.has_feature("zca"))
                 policy.preferred_uses = [](const auto& i) -> std::vector<std::size_t> {
                     switch (decode(i.opcode)) {
                     case Opcode::Add: case Opcode::Addw: case Opcode::And: case Opcode::Or: case Opcode::Xor:

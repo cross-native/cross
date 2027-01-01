@@ -24,8 +24,6 @@ using V = mir::ManagedValue;
 using Id = mir::ValueId;
 using Op = Opcode;
 
-enum Test : unsigned { Eq, Ne, Lt, Ge, Ltu, Geu };
-
 class Selector final : public native::FunctionSelector {
 public:
     using FunctionSelector::FunctionSelector;
@@ -300,13 +298,17 @@ private:
         symbol.name = table_label(hir_, f, index);
         symbol.jump_table = static_cast<unsigned>(index);
         const auto table_base = temp();
-        symbol_address(table_base, std::move(symbol), {});
         const bool relative = relative_tables(word_bits_, options_);
+        // A relative entry still needs the complete table address.
+        const bool low = !relative && options_.combine_addresses && options_.code_model == CodeModel::Small;
+        if (low) define(Op::High, table_base, {}).operands.push_back(symbol);
+        else symbol_address(table_base, symbol, {});
         const auto bytes = relative ? 4 : word_bits_ / 8;
-        const auto offset = unary(Op::Slli, key, bytes == 8 ? 3 : 2);
-        const auto address = calc(Op::Add, table_base, offset);
+        const auto address = has("zba") ? calc(bytes == 8 ? Op::Sh3add : Op::Sh2add, key, table_base) :
+            calc(Op::Add, table_base, unary(Op::Slli, key, bytes == 8 ? 3 : 2));
         const auto value = temp();
-        load_bytes(value, Address::at(address), bytes, relative, false);
+        const auto at = low ? Address::low(address, std::move(symbol)) : Address::at(address);
+        load_bytes(value, at, bytes, relative, false);
         const auto entry = relative ? calc(Op::Add, table_base, value) : value;
         i.uses = {entry};
         i.operands = {register_operand(entry)};
@@ -319,6 +321,30 @@ private:
         policy.goal = options_.optimize_for;
         policy.costs = table_costs(word_bits_, options_);
         policy.equality_branch = equality;
+        if (policy.goal == OptimizationGoal::Speed) {
+            policy.max_padded_entries_per_case = 2;
+            // The mask can precede the ladder, or feed it through a
+            // change of integer mode. Record bounds while still in SSA.
+            std::vector<unsigned> bounds(f.virtual_registers.size(), ~0U);
+            for (const auto& block : f.blocks) for (const auto& i : block.instructions) {
+                if (i.defs.size() != 1 || i.defs.front().kind != machine::RegisterKind::Virtual) continue;
+                auto& bound = bounds[i.defs.front().id];
+                if (i.opcode == Op::Lbu) bound = 255;
+                if (i.opcode == Op::Andi) {
+                    const auto mask = std::get<machine::ImmediateOperand>(i.operands.back()).value;
+                    if (mask <= 2047) bound = static_cast<unsigned>(mask);
+                }
+                if ((native::plain_copy(i) || (i.opcode == Op::Addiw &&
+                     !std::get<machine::ImmediateOperand>(i.operands.back()).value)) &&
+                    i.uses.size() == 1 && i.uses.front().kind == machine::RegisterKind::Virtual)
+                    bound = bounds[i.uses.front().id];
+            }
+            policy.selector_maximum = [bounds = std::move(bounds)](const auto&, auto key) -> std::optional<std::uint64_t> {
+                if (key.kind == machine::RegisterKind::Virtual && key.id < bounds.size() && bounds[key.id] != ~0U)
+                    return bounds[key.id];
+                return {};
+            };
+        }
         policy.is_phi = [](const auto& i) { return i.opcode == Op::Phi; };
         policy.is_addressable = [&](auto id) {
             return std::ranges::any_of(f.labels, [&](const auto& l) { return l.block == id; });

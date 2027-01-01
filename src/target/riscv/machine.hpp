@@ -7,6 +7,8 @@
 
 namespace cross::riscv {
 
+enum Test : unsigned { Eq, Ne, Lt, Ge, Ltu, Geu };
+
 enum class Opcode : std::uint16_t {
     None,
 #define X(name, spelling) name,

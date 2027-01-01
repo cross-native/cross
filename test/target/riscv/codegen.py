@@ -73,6 +73,7 @@ for level in ("-O2", "-Os", "-Oz"):
         assert all("addi " not in line or line.endswith(",0") for line in fields.splitlines())
         assert all(f",{n}(" in fields for n in (1, 7, 13))
         assert "lbu t" not in fields  # Keep byte operands in the compact subset for ADDW.
+        assert "andi " not in fields  # An XOR of two zero-extended bytes fits in a byte.
         small = text.split("small_slot:", 1)[1].split(".size", 1)[0]
         assert any("lw " in line and "(sp)" in line for line in small.splitlines())
         half = text.split("from_half:", 1)[1].split(".size", 1)[0]
@@ -89,6 +90,14 @@ for level in ("-O2", "-Os", "-Oz"):
         if b"Property" not in result.stderr:
             result.check_returncode()
 run(cc, *target, "-O2", "-c", start, "-o", "start.o")
+
+run(cc, "-target", f"riscv{bits}-unknown-elf", f"-march=rv{bits}imac_zba", "-O2",
+    "-S", root / "../../language/switch/tables.x", "-o", "dispatch.s")
+masked = Path("dispatch.s").read_text().split("masked_default:", 1)[1].split(".size", 1)[0]
+assert ("sh3add " if bits == "64" else "sh2add ") in masked
+assert "bltu " not in masked and "bgeu " not in masked
+assert "add.uw " not in masked
+assert any(("%lo(" in line and ("lw " in line or "ld " in line)) for line in masked.splitlines())
 
 if bits == "64":
     for cpu in ("generic-rv64", "sifive-u74", "thead-c906", "thead-c910"):

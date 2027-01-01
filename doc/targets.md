@@ -2736,7 +2736,13 @@ and omit masks and shifts when the high bits already have the
 required value. At speed settings, loop-invariant constants can move
 to the loop preheader when register pressure permits. On RV64,
 `-Os` and `-Oz` use signed 32-bit offsets from the jump table to
-its destinations, as in position-independent code.
+its destinations, as in position-independent code. At speed goals
+a masked selector can index a padded table directly. Zba combines
+the shift and addition of a table index. With the small code model,
+the low bits of an absolute table address can go on the load.
+A branch on a comparison can test its inputs directly. The compiler
+also tracks the upper zero bits of logical operations on narrow
+values.
 
 With `-fcprop-registers`, a bitwise transfer between integer and
 floating registers can fold into a load or store of the same width.
