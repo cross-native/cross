@@ -1502,7 +1502,7 @@ void unroll_loops(ManagedFunction& function,
                 fold_exits = true;
                 return;
             }
-            if (options.peel_loops && reuse_limit && selected_factor == 2 &&
+            if (options.peel_loops && selected_factor == 2 &&
                 function.blocks[pattern->exit.value].predecessors.size() == 1 &&
                 function.values[function.blocks[pattern->loop.header.value]
                                     .terminator.value->value].binary ==
