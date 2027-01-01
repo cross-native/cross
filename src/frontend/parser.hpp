@@ -144,9 +144,9 @@ private:
                                       TokenIdentity original_position);
     const Token& current(std::size_t lookahead = 0) const;
     const Token& recognition_current(std::size_t lookahead = 0) const;
-    // A ready ordinary/raw read needs no task frame. A reached macro awaits
-    // its expansion on the caller's schedule and returns an owned token value,
-    // never a reference into a vector that a later expansion may reallocate.
+    // Ordinary lookahead and consumption need no task frame. A macro
+    // expands on the caller's schedule. Copy any token kept across a
+    // later read, which can expand a macro and reallocate the vector.
     class CursorRead {
     public:
         CursorRead(Parser& parser, std::size_t lookahead)
@@ -156,9 +156,10 @@ private:
         void await_suspend(std::coroutine_handle<Promise> parent) noexcept {
             exposure_->await_suspend(parent);
         }
-        Token await_resume();
-    private:
+        const Token& await_resume();
+    protected:
         Parser& parser_;
+    private:
         std::size_t lookahead_;
         std::optional<EvaluationTask<void>> exposure_;
     };
@@ -180,8 +181,22 @@ private:
         }
         ~ResourceEpoch() { parser.resource_epoch_ = previous; }
     };
-    EvaluationTask<bool> consume_async(std::string_view spelling);
-    EvaluationTask<std::optional<Token>> consume_kind_async(TokenKind kind);
+    class Consume : public CursorRead {
+    public:
+        Consume(Parser& parser, std::string_view spelling) : CursorRead(parser, 0), spelling_(spelling) {}
+        bool await_resume();
+    private:
+        std::string_view spelling_;
+    };
+    class ConsumeKind : public CursorRead {
+    public:
+        ConsumeKind(Parser& parser, TokenKind kind) : CursorRead(parser, 0), kind_(kind) {}
+        std::optional<Token> await_resume();
+    private:
+        TokenKind kind_;
+    };
+    Consume consume_async(std::string_view spelling) { return {*this, spelling}; }
+    ConsumeKind consume_kind_async(TokenKind kind) { return {*this, kind}; }
     // Adjacent string literals form one. Without a value, `location` is the
     // place of the first invalid one.
     struct StringLiteral {

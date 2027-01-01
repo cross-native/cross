@@ -307,22 +307,22 @@ bool Parser::CursorRead::await_ready() {
     return true;
 }
 
-Token Parser::CursorRead::await_resume() {
+const Token& Parser::CursorRead::await_resume() {
     if (exposure_) exposure_->await_resume();
     return std::as_const(parser_).current(lookahead_);
 }
 
-EvaluationTask<bool> Parser::consume_async(std::string_view spelling) {
-    if (!(co_await current_async()).is(spelling)) co_return false;
-    ++index_;
-    co_return true;
+bool Parser::Consume::await_resume() {
+    if (!CursorRead::await_resume().is(spelling_)) return false;
+    ++parser_.index_;
+    return true;
 }
 
-EvaluationTask<std::optional<Token>> Parser::consume_kind_async(TokenKind kind) {
-    if ((co_await current_async()).kind != kind) co_return {};
-    // Later token expansion may reallocate the cursor's vector. Consumers
-    // retain a value, never a pointer into that mutable sequence.
-    co_return tokens_[index_++];
+std::optional<Token> Parser::ConsumeKind::await_resume() {
+    const auto& token = CursorRead::await_resume();
+    if (token.kind != kind_) return {};
+    ++parser_.index_;
+    return token;
 }
 
 EvaluationTask<std::optional<Parser::StringLiteral>> Parser::consume_string_async() {
@@ -1422,7 +1422,7 @@ EvaluationTask<std::optional<SyntaxParsedFragment>> Parser::parse_syntax_fragmen
     if (local.errors() != 0 || child->index_ <= first ||
         (!deferred_root && child->production_events_.empty())) co_return {};
     if (kind == K::Expr || kind == K::Type) {
-        const auto& next = (co_await child->current_async());
+        const auto next = (co_await child->current_async());
         if (next.kind != TokenKind::End && !next.is(";") && !next.is(",") &&
             !next.is(")") && !next.is("]") && !next.is("]]") &&
             !next.is("}")) co_return {};
@@ -2522,7 +2522,7 @@ EvaluationTask<std::vector<Attribute>> Parser::parse_attributes_impl_async(bool 
                             ++index_;
                             continue;
                         }
-                        const auto& token = co_await current_async();
+                        const auto token = co_await current_async();
                         if ((attribute.name == "effects" || attribute.name == "expand") &&
                             !argument.empty() && token.kind == TokenKind::Identifier &&
                             tokens_[index_ - 1].kind == TokenKind::Identifier)
