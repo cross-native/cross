@@ -80,6 +80,30 @@ def indexed():
     check(path, "-O2", "-ffixed-r4", "-ffixed-r5", "-ffixed-r8")
 
 
+def saves():
+    path = source / "thumb_frames.x"
+    for level in ("-O0", "-O1", "-O2", "-Os", "-Oz"):
+        text = check(path, level)
+        if level in ("-O0", "-O1"):
+            continue
+        assert code_lines(text.encode()) == code_lines(check(path, level, "-g").encode())
+        body = lambda name: text.split(name + ":")[1].split(".size")[0]
+        # The link stands in the list of the low registers, and high
+        # registers share one list.
+        assert re.search(r"push {r[4-7,r]*,r14}", body("beside")), body("beside")
+        if arch == "armv4t":
+            assert re.search(r"pop {r3}\n\s*bx r3\n", body("beside")), body("beside")
+            assert "bx r14" in body("quad"), body("quad")
+        else:
+            assert re.search(r"pop {r[4-7,r]*,r15}", body("beside")), body("beside")
+        if level == "-O2":
+            assert re.search(r"mov r5,r(?:9|10|11)\n(?:\s*mov .*\n)*\s*push {r4,r5", body("pressed")), body("pressed")
+            assert re.search(r"ldmia r[0-7]!,{r[0-7]}", body("total")), body("total")
+            assert re.search(r"stmia r[0-7]!,{r[0-7]}\n\s*subs .*\n\s*bne ", body("fill")), body("fill")
+    check(path, "-O2", "-fasynchronous-unwind-tables", "-fno-peephole2")
+    check(path, "-Os", "-ffixed-r3")
+
+
 rng = random.Random(340000)
 numbers = [rng.getrandbits(32) for _ in range(520)]
 large = work / "far.x"
@@ -99,6 +123,7 @@ for arch, cpu in (("armv4t", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11
           "-fno-tree-cfg-cleanup")
     indexed()
     streams()
+    saves()
     hot = source / "hot_homes.x"
     limited = ("-ffixed-r4", "-ffixed-r5", "-ffixed-r8", "-ffixed-r10")
     check(hot, "-O2", *limited)
@@ -171,6 +196,7 @@ target = ("-target", "thumbv6m-none-eabi")
 run(cc, *target, "-O2", "-c", startup, "-o", work / "start.o")
 indexed()
 streams()
+saves()
 
 # The pair is one call even when the remainder appears first.
 words = work / "words.x"

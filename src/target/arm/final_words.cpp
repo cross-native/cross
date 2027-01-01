@@ -1507,8 +1507,14 @@ void return_from_stack(machine::Function& f, bool t16 = false) {
         if (code.size() < 2 || code.back().opcode != Op::Return) continue;
         auto& pop = code[code.size() - 2];
         if (!pop.frame_effect || pop.frame_effect->operation != machine::FrameOperation::Restore ||
-            pop.frame_effect->transfers.back().reg.id != lr ||
-            (t16 && pop.frame_effect->transfers.size() == 1)) continue;
+            pop.frame_effect->transfers.back().reg.id != lr) continue;
+        if (t16 && pop.frame_effect->transfers.size() == 1) {
+            // The register that the link passes through is the target.
+            if (pop.clobbers.size() != 1) continue;
+            pop.opcode = Op::Return;
+            code.back().operands = {register_operand(pop.clobbers.front())};
+            continue;
+        }
         // Leave a zero-width CFG terminator. Only the frame word
         // defines registers and consumes space in the literal layout.
         pop.opcode = Op::Return;

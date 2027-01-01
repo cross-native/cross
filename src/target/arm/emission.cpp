@@ -345,7 +345,7 @@ private:
         case Op::Bcc: line(std::string("b") + conditions[immediate_at(i, 0)] + " " + branch_target(i.operands[1])); return;
         case Op::ReturnCc: line(text + conditions[immediate_at(i, 0)] + " r14"); return;
         case Op::Return:
-            if (!interrupt_) return line("bx r14");
+            if (!interrupt_) return line("bx " + (i.operands.empty() ? "r14" : operand(i.operands[0])));
             if (prefix_) {
                 if (save_fp_) {
                     line("ldr r12,[sp,#4]", false);
@@ -647,13 +647,19 @@ private:
             line("mov " + name(*e.destination) + "," + name(e.base));
         } else {
             if (encoding.t16 && e.transfers.front().reg.id >= 8) {
-                const auto temp = name(hard(thumb_scratch(subtarget_, options_)));
-                const auto high = name(e.transfers.front().reg);
+                // High registers pass through low ones, in the same order.
+                std::vector<std::string> low;
+                for (const auto r : i.clobbers) low.push_back(name(r));
+                if (low.empty()) low.push_back(name(hard(thumb_scratch(subtarget_, options_))));
+                std::string list;
+                for (const auto& r : low) list += (list.empty() ? "{" : ",") + r;
+                list += '}';
+                const auto count = e.transfers.size();
                 if (e.operation == F::Save) {
-                    line("mov " + temp + "," + high);
-                    line("push {" + temp + "}");
+                    for (std::size_t n = 0; n < count; ++n) line("mov " + low[n] + "," + name(e.transfers[n].reg));
+                    line("push " + list);
                 } else {
-                    line("pop {" + temp + "}");
+                    line("pop " + list);
                     if (cfi_) {
                         // Between POP and MOV, SP has changed but the
                         // high register still has its saved location.
@@ -661,7 +667,9 @@ private:
                         popped.transfers.clear();
                         cfi_frame_.transition(out_, cfi_state_, cfi_frame_.after(cfi_state_, popped));
                     }
-                    line("mov " + high + "," + temp);
+                    // A return branches to what the link passes through.
+                    if (i.opcode == Op::Return) return;
+                    for (std::size_t n = 0; n < count; ++n) line("mov " + name(e.transfers[n].reg) + "," + low[n]);
                 }
                 return;
             }
@@ -692,6 +700,9 @@ private:
             e.transfers.front().reg.id < 8) return;
         auto moved = e;
         moved.stack_delta = 0; // POP already advanced the CFA.
+        // At a branch through the popped register, the link is still the
+        // one that the last call left.
+        if (i.opcode == Op::Return) moved.transfers.clear();
         after = cfi_frame_.after(cfi_state_, moved);
     }
     std::optional<Place> slot_place(const machine::Function& f, const machine::StackSlot& s) const override {

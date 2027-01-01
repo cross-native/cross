@@ -79,33 +79,39 @@ bool frame(native::FunctionLowering& lowering) {
     const bool thumb_size = state.thumb && lowering.options.peephole2 &&
         (goal == OptimizationGoal::Size || goal == OptimizationGoal::MinimumSize);
     const bool compact = t16 && thumb_size;
-    // POP into PC interworks from ARMv5T onwards. The link must
-    // be restored last, immediately before an ordinary return.
-    bool pop_link = compact && (state.blx || lowering.subtarget.has_feature("v6-m"));
+    // PUSH also takes the link. POP into PC interworks from ARMv5T
+    // onwards, immediately before an ordinary return. Before that a
+    // free argument register carries the address to the link.
+    bool push_link = t16 && lowering.options.peephole2;
     const bool interrupt = lowering.abi.interrupt_return != InterruptReturn::Ordinary;
     if (interrupt && t16) return error("an exception return requires ARM or Thumb-2 state");
     bool link = false;
     unsigned results = 0;
     machine::for_each_instruction(f, [&](const auto& i) {
-        if (pop_link && i.kind == machine::InstructionKind::Return)
+        if (push_link && i.kind == machine::InstructionKind::Return)
             for (auto r : i.uses) if (r.id < 4) results = std::max(results, r.id + 1);
         if (i.must_tail || i.tail_transfer ||
-            (i.kind == machine::InstructionKind::Return && !i.operands.empty())) pop_link = false;
+            (i.kind == machine::InstructionKind::Return && !i.operands.empty())) push_link = false;
         if (i.opcode == Op::TlsDescriptor ||
             (i.kind == machine::InstructionKind::Call && !i.must_tail && !i.tail_transfer)) link = true;
     });
+    const auto reserved = [&](unsigned r) {
+        return register_reserved(lowering.subtarget.target(), lowering.options, lowering.abi, name(hard(r)));
+    };
+    const bool pop_link = push_link && (state.blx || lowering.subtarget.has_feature("v6-m"));
+    if (push_link && !pop_link) push_link = results < 4 && !reserved(3) && !lowering.own.preserved_bits[3];
+    // Only a callee can tell that the stack is not aligned to more than
+    // a word.
+    const bool leaf = t16 && lowering.options.peephole2 && !link && !interrupt && !frame.has_frame_pointer;
     const auto save = [&](unsigned id) {
         if (lowering.abi.no_caller) return;
         if (std::ranges::none_of(f.stack_slots, [&](const auto& s) { return s.saved_register == hard(id); }))
             native::add_callee_save(f, hard(id), "$save." + name(hard(id)));
     };
     if (t16) {
-        const auto fixed = [&](unsigned r) {
-            return register_reserved(lowering.subtarget.target(), lowering.options, lowering.abi, name(hard(r)));
-        };
         // A pre-v6 flag-preserving copy needs a high temporary. If
         // IP is fixed, keep the return address safe on the stack.
-        if (!state.low_move && fixed(ip) && !fixed(lr))
+        if (!state.low_move && reserved(ip) && !reserved(lr))
             machine::for_each_instruction(f, [&](const auto& i) {
                 if (std::ranges::find(i.uses, hard(apsr)) != i.uses.end()) link = true;
             });
@@ -121,7 +127,7 @@ bool frame(native::FunctionLowering& lowering) {
             temp |= !s.elided && (!s.saved_register || s.saved_register->id >= 8);
         if (temp || count > 32) {
             const auto scratch = thumb_scratch(lowering.subtarget, lowering.options);
-            if (fixed(scratch))
+            if (reserved(scratch))
                 return error("Thumb-1 frame requires a free register among r4 to r7");
             save(scratch);
         }
@@ -145,7 +151,7 @@ bool frame(native::FunctionLowering& lowering) {
     // another preserved register in the push and pop. Prefer the
     // link when an interworking pop into PC can replace the return.
     if (!interrupt && !frame.has_frame_pointer && program.entry_alignment == 8 &&
-        (thumb_size || (!t16 && lowering.options.peephole2 && lowering.subtarget.has_feature("v5te")))) {
+        (thumb_size || (lowering.options.peephole2 && (t16 || lowering.subtarget.has_feature("v5te"))))) {
         unsigned words = 0;
         for (const auto& slot : f.stack_slots) {
             if (slot.elided || (slot.kind == Kind::IncomingArgument && !register_home(slot))) continue;
@@ -155,13 +161,12 @@ bool frame(native::FunctionLowering& lowering) {
             }
             ++words;
         }
-        if (words % 2) {
-            const auto fixed = [&](unsigned r) {
-                return register_reserved(lowering.subtarget.target(), lowering.options, lowering.abi, name(hard(r)));
-            };
-            if (!link && ((!t16 && !thumb_size) || ((!t16 || pop_link) && !fixed(lr)))) save(lr);
+        if (leaf) {
+            if (words && compact && pop_link && !reserved(lr)) save(lr);
+        } else if (words % 2) {
+            if (!link && ((!t16 && !thumb_size) || ((!t16 || pop_link) && !reserved(lr)))) save(lr);
             else for (unsigned r = 4; r < (t16 || thumb_size ? 8U : 12U); ++r) {
-                if (fixed(r) || lowering.own.preserved_bits[r] < 32 ||
+                if (reserved(r) || lowering.own.preserved_bits[r] < 32 ||
                     std::ranges::find(f.callee_saved_registers, machine::PhysicalRegisterId{r}) !=
                         f.callee_saved_registers.end()) continue;
                 save(r);
@@ -225,7 +230,9 @@ bool frame(native::FunctionLowering& lowering) {
                        (home ? home->size : 0);
     const bool common = !home && !padding && !frame.has_frame_pointer && !saves.empty() &&
         frame.local_size && total <= 128 && native::merge_frames(lowering.options);
-    const auto quantum = common ? std::max(16U, program.entry_alignment) : program.entry_alignment;
+    if (leaf && !common && std::ranges::all_of(f.stack_slots, [](const auto& s) { return s.elided || s.alignment <= 4; }))
+        program.body_alignment = 4;
+    const auto quantum = common ? std::max(16U, program.entry_alignment) : std::min(program.entry_alignment, program.body_alignment);
     const auto size = (total + quantum - 1) & ~std::uint64_t(quantum - 1);
     if (size > INT32_MAX) return error("ARM frame exceeds the signed offset range");
     program.stack_size = static_cast<unsigned>(size);
@@ -249,16 +256,26 @@ bool frame(native::FunctionLowering& lowering) {
         release.stack_delta = -reserve.stack_delta;
         pair(reserve, release);
     }
-    std::ranges::sort(saves, {}, [](auto* slot) { return slot->saved_register->id; });
-    const auto same_list = [&](std::size_t end) {
-        return !t16 || saves[end]->saved_register->id < 8 ||
-            (pop_link && !home && saves[end]->saved_register->id == lr && saves[end - 1]->saved_register->id < 8);
+    // The link stands behind the low registers in Thumb-1. The high ones
+    // pass through those, which are free between their own save and restore.
+    const bool low_link = push_link && !home;
+    std::ranges::sort(saves, {}, [&](auto* slot) {
+        const auto id = slot->saved_register->id;
+        return low_link && id == lr ? 15U : 2 * id;
+    });
+    std::vector<machine::Register> passed;
+    if (t16 && lowering.options.peephole2)
+        for (const auto* slot : saves) if (slot->saved_register->id < 8) passed.push_back(*slot->saved_register);
+    const auto same_list = [&](std::size_t begin, std::size_t end) {
+        const auto id = saves[end]->saved_register->id, last = saves[end - 1]->saved_register->id;
+        if (!t16 || id < 8) return true;
+        return id == lr ? low_link && last < 8 : last >= 8 && last != lr && end - begin < passed.size();
     };
     for (std::size_t begin = 0, end; begin < saves.size(); begin = end) {
         // Core lists use a mask. VFP pushes a consecutive range.
         const bool vfp = floating(saves[begin]->saved_register->id);
         end = begin + 1;
-        while (end < saves.size() && same_list(end) && floating(saves[end]->saved_register->id) == vfp &&
+        while (end < saves.size() && same_list(begin, end) && floating(saves[end]->saved_register->id) == vfp &&
                (!vfp || (end - begin < 32 && saves[end]->saved_register->id ==
                                              saves[end - 1]->saved_register->id + 1))) ++end;
         machine::FrameEffect push;
@@ -279,7 +296,7 @@ bool frame(native::FunctionLowering& lowering) {
         unsigned extra = 0;
         if (pop_link && !begin && end == saves.size() && !home && !frame.has_frame_pointer &&
             saves.front()->saved_register->id >= 4 && saves.back()->saved_register->id == lr &&
-            below && below <= 4 * (4 - results)) {
+            below && below <= (compact ? 4 * (4 - results) : results < 4 ? 4U : 0U)) {
             extra = below / 4;
             for (unsigned r = 4 - extra; r < 4; ++r)
                 if (lowering.own.preserved_bits[r] ||
@@ -295,9 +312,23 @@ bool frame(native::FunctionLowering& lowering) {
         pop.operation = F::Restore;
         pop.update = machine::FrameUpdate::AfterMemory;
         pop.stack_delta = -push.stack_delta;
+        const bool carried = low_link && !pop_link && end - begin > 1 && saves[end - 1]->saved_register->id == lr;
+        if (carried) {
+            // The low registers return first, and the link by itself.
+            auto link_pop = pop;
+            link_pop.stack_delta = 4;
+            link_pop.transfers = {{hard(lr), 0, saves[end - 1]->id}};
+            program.epilogue.push_back(machine::frame_instruction(Op::Frame, std::move(link_pop), f.location));
+            program.epilogue.back().clobbers.push_back(hard(3));
+            pop.stack_delta -= 4;
+            pop.transfers.pop_back();
+        }
         pair(push, pop);
         for (unsigned r = 4 - extra; r < 4; ++r)
             program.epilogue.back().clobbers.push_back(hard(r));
+        if (!passed.empty() && saves[begin]->saved_register->id >= 8 && saves[begin]->saved_register->id != lr)
+            for (auto* i : {&program.prologue.back(), &program.epilogue.back()})
+                i->clobbers.assign(passed.begin(), passed.begin() + static_cast<std::ptrdiff_t>(end - begin));
     }
     // Each update is one encodable instruction with its own CFA change.
     const auto adjust_stack = [&](unsigned step) {

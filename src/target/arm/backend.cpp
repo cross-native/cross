@@ -1412,7 +1412,9 @@ unsigned return_cost(const machine::Function& f) {
         const bool wide = std::ranges::any_of(effect.transfers, [](const auto& t) {
             return t.reg.id >= 8 && t.reg.id != lr;
         });
-        extra += wide ? 2U : 1U;
+        // Thumb-1 pops high registers into low ones and moves each.
+        const bool passed = !effect.transfers.empty() && effect.transfers.front().reg.id >= 8 && !i.clobbers.empty();
+        extra += passed ? 1U + static_cast<unsigned>(effect.transfers.size()) : wide ? 2U : 1U;
     }
     if (!leave.empty() && !leave.back().frame_effect->transfers.empty() &&
         leave.back().frame_effect->transfers.back().reg.id == lr) --extra;

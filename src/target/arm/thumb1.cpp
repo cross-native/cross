@@ -723,6 +723,9 @@ unsigned thumb1_max_bytes(const Instruction& i, bool pic) {
     if (i.opcode == Op::Blx) return 8;
     // Four bytes of magnitude, three shifts, a possible negate and ADD.
     if (i.frame_effect && std::abs(i.frame_effect->stack_delta) > 508) return 18;
+    // High registers move one by one in front of or behind their list.
+    if (i.frame_effect && !i.frame_effect->transfers.empty() && i.frame_effect->transfers.front().reg.id >= 8)
+        return 2 + 2 * static_cast<unsigned>(i.frame_effect->transfers.size());
     if (i.opcode == Op::Bl || i.opcode == Op::Builtin || i.frame_effect) return 4;
     if (i.opcode == Op::B || i.opcode == Op::Bcc) return pic ? 14 : 12;
     return 2;
