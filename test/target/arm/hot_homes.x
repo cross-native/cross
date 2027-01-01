@@ -27,6 +27,26 @@ global volatile u32 results[3];
 global volatile u32 trips = 71;
 global i16 data[3] = {11, 22, -345};
 
+[[noinline]] global u32 rows(u8 *buf, const u8 *s, u32 w, u32 h, u32 k) {
+    u32 a = 0;
+    for (u32 row = 0; row < h; ++row) {
+        u8 *d = buf + (row & 1u32) * w;
+        u8 *p = buf + (~row & 1u32) * w;
+        switch (*s++) {
+        case 0: a = bump(a); break;
+        case 1:
+            for (u32 i = k; i < w; ++i) d[i] = (u8)(s[i] + p[i]);
+            break;
+        case 2:
+            for (u32 i = k; i < w; ++i) d[i] = (u8)(s[i] + d[i - k]);
+            break;
+        default: return a;
+        }
+        s += w;
+    }
+    return a;
+}
+
 global i32 test_main() {
     if (scramble(0xfedcba98u32, 0x76543210u32, 0x4321u32, 0x12345678u32,
                  trips) != 0xdf707ee5u32) return 1;
@@ -40,5 +60,8 @@ global i32 test_main() {
     neighbors(results);
     if (results[0] != 0x12345678u32 || results[1] != 0x1234567bu32 ||
         results[2] != 0x12345675u32) return 8;
+    u8 buf[6] = {1, 0, 0, 0, 0, 0};
+    u8 input[12] = {2, 0, 3, 5, 1, 0, 7, 11, 0, 0, 0, 0};
+    if (rows(buf, input, 3, 3, 1) != 0x40000u32 || buf[4] != 11 || buf[5] != 20) return 9;
     return 0;
 }

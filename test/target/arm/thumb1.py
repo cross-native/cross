@@ -105,6 +105,9 @@ for arch, cpu in (("armv4t", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11
     plain = check(hot, "-O2")
     assert code_lines(plain.encode()) == code_lines(check(hot, "-O2", "-g").encode())
     assert "lsls" in plain.split("bump:")[1].split(".size")[0]
+    # The row selector is already in a register when the switch starts.
+    rows = plain.split("rows:")[1].split(".size")[0]
+    assert not re.search(r"ldr (r[0-7]),\[r13,.*\n\s*cmp \1,#(?:0|2)\b", rows)
     near = plain.split("neighbors:")[1].split(".size")[0]
     assert near.count("ldr ") == 1 and "adds " in near and "subs " in near
     loop = plain.split("scramble:")[1].split(".size")[0]

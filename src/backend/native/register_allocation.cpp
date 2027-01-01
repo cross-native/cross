@@ -5381,7 +5381,10 @@ AllocationResult Allocator::run() {
                 keep_region_reloads(ReloadScope::Block, problem);
                 keep_region_reloads(ReloadScope::Paths, problem);
             }
-            if (policy_.split_reload_regions && !homes_.empty() && !function_.calls_returns_twice)
+            // A bounded trial can reuse the path weights already computed
+            // for a loop with calls and competing spill regions.
+            if ((policy_.split_reload_regions || (policy_.reload_trials && !frequencies.empty())) &&
+                !homes_.empty() && !function_.calls_returns_twice)
                 keep_region_reloads(ReloadScope::Parts, problem);
             if (policy_.price_loop_spills && !homes_.empty() && !function_.calls_returns_twice &&
                 function_.labels.empty() && indexed_blocks(function_))
