@@ -28,6 +28,7 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <memory>
 #include <numeric>
 #include <optional>
 #include <set>
@@ -213,7 +214,14 @@ std::size_t inline_float_instructions(const ManagedFunction& function, const hir
     return size > 5 * traffic ? traffic : size;
 }
 
-} // namespace
+// Argument constants change the estimate, but neither aliasing in
+// the original body nor its dominator tree.
+struct EstimateAnalyses {
+    EstimateAnalyses(const ManagedFunction& function, const hir::Module& module, const TargetInfo& target)
+        : accesses(function, module, target), dominators(function) {}
+    AccessAnalysis accesses;
+    DominatorTree dominators;
+};
 
 // The instructions that the target emits for `function` once it is inlined
 // with the constant `arguments` and cleaned up. What promotion, folding, and
@@ -228,12 +236,12 @@ std::size_t inline_float_instructions(const ManagedFunction& function, const hir
 // accesses, multiplications, divisions, and indexed addresses cost what the
 // target's cost model gives them, a call one more per argument it passes,
 // and a conditional branch or a trap one.
-std::size_t estimated_instructions(const ManagedFunction& function, const hir::Module& hir_module,
+std::size_t estimate_body(const ManagedFunction& function, const hir::Module& hir_module,
                         const Subtarget& subtarget, const CompilerOptions& options,
                         std::span<const KnownArgument> arguments,
                         std::span<const ValueId> sequence,
                         std::span<std::optional<std::size_t>> block_costs,
-                        bool inlined_parameters) {
+                        bool inlined_parameters, const EstimateAnalyses* cached) {
     const auto& target = subtarget.target();
     const auto& values = function.values;
     IntegerFolder known(function, hir_module, arguments);
@@ -516,7 +524,9 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
     // Scalar replacement keeps a local record in registers when no pointer
     // holds its address, no access indexes it, and nothing but its loads and
     // stores names it.
-    const AccessAnalysis accesses(function, hir_module, target);
+    std::optional<EstimateAnalyses> local;
+    if (!cached) cached = &local.emplace(function, hir_module, target);
+    const auto& accesses = cached->accesses;
     std::vector<bool> replaced(function.slots.size());
     if (options.tree_sra) {
         for (const auto& slot : function.slots) {
@@ -651,7 +661,7 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
     std::vector<std::size_t> heads(values.size() + 1);
     std::vector<Entry> done;
     std::vector<std::uint64_t> words, key;
-    const DominatorTree dominators(function);
+    const auto& dominators = cached->dominators;
     std::vector<std::size_t> position(function.blocks.size());
     for (std::size_t index = 0; index < order.size(); ++index) position[order[index]] = index;
     // The operation of a value without effects that only its operands and
@@ -811,6 +821,18 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
         if (!block_costs.empty()) block_costs[index] = total - before;
     }
     return total;
+}
+
+} // namespace
+
+std::size_t estimated_instructions(const ManagedFunction& function, const hir::Module& hir_module,
+                        const Subtarget& subtarget, const CompilerOptions& options,
+                        std::span<const KnownArgument> arguments,
+                        std::span<const ValueId> sequence,
+                        std::span<std::optional<std::size_t>> block_costs,
+                        bool inlined_parameters) {
+    return estimate_body(function, hir_module, subtarget, options, arguments, sequence,
+                         block_costs, inlined_parameters, nullptr);
 }
 
 namespace {
@@ -1710,6 +1732,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
     // `entry_visits`, with the loop estimate for its blocks.
     constexpr std::uint64_t entry_visits = 1024, most_visits = std::uint64_t{1} << 30;
     std::vector<std::optional<std::uint64_t>> run_times(revisions.size());
+    std::vector<std::unique_ptr<EstimateAnalyses>> analyses;
     // The cost of a body at a revision with the constants that a call passes.
     std::map<std::vector<std::uint64_t>, std::size_t> constant_costs;
     std::vector<std::optional<bool>> required_edges(revisions.size());
@@ -1956,7 +1979,12 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
                 const bool records = (relative || record_size || integer_leaf) && record_parameters;
                 if (!records && std::ranges::none_of(arguments, &KnownArgument::constant)) return body_cost(*callee);
                 const auto priced = [&] {
-                    return estimated_instructions(*callee, hir_module, caller.processor(subtarget), options, arguments, {}, {}, records);
+                    const auto& cpu = caller.processor(subtarget);
+                    if (analyses.empty())
+                        return estimated_instructions(*callee, hir_module, cpu, options, arguments, {}, {}, records);
+                    auto& cached = analyses[callee->source.value];
+                    if (!cached) cached = std::make_unique<EstimateAnalyses>(*callee, hir_module, cpu.target());
+                    return estimate_body(*callee, hir_module, cpu, options, arguments, {}, {}, records, cached.get());
                 };
                 std::vector<std::uint64_t> key{callee->source.value, revisions[callee->source.value]};
                 for (const auto& argument : arguments) {
@@ -2462,6 +2490,9 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         if (best) queue.insert(*best);
     };
 
+    // During ranking only a splice can change a body. Release its
+    // analyses before editing it and all remaining ones before cleanup.
+    analyses.resize(revisions.size());
     for (std::size_t i = 0; i < callers.size(); ++i) refresh(i);
     while (!queue.empty()) {
         const auto next = *queue.begin();
@@ -2481,6 +2512,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         for (const auto id : edges) --changed_counts[id.value];
         edges.clear();
         // The budget traversal recounts the actual remaining edges after pruning.
+        analyses[index].reset();
         const auto removed = splice(state, next, false);
         compact(state, removed, next.guarded);
         direct_calls[next.caller].reset();
@@ -2513,6 +2545,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         }
         for (const auto caller : affected) refresh(caller);
     }
+    analyses.clear();
     for (auto& state : callers)
         if (!state.cleanup.removed.empty()) {
             state.cleanup.finish(state.body);
