@@ -213,7 +213,7 @@ void check_tls() {
     const auto dtprel = target.dwarf_dtprel;
     for (bool descriptors : {true, false}) {
         target.descriptor_tls = descriptors;
-        const auto assembly = native::emit_module_assembly({hir, data, managed, {}, {}}, {},
+        const auto assembly = native::emit_module_assembly({hir, data, managed}, {},
                                                            *selected, options, diagnostics);
         require(assembly.find("example_tls:") != assembly.npos);
         require((assembly.find(".Lcross.tls.0:") != assembly.npos) == descriptors);
