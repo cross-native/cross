@@ -53,6 +53,5 @@ after = compile_case(True)
 assert before == after, f"{target}: editing first.x changed code, patch labels or rows in second.x"
 private = "L" if "apple" in target else ".L"
 patch = "^" + re.escape(private + "cross.patch.")
-assert re.search(patch + r'value\.\d+\.end:', after, re.M), target
-if raw:
-    assert re.search(patch + r'\d+\.end:', after, re.M), target
+cells = re.findall(patch + r'value\.\d+\.end:', after, re.M)
+assert len(set(cells)) == (2 if raw else 1), (target, cells)

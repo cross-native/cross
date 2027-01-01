@@ -59,7 +59,7 @@ struct Flow {
 } // namespace
 
 std::vector<bool> observable_functions(const ManagedModule& m, const hir::Module& h,
-                                      const data::Module& data, const RawModule& raw,
+                                      const data::Module& data,
                                       const CompilerOptions& options) {
     if (options.merge_functions == MergeFunctions::Off) return {};
     const auto count = h.functions.size();
@@ -76,7 +76,7 @@ std::vector<bool> observable_functions(const ManagedModule& m, const hir::Module
     // A naked transfer or an existing alias needs the original symbol
     // even when the user has waived address identity.
     for (const auto& f : h.functions)
-        if (aliases.contains(f.link_symbol) || raw.function_references.contains(f.id.value))
+        if (aliases.contains(f.link_symbol))
             g.expose(f.id.value);
     if (options.merge_functions == MergeFunctions::All) return g.solve(count);
     for (const auto& f : h.functions)
@@ -89,7 +89,7 @@ std::vector<bool> observable_functions(const ManagedModule& m, const hir::Module
         const auto& e = h.object(o.source);
         const auto n = globals + o.source.value;
         if (e.linkage == Linkage::Global || e.section || o.used || o.retain || e.weak ||
-            e.fixed_address || aliases.contains(e.link_symbol) || raw.object_references.contains(e.id.value))
+            e.fixed_address || aliases.contains(e.link_symbol))
             g.expose(n);
         const auto link = [&](const data::AddressConstant& address) {
             if (address.function) {

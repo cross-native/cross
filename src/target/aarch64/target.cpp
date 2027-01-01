@@ -307,7 +307,6 @@ TargetInfo make_target() {
     // The models give the instruction table, which Cross's assembler
     // encodes.
     result.instruction_model = &instruction_model;
-    result.naked_lowering = NakedLowering::Constrained;
     result.places_naked_endpoints = true;
     // MIR splits 128-bit integers into 64-bit halves.
     result.select_vector = [](const Subtarget& cpu, unsigned, unsigned, bool) {

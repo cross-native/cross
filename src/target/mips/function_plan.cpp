@@ -146,7 +146,6 @@ std::unordered_set<std::uint32_t> FunctionPlanner::probe_branch_bases(
     if (size && !wide_addresses_ && !far_calls() && options_.private_abi && options_.ipa_ra &&
         !options_.function_sections && !options_.section_group && !subtarget_.lacks_instructions() &&
         !release6(subtarget_) && !subtarget_.has_feature(Feature::FixR5900) &&
-        std::ranges::none_of(hir_.functions, [](const auto& e) { return e.ownership == hir::BodyOwnership::RawMir; }) &&
         hazard_group(managed_, subtarget_).empty())
         return shorten_pic_calls(module, scheduler);
     for (const auto& function : module.functions)

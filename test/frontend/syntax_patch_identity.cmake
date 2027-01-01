@@ -68,7 +68,7 @@ checked("copied raw operand" "${CC}" -S "${OUTPUT}/raw-copy.x" -o "${OUTPUT}/raw
 file(READ "${OUTPUT}/raw-copy.s" assembly)
 string(REGEX MATCHALL "movabsq[ \t]+" materializers "${assembly}")
 list(LENGTH materializers cell_count)
-if(NOT cell_count EQUAL 1 OR NOT assembly MATCHES "(Lcross[.]patch[.][0-9]+[.]end):")
+if(NOT cell_count EQUAL 1 OR NOT assembly MATCHES "(Lcross[.]patch[.]value[.][0-9]+[.]end):")
     message(FATAL_ERROR "expected one immediate field for the copied raw operand")
 endif()
 string(FIND "${assembly}" "${CMAKE_MATCH_1}-8(%rip)" cell_read)

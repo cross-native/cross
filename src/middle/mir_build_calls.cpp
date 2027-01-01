@@ -476,6 +476,16 @@ const hir::Function* ManagedLowerer::named_function(const Expr& argument) const 
     return resolve_function(argument);
 }
 
+const RegisterEntry* ManagedLowerer::instruction_register(const Expr& argument) const {
+    const auto& arg = without_parentheses(argument);
+    if (arg.kind != Expr::Kind::Name) return nullptr;
+    if (arg.text.starts_with("$::reg::")) return find_register(target_, arg.text.substr(8));
+    const auto* local = find_local(name_key(arg));
+    if (!local || local->dynamic_address) return nullptr;
+    const auto& physical = current_.slots[local->slot.value].physical_location;
+    return physical ? find_register(target_, *physical) : nullptr;
+}
+
 bool ManagedLowerer::machine_operand_matches(const InstructionOperandEntry& field,
                              const Expr& argument, unsigned& materialized) {
     if (field.allow_label) {
@@ -487,18 +497,10 @@ bool ManagedLowerer::machine_operand_matches(const InstructionOperandEntry& fiel
     if (naked_ && target_.instruction_model && target_.instruction_model->fixed_operands) {
         if (argument.kind == Expr::Kind::Call && argument.left && argument.left->text == "$::patch")
             return field.patchable;
-        if (argument.kind == Expr::Kind::Name) {
-            const auto* local = find_local(name_key(argument));
-            const auto* view = argument.text.starts_with("$::reg::")
-                ? find_register(target_, argument.text.substr(8)) : nullptr;
-            if (local && !local->dynamic_address) {
-                const auto& reg = current_.slots[local->slot.value].physical_location;
-                if (reg) view = find_register(target_, *reg);
-            }
-            if (view) return field.allow_register && view->bits == field.register_bits &&
+        if (const auto* view = instruction_register(argument))
+            return field.allow_register && view->bits == field.register_bits &&
                 (field.register_class.empty() || field.register_class == view->register_class) &&
                 (field.register_storage.empty() || field.register_storage == view->storage);
-        }
         if (!field.allow_immediate && !field.allow_memory) return false;
     }
     const auto type = infer_type(argument);
@@ -508,6 +510,7 @@ bool ManagedLowerer::machine_operand_matches(const InstructionOperandEntry& fiel
         return (!field.memory_bits ||
                 (pointee && type_bits(hir_, *pointee) == field.memory_bits)) &&
                (field.role == InstructionOperandRole::Input ||
+                (naked_ && target_.instruction_model && target_.instruction_model->fixed_operands) ||
                 (pointee && !hir_.type(*pointee).is_const));
     }
     if (field.allow_register && (name || (field.role == InstructionOperandRole::Input &&
@@ -574,6 +577,7 @@ const InstructionEntry* ManagedLowerer::select_machine_form(const Expr& call) {
     const auto immediates = machine_immediates(call);
     unsigned best{};
     const auto forms = find_instruction_forms(target_, name);
+    std::optional<std::string_view> required_class;
     for (const auto* form : forms) {
         if (form->operands.size() != call.arguments.size()) continue;
         arity = true;
@@ -584,6 +588,12 @@ const InstructionEntry* ManagedLowerer::select_machine_form(const Expr& call) {
             if (!machine_operand_matches(
                     form->operands[index],
                     without_parentheses(*call.arguments[index]), materialized)) {
+                if (forms.size() == 1 && naked_ && target_.instruction_model && target_.instruction_model->fixed_operands) {
+                    const auto& field = form->operands[index];
+                    const auto* reg = instruction_register(*call.arguments[index]);
+                    if (field.allow_register && !field.register_class.empty() && reg &&
+                        field.register_class != reg->register_class) required_class = field.register_class;
+                }
                 matches = false;
                 break;
             }
@@ -615,6 +625,8 @@ const InstructionEntry* ManagedLowerer::select_machine_form(const Expr& call) {
     } else if (!arity) {
         message = prefix + "has no form accepting " +
                   std::to_string(call.arguments.size()) + " operands";
+    } else if (required_class) {
+        message = "instruction operand requires target register class '" + std::string(*required_class) + "'";
     } else if (naked_ && call.arguments.size() == 1 &&
                std::ranges::any_of(forms, [](const auto* form) {
                    return form->operands.size() == 1 && form->operands.front().allow_label;
@@ -731,17 +743,9 @@ ContinuationTask<std::optional<ValueId>> ManagedLowerer::lower_machine_instructi
         const auto at = expression.location;
         if (form->control == Control::UnconditionalBranch && form->operands.back().allow_label)
             co_return co_await lower_machine_branch_async(expression, *form);
-        const auto view = [&](const Expr& expr) -> const RegisterEntry* {
-            const auto& arg = without_parentheses(expr);
-            if (arg.kind != Expr::Kind::Name) return nullptr;
-            if (arg.text.starts_with("$::reg::")) return find_register(target_, arg.text.substr(8));
-            const auto* local = find_local(name_key(arg));
-            if (!local || local->dynamic_address) return nullptr;
-            const auto& physical = current_.slots[local->slot.value].physical_location;
-            return physical ? find_register(target_, *physical) : nullptr;
-        };
         const auto binding = [&](const Expr& expr) -> std::optional<std::uint32_t> {
-            if (const auto* reg = view(expr)) return static_cast<std::uint32_t>(reg - target_.registers.data());
+            if (const auto* reg = instruction_register(expr))
+                return static_cast<std::uint32_t>(reg - target_.registers.data());
             return {};
         };
         std::vector<FixedOperand> fields(form->operands.size());
@@ -762,6 +766,10 @@ ContinuationTask<std::optional<ValueId>> ManagedLowerer::lower_machine_instructi
                     co_return fail("requires a hard-bound address register");
                 const auto bytes = hir::layout_size(hir_, *type, target_);
                 if (!bytes) co_return fail("requires a complete object type");
+                if (hir_.type(*type).is_atomic && !field.allow_atomic_memory)
+                    co_return fail("ordinary instruction form cannot access an atomic-qualified lvalue");
+                if (field.role != InstructionOperandRole::Input && hir_.type(*type).is_const)
+                    co_return fail("instruction cannot write a const-qualified lvalue");
                 operand.memory = true;
                 is_volatile |= hir_.type(*type).is_volatile;
                 if (arg.kind == Expr::Kind::Binary && arg.right) {
@@ -782,6 +790,14 @@ ContinuationTask<std::optional<ValueId>> ManagedLowerer::lower_machine_instructi
             } else if (field.allow_register && (operand.reg = binding(arg))) {
                 if (field.role != InstructionOperandRole::Input && !target_.registers[*operand.reg].instruction_writable)
                     co_return fail("cannot modify this register directly");
+            } else if (field.allow_immediate && arg.evaluated_integer) {
+                // Preserve the mathematical value, including a narrow
+                // negative operand, until the instruction encodes it.
+                const auto& initial = *arg.evaluated_integer;
+                const auto number = convert_integer(initial.value,
+                    {builtin_bits(initial.type, hir_.address_bits), builtin_signed(initial.type), false},
+                    {64, field.immediate_signed, false});
+                inputs.push_back(constant(number.low, *hir_.builtin(BuiltinType::U64), arg.location));
             } else if (field.allow_immediate) {
                 const auto value = co_await lower_expression_async(arg);
                 if (!value) co_return std::nullopt;
@@ -814,8 +830,7 @@ ContinuationTask<std::optional<ValueId>> ManagedLowerer::lower_machine_instructi
           form->branch_condition != InstructionBranchCondition::None))) {
         co_return co_await lower_machine_branch_async(expression, *form);
     }
-    // A naked body leaves through a raw return; raw branches stay in the
-    // raw lowerer, structured control and goto cover branching here.
+    // A naked body leaves through a target return, trap or symbolic jump.
     const bool exit = symbolic_jump || form->control == InstructionControlEffect::RawReturn ||
                       form->control == InstructionControlEffect::Trap;
     if (form->control != InstructionControlEffect::None &&
@@ -939,6 +954,12 @@ ContinuationTask<std::optional<ValueId>> ManagedLowerer::lower_machine_branch_as
     const auto result = add_value(
         ValueKind::VoidValue, *hir_.builtin(BuiltinType::Void), location);
     if (form.control == InstructionControlEffect::UnconditionalBranch) {
+        if (target_.instruction_model && target_.instruction_model->fixed_operands) {
+            // An explicit jump must survive even when its target is next.
+            const auto address = label_address(*label, target.location);
+            terminate(TerminatorKind::IndirectBranch, location, address, {found->second});
+            co_return result;
+        }
         terminate(TerminatorKind::Branch, location, std::nullopt,
                   {found->second});
         co_return result;
@@ -1469,8 +1490,7 @@ ContinuationTask<std::optional<ValueId>> ManagedLowerer::lower_resolved_call_asy
             failed_ = true;
             co_return std::nullopt;
         }
-        const bool naked_register = callee && callee->naked &&
-            target_.naked_lowering == NakedLowering::Constrained;
+        const bool naked_register = callee && callee->naked;
         const bool manual_cell = parameter.mode == ParameterMode::In && !naked_register &&
                                  parameter.physical_location &&
                                  *parameter.physical_location != "auto";

@@ -8,6 +8,7 @@ import sys
 
 cc, arch = sys.argv[1:]
 target, register, clobbers, link, marker = {
+    "x86_64": ("x86_64-linux-gnu", "rax", ["rax"], "", "nop"),
     "aarch64": ("aarch64-linux-gnu", "x30", ["x30", "x9", "x10", "x16", "x17"], "", "eret"),
     "arm": ("armv7-linux-gnueabihf", "r14", ["r0", "r1", "r2", "r3", "r12"], "", "wfi"),
     "mips": ("mips-linux-gnu", "ra", ["ra", "at", "t0", "t1"], "", "syscall"),

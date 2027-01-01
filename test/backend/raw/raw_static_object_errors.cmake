@@ -29,7 +29,7 @@ endfunction()
 expect_failure(0 "raw code cannot address thread-local object 'per_thread'")
 expect_failure(1 "raw code cannot address preemptible object 'exported' without a GOT entry" -fpic)
 expect_failure(1 "needs the small or kernel code model" -mcmodel=medium)
-expect_failure(2 "raw-compatible code can take only the address of a static-duration object")
+expect_failure(2 "a register object has no address")
 expect_failure(3 "raw code reaches fixed-address object 'far_status' only through a 32-bit absolute address")
 
 # Position-independent executables reach their own definitions directly.

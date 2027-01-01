@@ -1,10 +1,12 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "backend/native/naked.hpp"
+#include "middle/mir_types.hpp"
 
 #include <algorithm>
 #include <deque>
 #include <set>
+#include <tuple>
 
 namespace cross::native {
 namespace {
@@ -19,7 +21,7 @@ struct State {
 
 std::uint64_t verify_naked(const mir::ManagedFunction& body, const hir::Module& hir, const TargetInfo& target,
                            const mir::EndpointRegisters& endpoints, Diagnostics& diagnostics) {
-    if (body.blocks.empty()) return 0;
+    if (body.blocks.empty() || !target.instruction_model) return 0;
     const auto& model = *target.instruction_model;
     const auto& entity = hir.function(body.source);
     const auto& stack = model.ordered_registers;
@@ -58,9 +60,9 @@ std::uint64_t verify_naked(const mir::ManagedFunction& body, const hir::Module& 
         labels[item.block.value] = &label;
         if (label.is_global) start(item.block);
     }
-    std::set<std::pair<unsigned, std::string>> errors;
+    std::set<std::tuple<const SourceFile*, std::size_t, std::string>> errors;
     const auto report = [&](SourceLocation location, std::string message) {
-        if (errors.emplace(location.offset, message).second) diagnostics.error(location, message);
+        if (errors.emplace(location.file, location.offset, message).second) diagnostics.error(location, message);
     };
     const auto bank = std::string(model.ordered_register_class);
     while (!work.empty()) {
@@ -70,7 +72,15 @@ std::uint64_t verify_naked(const mir::ManagedFunction& body, const hir::Module& 
         const auto& block = body.blocks[id.value];
         for (const auto value_id : block.values) {
             const auto& value = body.values[value_id.value];
-            if (value.kind != mir::ValueKind::MachineInstruction) continue;
+            if (value.kind != mir::ValueKind::MachineInstruction) {
+                if (model.arithmetic_flags.empty()) continue;
+                const bool binary = value.kind == mir::ValueKind::Binary &&
+                    (mir::is_comparison(value.binary) || mir::integer_type(hir, value.type));
+                const bool unary = value.kind == mir::ValueKind::Unary &&
+                    value.unary != mir::UnaryOperation::BitNot && mir::integer_type(hir, value.type);
+                if (binary || unary) state.defined.insert(model.arithmetic_flags);
+                continue;
+            }
             const auto& form = instruction_form(target, value.instruction_form);
             const auto at = value.location;
             const auto read = [&](std::string_view resource) {
@@ -125,7 +135,7 @@ std::uint64_t verify_naked(const mir::ManagedFunction& body, const hir::Module& 
             }
         }
         const auto& term = block.terminator;
-        if (term.kind == mir::TerminatorKind::IndirectBranch && term.value &&
+        if (term.kind == mir::TerminatorKind::IndirectBranch && term.successors.empty() && term.value &&
             (state.bytes || state.depth != entry.depth)) {
             const auto& address = body.values[term.value->value];
             if (address.kind == mir::ValueKind::FunctionAddress || address.kind == mir::ValueKind::LabelAddress)

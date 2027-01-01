@@ -10,7 +10,7 @@
 #include "middle/machine_ir.hpp"
 #include "middle/mir.hpp"
 #include "middle/mir_transform.hpp"
-#include "middle/raw_mir.hpp"
+#include "middle/assembly.hpp"
 #include "target/target.hpp"
 #include "target/subtarget.hpp"
 #include "target/x86_64/dynamic_abi_plan.hpp"

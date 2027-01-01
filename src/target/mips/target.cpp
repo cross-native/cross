@@ -1011,7 +1011,6 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
         {{"fixed_vectors", {}}, {"integer128", {}}, {"atomics", "m.llsc"}, {"thread_local", {}}},
         {{"eabi32", 32}},
         target_hazard_events(),
-        NakedLowering::Constrained,
         {{"$::sqrt", "$::_sqrt"}},
     };
     // The models give the instruction table.

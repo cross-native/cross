@@ -711,7 +711,8 @@ void AssemblyEmitter::select_block_transfer(machine::Function& function, const m
     case machine::InstructionKind::Branch:
         copy_edge(owner.successors.front());
         if (function.frame.ends_at(owner.id)) code.push_back(layout_step(transfer, Opcode::LayoutFrameExit));
-        fallthrough_or_jump(owner.successors.front());
+        if (transfer.opcode == Opcode::EntryJump) jump(owner.successors.front());
+        else fallthrough_or_jump(owner.successors.front());
         return;
     case machine::InstructionKind::IndirectBranch: {
         if (const auto index = native::jump_table_index(transfer)) {

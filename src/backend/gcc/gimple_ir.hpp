@@ -19,7 +19,7 @@ class GimpleTextSerializer {
 public:
     GimpleTextSerializer(const CompilerOptions& options,
                          Diagnostics& diagnostics, GimpleStart start);
-    std::string serialize(const codegen::ModuleView& module);
+    std::string serialize(const codegen::ModuleView& module, const Subtarget& cpu);
 
 private:
     const CompilerOptions& options_;

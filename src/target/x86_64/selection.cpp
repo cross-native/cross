@@ -1959,7 +1959,7 @@ void MachineLowerer::lower_blocks(const mir::ManagedFunction& source) {
             if (!term.value) continue;
             const auto kind = source.values[term.value->value].kind;
             if ((term.kind == mir::TerminatorKind::ConditionalBranch && kind == mir::ValueKind::MachineInstruction) ||
-                (term.kind == mir::TerminatorKind::IndirectBranch &&
+                (term.kind == mir::TerminatorKind::IndirectBranch && term.successors.size() <= 1 &&
                  (kind == mir::ValueKind::FunctionAddress || kind == mir::ValueKind::LabelAddress)))
                 encoded.insert(term.value->value);
         }
@@ -2007,8 +2007,6 @@ void MachineLowerer::lower_blocks(const mir::ManagedFunction& source) {
                 target.instructions.push_back(lower_carry_step(managed_value, step->second));
                 continue;
             }
-            if (entity.naked && (managed_value.kind == mir::ValueKind::LifetimeStart ||
-                                 managed_value.kind == mir::ValueKind::LifetimeEnd)) continue;
             if (entity.naked && (managed_value.kind == mir::ValueKind::LifetimeStart ||
                                  managed_value.kind == mir::ValueKind::LifetimeEnd)) continue;
             if (managed_value.parameter_unused || managed_value.kind == mir::ValueKind::VoidValue ||
@@ -2174,10 +2172,17 @@ void MachineLowerer::lower_blocks(const mir::ManagedFunction& source) {
                 terminator.operands.push_back(register_operand(endpoint));
             }
         } else {
-            if (entity.naked && end.kind == mir::TerminatorKind::IndirectBranch &&
-                end.value && encoded.contains(end.value->value)) {
+            const bool direct_jump = entity.naked && end.kind == mir::TerminatorKind::IndirectBranch &&
+                                     end.value && encoded.contains(end.value->value);
+            if (direct_jump && !end.successors.empty()) {
+                terminator.kind = machine::InstructionKind::Branch;
+                terminator.location = end.location;
+                terminator.opcode = Opcode::EntryJump;
+                terminator.operands.push_back(block_operand({end.successors.front().value}));
+            } else if (direct_jump) {
                 const auto& address = source.values[end.value->value];
                 auto jump = target_instruction(Opcode::EntryJump, end.location);
+                if (end.naked_must_tail) jump.direct_callee = address.callee;
                 machine::SymbolOperand symbol;
                 symbol.is_function = true;
                 if (address.kind == mir::ValueKind::FunctionAddress) {

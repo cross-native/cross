@@ -2349,14 +2349,9 @@ private:
             }
             if (!function.definition) {
                 function.ownership = BodyOwnership::None;
-            } else if (function.naked) {
-                function.ownership =
-                    target_.naked_lowering == NakedLowering::Constrained
-                        ? BodyOwnership::ManagedAst
-                        : BodyOwnership::RawMir;
-                validate_naked_interface(function);
             } else {
                 function.ownership = BodyOwnership::ManagedAst;
+                if (function.naked) validate_naked_interface(function);
             }
             if (function.definition && function.definition->body) {
                 collect_labels(function, *function.definition->body);
@@ -4030,12 +4025,6 @@ const Label* Module::global_label(std::string_view qualified_name) const {
         }
     }
     return nullptr;
-}
-
-bool Module::raw_owned(const FunctionDecl& declaration) const {
-    const auto* entity = function(declaration);
-    return entity && entity->definition == &declaration &&
-           entity->ownership == BodyOwnership::RawMir;
 }
 
 std::string label_stem(const Function& function) {

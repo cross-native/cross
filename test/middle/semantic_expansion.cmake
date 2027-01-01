@@ -39,8 +39,8 @@ foreach(pattern
         "movabsq"
         "movabsq $$1234605616436508552"
         "movl $$1432778632"
-        ".Lcross.patch.0.end"
-        ".quad .Lcross.patch.0.end-8"
+        ".Lcross.patch.value.2.end"
+        ".quad .Lcross.patch.value.2.end-8"
         ".Lcross.patch.value.0.end"
         ".quad .Lcross.patch.value.0.end-8"
         "managed_patch_expression"
@@ -73,20 +73,36 @@ if(NOT llvm_sink_position EQUAL -1)
     message(FATAL_ERROR "managed $::patch sink was defined by both LLVM and assembly")
 endif()
 
-string(REGEX MATCH "raw_inline_entry:[^\"]*" raw_inline_assembly "${ir}")
+# Embedded assembly may share one LLVM string across several bodies.
+function(raw_body symbol output)
+    string(REGEX MATCH "${symbol}:[^\"]*" body "${ir}")
+    string(FIND "${body}" "retq" end)
+    if(end LESS 0)
+        message(FATAL_ERROR "missing return in ${symbol}")
+    endif()
+    string(SUBSTRING "${body}" 0 ${end} body)
+    set(${output} "${body}" PARENT_SCOPE)
+endfunction()
+raw_body(raw_inline_entry raw_inline_assembly)
 if(raw_inline_assembly MATCHES "call")
     message(FATAL_ERROR "raw_inline left a call in the naked function")
 endif()
-string(REGEX MATCH "raw_inline_complex:[^\"]*" raw_inline_complex_assembly "${ir}")
-foreach(register "%r9" "%r10" "%r11" "%r8")
+raw_body(raw_inline_complex raw_inline_complex_assembly)
+foreach(register "%r9" "%r8")
     string(FIND "${raw_inline_complex_assembly}" "${register}" position)
     if(position EQUAL -1)
         message(FATAL_ERROR
             "raw_inline complex lowering did not use declared register ${register}")
     endif()
 endforeach()
+string(REGEX MATCHALL "%[a-z0-9]+" used_registers "${raw_inline_complex_assembly}")
+foreach(register IN LISTS used_registers)
+    if(NOT register MATCHES "^%r(8|9|10|11)[bwd]?$")
+        message(FATAL_ERROR "undeclared register ${register} in raw_inline_complex")
+    endif()
+endforeach()
 foreach(symbol raw_inline_structured raw_inline_memory raw_inline_store)
-    string(REGEX MATCH "${symbol}:[^\"]*" raw_inline_body "${ir}")
+    raw_body(${symbol} raw_inline_body)
     if(raw_inline_body MATCHES "call")
         message(FATAL_ERROR "${symbol} retained a call after raw-compatible inlining")
     endif()

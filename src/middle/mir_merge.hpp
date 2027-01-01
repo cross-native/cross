@@ -3,12 +3,11 @@
 #pragma once
 
 #include "middle/mir.hpp"
-#include "middle/raw_mir.hpp"
 
 namespace cross::mir {
 
 std::vector<bool> observable_functions(const ManagedModule&, const hir::Module&,
-                                      const data::Module&, const RawModule&, const CompilerOptions&);
+                                      const data::Module&, const CompilerOptions&);
 void merge_functions(ManagedModule&, hir::Module&, const std::vector<bool>&,
                      const Subtarget&, const CompilerOptions&);
 

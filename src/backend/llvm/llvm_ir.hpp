@@ -13,7 +13,7 @@ namespace cross::debug {
 class LlvmTextSerializer {
 public:
     LlvmTextSerializer(const CompilerOptions& options, Diagnostics& diagnostics);
-    std::string serialize(const codegen::ModuleView& module);
+    std::string serialize(const codegen::ModuleView& module, const Subtarget& cpu);
 
 private:
     const CompilerOptions& options_;

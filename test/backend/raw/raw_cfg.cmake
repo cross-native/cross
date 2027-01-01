@@ -24,9 +24,15 @@ run_cc("${OUTPUT}-windows.o" -c -O2 -target x86_64-w64-windows-gnu)
 
 foreach(suffix linux.s windows.s)
     file(READ "${OUTPUT}-${suffix}" assembly)
+    if(NOT assembly MATCHES "raw_jump_next:[^\t]*\taddq[ \t]+[$]-1, %rax[\n\r]+\tjmp[ \t]")
+        message(FATAL_ERROR "${suffix} lost an explicit jump to the following label")
+    endif()
+    if(NOT assembly MATCHES "raw_flags:[^\t]*\taddq[ \t]+[$]1, %rax[\n\r]+\tje[ \t]")
+        message(FATAL_ERROR "${suffix} lost the arithmetic flag dependency")
+    endif()
     foreach(pattern "raw_cfg:" "raw_goto:" "raw_computed_goto:"
                     "raw_goto_done:" ".globl raw_goto_done"
-                    "raw_structured:" "je" "jne" "ja" "jb" "jl" "jmp"
+                    "raw_structured:" "je" "jne" "jae" "jge" "jmp"
                     "*%rax" "pushq" "popq" "retq" ".Lcross.")
         string(FIND "${assembly}" "${pattern}" position)
         if(position EQUAL -1)

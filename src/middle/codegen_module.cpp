@@ -10,15 +10,22 @@
 
 namespace cross::codegen {
 
-const mir::ManagedFunction* ModuleView::managed_body(hir::FunctionId id) const {
-    return managed_.find(id);
+ModuleView::ModuleView(const hir::Module& hir, const data::Module& data, const mir::ManagedModule& managed)
+    : hir_(hir), data_(data), managed_(managed) {
+    std::unordered_set<std::uint32_t> sites;
+    for (const auto& function : managed.functions) {
+        for (const auto& value : function.values) {
+            if (value.kind != mir::ValueKind::PatchValue || !value.rare->patch_sink ||
+                !sites.insert(value.rare->patch_id).second) continue;
+            sinks_.insert(value.rare->patch_sink->object.value);
+            patch_relocations.push_back({*value.rare->patch_sink, value.rare->patch_id,
+                                         hir::type_bits(hir, value.type) / 8});
+        }
+    }
 }
 
-const mir::RawFunction* ModuleView::raw_body(hir::FunctionId id) const {
-    const auto found = std::find_if(
-        raw_.functions.begin(), raw_.functions.end(),
-        [id](const mir::RawFunction& function) { return function.source == id; });
-    return found == raw_.functions.end() ? nullptr : &*found;
+const mir::ManagedFunction* ModuleView::managed_body(hir::FunctionId id) const {
+    return managed_.find(id);
 }
 
 FunctionBodyKind ModuleView::body_kind(hir::FunctionId id) const {
@@ -27,7 +34,6 @@ FunctionBodyKind ModuleView::body_kind(hir::FunctionId id) const {
     if (function.ownership == hir::BodyOwnership::Discarded)
         return FunctionBodyKind::Discarded;
     if (managed_body(id)) return FunctionBodyKind::ManagedMir;
-    if (raw_body(id)) return FunctionBodyKind::RawMir;
     return FunctionBodyKind::Unlowered;
 }
 
@@ -42,7 +48,6 @@ bool ModuleView::fully_lowered() const {
 bool verify(const ModuleView& module, Diagnostics& diagnostics) {
     bool valid = true;
     std::unordered_set<std::uint32_t> managed_ids;
-    std::unordered_set<std::uint32_t> raw_ids;
     std::unordered_set<std::uint32_t> data_ids;
 
     for (const auto& object : module.data().objects) {
@@ -228,33 +233,6 @@ bool verify(const ModuleView& module, Diagnostics& diagnostics) {
         }
     }
 
-    for (const auto& function : module.raw().functions) {
-        if (function.source.value >= module.hir().functions.size()) {
-            diagnostics.error(function.location,
-                              "raw MIR refers to an unknown HIR function");
-            valid = false;
-            continue;
-        }
-        if (!raw_ids.insert(function.source.value).second) {
-            diagnostics.error(function.location,
-                              "raw MIR contains a duplicate function body");
-            valid = false;
-        }
-        const auto& entity = module.hir().function(function.source);
-        if (entity.ownership != hir::BodyOwnership::RawMir ||
-            !module.raw().owns(function.source) ||
-            !module.raw_assembly().owns(function.source)) {
-            diagnostics.error(function.location,
-                              "raw MIR disagrees with HIR or assembly ownership");
-            valid = false;
-        }
-        if (managed_ids.contains(function.source.value)) {
-            diagnostics.error(function.location,
-                              "function body is owned by both managed and raw MIR");
-            valid = false;
-        }
-    }
-
     for (const auto id : module.managed().definitions) {
         if (!managed_ids.contains(id)) {
             diagnostics.command_error(
@@ -262,71 +240,42 @@ bool verify(const ModuleView& module, Diagnostics& diagnostics) {
             valid = false;
         }
     }
-    for (const auto id : module.raw().definitions) {
-        if (!raw_ids.contains(id)) {
-            diagnostics.command_error(
-                "raw MIR ownership set contains no matching function");
-            valid = false;
-        }
-    }
-
     for (const auto& entity : module.hir().functions) {
         const bool has_managed = managed_ids.contains(entity.id.value);
-        const bool has_raw = raw_ids.contains(entity.id.value);
         if (entity.ownership == hir::BodyOwnership::ManagedMir &&
             !has_managed) {
             diagnostics.error(entity.location,
                               "HIR claims a missing managed MIR body");
             valid = false;
         }
-        if (entity.ownership == hir::BodyOwnership::RawMir && !has_raw) {
-            diagnostics.error(entity.location, "HIR claims a missing raw MIR body");
-            valid = false;
-        }
         if ((entity.ownership == hir::BodyOwnership::None ||
              entity.ownership == hir::BodyOwnership::ManagedAst ||
              entity.ownership == hir::BodyOwnership::Discarded) &&
-            (has_managed || has_raw)) {
+            has_managed) {
             diagnostics.error(entity.location,
                               "lowered function body has no matching HIR owner");
             valid = false;
         }
     }
 
-    for (const auto id : module.raw_assembly().definitions) {
-        if (!raw_ids.contains(id)) {
-            diagnostics.command_error(
-                "raw assembly ownership set contains no matching raw MIR body");
-            valid = false;
-        }
-    }
-    for (const auto id : module.raw_assembly().object_definitions) {
-        if (id >= module.hir().objects.size() || !data_ids.contains(id)) {
-            diagnostics.command_error(
-                "raw assembly owns an unknown data IR object");
-            valid = false;
-        }
-    }
     std::set<std::pair<std::uint32_t, std::uint64_t>> patch_sinks;
     const auto patch_address_size =
         (module.hir().address_bits + 7U) / 8U;
     for (const auto& relocation :
-         module.raw_assembly().patch_relocations) {
-        const auto object_id = relocation.sink.object.value;
+         module.patch_relocations) {
         const auto* object = module.data().find(relocation.sink.object);
         if (!object ||
-            !module.raw_assembly().object_definitions.contains(object_id) ||
-            relocation.end_label.empty() || relocation.field_bytes == 0 ||
+            relocation.field_bytes == 0 ||
             relocation.sink.offset > object->size ||
             patch_address_size > object->size - relocation.sink.offset) {
             diagnostics.command_error(
-                "raw assembly contains an invalid patch sink relocation");
+                "module contains an invalid patch sink relocation");
             valid = false;
             continue;
         }
-        if (!patch_sinks.emplace(object_id, relocation.sink.offset).second) {
+        if (!patch_sinks.emplace(relocation.sink.object.value, relocation.sink.offset).second) {
             diagnostics.command_error(
-                "raw assembly contains a duplicate patch sink relocation");
+                "module contains a duplicate patch sink relocation");
             valid = false;
         }
     }

@@ -10,7 +10,7 @@
 #include "middle/hir.hpp"
 #include "middle/machine_ir.hpp"
 #include "middle/mir.hpp"
-#include "middle/raw_mir.hpp"
+#include "middle/assembly.hpp"
 #include "target/subtarget.hpp"
 
 #include <cstdint>

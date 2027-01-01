@@ -1730,10 +1730,19 @@ void SimdSelection::integer_lane_to_float(bool unsigned_qword, unsigned bits, Re
     const auto scratch = gpr("r10", 64);
     wide_form(Op::SimdTestq, {r(reg), r(reg)});
     branch(Op::FlagsNotSign, direct);
-    move(Op::SimdMovq, reg, scratch);
-    wide_form(Op::SimdAndl, {imm(1)}, r(view(scratch, 32)), true);
-    wide_form(Op::SimdShrq, {imm(1)}, r(reg), true);
-    wide_form(Op::SimdOrq, {r(scratch)}, r(reg), true);
+    if (constrained_) {
+        // Keep the discarded bit as a sticky low bit for rounding.
+        const auto even = new_label();
+        wide_form(Op::SimdShrq, {imm(1)}, r(reg), true);
+        branch(Op::FlagsUge, even);
+        wide_form(Op::SimdOrq, {imm(1)}, r(reg), true);
+        place_label(even);
+    } else {
+        move(Op::SimdMovq, reg, scratch);
+        wide_form(Op::SimdAndl, {imm(1)}, r(view(scratch, 32)), true);
+        wide_form(Op::SimdShrq, {imm(1)}, r(reg), true);
+        wide_form(Op::SimdOrq, {r(scratch)}, r(reg), true);
+    }
     form(convert, {r(reg)}, r(dest)).may_trap = value_.may_trap;
     form(bits == 32 ? Op::SimdAddss : Op::SimdAddsd, {r(dest)}, r(dest), true).may_trap = value_.may_trap;
     jump(done);
@@ -1748,18 +1757,24 @@ void SimdSelection::float_lane_to_integer(bool unsigned_qword, unsigned bits, Re
         form(convert, {r(source)}, r(result)).may_trap = value_.may_trap;
         return;
     }
-    const auto threshold = xmm(1, bits);
-    const auto scratch = gpr("r10", bits);
-    form(bits == 32 ? Op::SimdMovl : Op::SimdMovabsq,
-         {imm(bits == 32 ? 0x5f000000 : 0x43e0000000000000ULL)}, r(scratch));
-    form(bits == 32 ? Op::SimdMovd : Op::SimdMovq, {r(scratch)}, r(threshold));
+    const auto constant = bits == 32 ? 0x5f000000 : 0x43e0000000000000ULL;
+    Operand threshold;
+    if (constrained_) {
+        threshold = scalar_literal({constant, 0, {bits}});
+    } else {
+        const auto reg = xmm(1, bits);
+        const auto scratch = gpr("r10", bits);
+        form(bits == 32 ? Op::SimdMovl : Op::SimdMovabsq, {imm(constant)}, r(scratch));
+        form(bits == 32 ? Op::SimdMovd : Op::SimdMovq, {r(scratch)}, r(reg));
+        threshold = r(reg);
+    }
     const auto below = new_label();
     const auto done = new_label();
-    auto& cmp = form(bits == 32 ? Op::SimdUcomiss : Op::SimdUcomisd, {r(threshold), r(source)});
+    auto& cmp = form(bits == 32 ? Op::SimdUcomiss : Op::SimdUcomisd, {threshold, r(source)});
     cmp.defs = {flags()};
     cmp.may_trap = value_.may_trap;
     branch(Op::FlagsUlt, below);
-    form(bits == 32 ? Op::SimdSubss : Op::SimdSubsd, {r(threshold)}, r(source), true).may_trap = value_.may_trap;
+    form(bits == 32 ? Op::SimdSubss : Op::SimdSubsd, {threshold}, r(source), true).may_trap = value_.may_trap;
     form(convert, {r(source)}, r(result)).may_trap = value_.may_trap;
     wide_form(Op::SimdBtcq, {imm(63)}, r(result), true);
     jump(done);

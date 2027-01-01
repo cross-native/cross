@@ -4,14 +4,15 @@
 void external_raw_call();
 
 [[naked]]
-global void raw_ordinary_return() {
-    return;
-}
-
-[[naked]]
 global void raw_ordinary_call() {
     external_raw_call();
     $::_ret();
+}
+
+#ifndef CALL_ONLY
+[[naked]]
+global void raw_ordinary_return() {
+    return;
 }
 
 [[naked]]
@@ -62,3 +63,4 @@ global void raw_wrong_arity() {
 [[naked]]
 global void raw_fallthrough() {
 }
+#endif

@@ -20,7 +20,6 @@
 #include "target/x86_64/manual_endpoint.hpp"
 #include "target/x86_64/native_backend.hpp"
 #include "target/x86_64/tail_calls.hpp"
-#include "target/x86_64/raw_backend.hpp"
 
 #include <ranges>
 
@@ -452,40 +451,10 @@ public:
         return naked_interface(module, subtarget, function).registers;
     }
 
-    mir::RawModule lower_raw(
-        const hir::Module& hir_module, const Subtarget& subtarget,
-        Diagnostics& diagnostics) const override {
-        return x86_64::lower_raw(hir_module, subtarget, diagnostics, [&](const hir::Function& function) {
-            return naked_interface(hir_module, subtarget, function, &diagnostics);
-        });
-    }
-
     std::optional<unsigned> call_transport(const hir::Module& module, const Subtarget& subtarget,
                                            const CompilerOptions&,
                                            const hir::Function& callee) const override {
         return x86_64::call_transport(module, callee, subtarget);
-    }
-
-    mir::AssemblyBundle emit_raw_assembly(
-        const mir::RawModule& raw_module,
-        const mir::ManagedModule& managed_module,
-        const hir::Module& hir_module, const Subtarget& subtarget,
-        const CompilerOptions& options,
-        Diagnostics& diagnostics) const override {
-        return x86_64::emit_raw_assembly(
-            raw_module, managed_module, hir_module, subtarget, options,
-            diagnostics);
-    }
-
-    mir::AssemblyBundle emit_raw_assembly_with_debug(
-        const mir::RawModule& raw_module,
-        const mir::ManagedModule& managed_module,
-        const hir::Module& hir_module, const Subtarget& subtarget,
-        const CompilerOptions& options, native::DebugInfo& debug,
-        Diagnostics& diagnostics) const override {
-        return x86_64::emit_raw_assembly(
-            raw_module, managed_module, hir_module, subtarget, options,
-            diagnostics, &debug);
     }
 
     bool prepare_managed(

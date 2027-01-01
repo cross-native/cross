@@ -1467,10 +1467,18 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                 fail(terminator.location, "invalid branch");
             }
         } else if (terminator.kind == TerminatorKind::IndirectBranch) {
+            // A jump naming its label has only that edge. A computed
+            // target may reach every addressable label in the function.
+            std::optional<hir::LabelId> known;
+            if (terminator.value && terminator.value->value < function.values.size() &&
+                terminator.successors.size() == 1) {
+                const auto& address = function.values[terminator.value->value];
+                if (address.kind == ValueKind::LabelAddress) known = address.label;
+            }
             std::vector<BlockId> label_targets;
             label_targets.reserve(function.labels.size());
             for (const auto& label : function.labels) {
-                if (label.label.value < hir_module.labels.size() &&
+                if ((!known || label.label == *known) && label.label.value < hir_module.labels.size() &&
                     computed_goto_target(hir_module.label(label.label)) &&
                     std::ranges::find(label_targets, label.block) == label_targets.end())
                     label_targets.push_back(label.block);

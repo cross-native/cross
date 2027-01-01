@@ -1,5 +1,6 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "backend/native/machine_pipeline.hpp"
 #include "backend/llvm/llvm_ir.hpp"
 
 #include "backend/llvm/mir_ir.hpp"
@@ -58,15 +59,15 @@ std::string hexadecimal(std::uint64_t value, unsigned width) {
 class ModuleEmitter {
 public:
     ModuleEmitter(const CompilerOptions& options, Diagnostics& diagnostics,
-                  const codegen::ModuleView& module)
+                  const codegen::ModuleView& module, const Subtarget& cpu)
         : options_(options), diagnostics_(diagnostics), hir_(module.hir()),
           data_(module.data()), managed_(module.managed()),
-          raw_assembly_(module.raw_assembly()) {}
+          module_(module), cpu_(cpu) {}
 
     std::string run() {
         for (const auto& label : hir_.labels) {
             if (!label.is_global || !label.definition ||
-                raw_assembly_.owns(label.owner)) {
+                hir_.function(label.owner).naked) {
                 continue;
             }
             diagnostics_.error(
@@ -79,9 +80,10 @@ public:
                   "source_filename = \"cross compilation group\"\n"
                << "target triple = " << llvm_string(options_.target)
                << "\n\n";
-        if (!raw_assembly_.module_assembly.empty()) {
+        const auto assembly = native::embedded_assembly(module_, cpu_, options_, diagnostics_);
+        if (!assembly.empty()) {
             module << "module asm "
-                   << llvm_string(raw_assembly_.module_assembly) << "\n\n";
+                   << llvm_string(assembly) << "\n\n";
         }
 
         emit_objects(module);
@@ -160,13 +162,12 @@ private:
 
     void emit_declarations(std::ostringstream& module) const {
         for (const auto& function : hir_.functions) {
-            const bool raw = raw_assembly_.owns(function.id);
-            if ((function.definition && !raw) || function.alias_target) {
+            if ((function.definition && !function.naked) || function.alias_target) {
                 continue;
             }
             module << "declare ";
             if (function.weakref_target) module << "extern_weak ";
-            if (raw) module << "dso_local ";
+            if (function.naked && function.definition) module << "dso_local ";
             std::vector<hir::TypeId> parameter_types;
             for (const auto& parameter : function.parameters) {
                 parameter_types.push_back(parameter.type);
@@ -201,7 +202,7 @@ private:
 
     void emit_definitions(std::ostringstream& module) {
         for (const auto& function : hir_.functions) {
-            if (!function.definition || raw_assembly_.owns(function.id) ||
+            if (!function.definition || function.naked ||
                 function.ownership == hir::BodyOwnership::Discarded) {
                 continue;
             }
@@ -210,7 +211,7 @@ private:
                 diagnostics_.error(
                     function.location,
                     "LLVM debug serializer received a function without "
-                    "managed or raw MIR ownership");
+                    "managed MIR ownership");
                 continue;
             }
             module << emit_managed_mir_function(
@@ -298,7 +299,7 @@ private:
             target = symbol_name(hir_.function(*address.function).link_symbol);
         } else if (address.kind == data::AddressKind::Label &&
                    address.function && address.label) {
-            if (raw_assembly_.owns(*address.function)) {
+            if (hir_.function(*address.function).naked) {
                 diagnostics_.error(
                     object.location,
                     "LLVM debug serialization cannot represent a raw-assembly "
@@ -447,7 +448,7 @@ private:
                                                          : "initialexec") +
                        ") ";
             }();
-            if (raw_assembly_.owns(object.source)) {
+            if (module_.patch_object(object.source)) {
                 module << symbol << " = external "
                        << llvm_visibility(entity.visibility) << tls << storage
                        << storage_type(object.type) << ", align "
@@ -513,7 +514,7 @@ private:
             const auto& entity = hir_.object(object.source);
             if ((object.initializer == data::InitializerKind::Declaration &&
                  !entity.alias_target) ||
-                raw_assembly_.owns(object.source)) {
+                module_.patch_object(object.source)) {
                 continue;
             }
             const auto symbol =
@@ -674,7 +675,8 @@ private:
     const hir::Module& hir_;
     const data::Module& data_;
     const mir::ManagedModule& managed_;
-    const mir::AssemblyBundle& raw_assembly_;
+    const codegen::ModuleView& module_;
+    const Subtarget& cpu_;
 };
 
 } // namespace
@@ -683,8 +685,8 @@ LlvmTextSerializer::LlvmTextSerializer(const CompilerOptions& options,
                                        Diagnostics& diagnostics)
     : options_(options), diagnostics_(diagnostics) {}
 
-std::string LlvmTextSerializer::serialize(const codegen::ModuleView& module) {
-    return ModuleEmitter(options_, diagnostics_, module).run();
+std::string LlvmTextSerializer::serialize(const codegen::ModuleView& module, const Subtarget& cpu) {
+    return ModuleEmitter(options_, diagnostics_, module, cpu).run();
 }
 
 } // namespace cross::debug

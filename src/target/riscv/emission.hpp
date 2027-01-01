@@ -6,7 +6,7 @@
 #include "common/options.hpp"
 #include "middle/hir.hpp"
 #include "middle/machine_ir.hpp"
-#include "middle/raw_mir.hpp"
+#include "middle/assembly.hpp"
 #include "target/subtarget.hpp"
 
 namespace cross::native {

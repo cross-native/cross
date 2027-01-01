@@ -3158,7 +3158,7 @@ void discard_unreferenced_functions(ManagedModule& module, hir::Module& hir_modu
     for (const auto& function : module.functions) {
         bodies.emplace(function.source.value, &function);
         const auto& entity = hir_module.function(function.source);
-        if (entity.linkage == Linkage::Global || entity.used || entity.retain ||
+        if (entity.linkage == Linkage::Global || entity.used || entity.retain || entity.naked ||
             targets.contains(entity.link_symbol) ||
             (cache ? inline_references(function, *cache).patch_sink :
                 std::ranges::any_of(function.values, [](const ManagedValue& value) {

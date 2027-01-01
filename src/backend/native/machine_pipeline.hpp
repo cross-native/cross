@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-#include "middle/raw_mir.hpp"
+#include "middle/assembly.hpp"
 
 namespace cross {
 class Diagnostics;
 class Subtarget;
 class TargetBackend;
+namespace codegen { class ModuleView; }
 struct CompilerOptions;
 
 namespace machine { struct Module; }
@@ -21,6 +22,11 @@ struct ManagedModule;
 namespace native {
 
 class DebugInfo;
+
+// Text backends embed the native definitions whose physical interfaces
+// their own IR cannot express.
+std::string embedded_assembly(const codegen::ModuleView&, const Subtarget&,
+                              const CompilerOptions&, Diagnostics&);
 
 // Verification failures are fatal even in a speculative size observation.
 struct CacheVerificationFailure { std::string function; };

@@ -382,11 +382,6 @@ public:
         return diagnostics.errors() == 0;
     }
 
-    mir::RawModule lower_raw(const hir::Module&, const Subtarget&,
-                             Diagnostics&) const override {
-        return {};
-    }
-
     std::optional<unsigned> call_transport(const hir::Module& module, const Subtarget& subtarget,
                                            const CompilerOptions& options,
                                            const hir::Function& callee) const override {
@@ -414,37 +409,6 @@ public:
                 placed[argument.argument_index] = single(argument);
         if (!layout->results.empty()) placed.back() = single(layout->results.front());
         return placed;
-    }
-
-    mir::AssemblyBundle emit_raw_assembly(
-        const mir::RawModule&, const mir::ManagedModule& managed,
-        const hir::Module& hir_module, const Subtarget&,
-        const CompilerOptions&, Diagnostics& diagnostics) const override {
-        mir::AssemblyBundle result;
-        // The shared data emitter owns sink objects through this bundle,
-        // including when the patch value itself is managed Machine IR.
-        std::unordered_set<std::uint32_t> collected;
-        for (const auto& function : managed.functions) {
-            for (const auto& value : function.values) {
-                if (value.kind != mir::ValueKind::PatchValue ||
-                    !value.rare->patch_sink || !collected.insert(value.rare->patch_id).second) continue;
-                const auto bits = type_bits(hir_module, value.type);
-                if (bits != 8 && bits != 16 && bits != 32 && bits != 64) {
-                    diagnostics.error(value.location,
-                                      "MIPS patch sink has no contiguous "
-                                      "scalar field");
-                    continue;
-                }
-                result.object_definitions.insert(
-                    value.rare->patch_sink->object.value);
-                result.patch_relocations.push_back({
-                    *value.rare->patch_sink,
-                    ".Lcross.patch.value." +
-                        std::to_string(value.rare->patch_id) + ".end",
-                    bits / 8});
-            }
-        }
-        return result;
     }
 
     mir::InterfaceRegisters interface_registers() const override {

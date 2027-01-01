@@ -282,7 +282,7 @@ struct VariadicBinding {
 
 // A Discarded definition is one that nothing reachable references: it has no
 // body and emits nothing.
-enum class BodyOwnership { None, ManagedAst, ManagedMir, RawMir, Discarded };
+enum class BodyOwnership { None, ManagedAst, ManagedMir, Discarded };
 enum class AbiContract { Dynamic, Registered };
 enum class FunctionTemperature { Normal, Hot, Cold };
 enum class SymbolVisibility { Default, Hidden, Protected, Internal };
@@ -547,7 +547,6 @@ public:
     // Lookups fill the indexes, except in a module that threads share: it has
     // them filled before, and after an entity is added.
     void index_names() const;
-    [[nodiscard]] bool raw_owned(const FunctionDecl& declaration) const;
 
     // Canonical pointer-sized language modes for this compilation.  Keeping
     // the selected ABI width on HIR prevents the middle end from silently
@@ -736,7 +735,7 @@ layout_size(const Module& module, TypeId type, const TargetInfo& target);
 // one for each byte of packed bit-fields, whose type would take in others.
 [[nodiscard]] std::vector<RecordPart>
 record_parts(const Module& module, const Record& record, const TargetInfo& target);
-// Prepared AST types used by raw lowering share the same storage contract.
+// Prepared AST types share the same storage contract.
 [[nodiscard]] std::optional<std::uint64_t>
 layout_size(const Module& module, const TypePtr& type, const TargetInfo& target);
 [[nodiscard]] std::optional<std::uint64_t>

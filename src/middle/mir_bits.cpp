@@ -58,7 +58,7 @@ public:
                     : 0U;
                 if (operation == Operation::PopulationCount && bits <= 64 &&
                     module_.function(function_.source).naked && subtarget_.target().instruction_model &&
-                    subtarget_.target().instruction_model->fixed_operands) {
+                    subtarget_.target().instruction_model->two_register_popcount) {
                     rewritten.push_back(id);
                     continue;
                 }

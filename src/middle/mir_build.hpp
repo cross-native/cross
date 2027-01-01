@@ -641,6 +641,8 @@ private:
 
     const hir::Function* named_function(const Expr& argument) const;
 
+    const RegisterEntry* instruction_register(const Expr& argument) const;
+
     bool machine_operand_matches(const InstructionOperandEntry& field,
                                  const Expr& argument, unsigned& materialized);
 

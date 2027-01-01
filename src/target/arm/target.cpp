@@ -340,7 +340,6 @@ TargetInfo make_target() {
     result.subtargets = &subtargets;
     result.address_spaces = {{0, 0, 0, 0, true, true, true, true, false, true, true}};
     result.instruction_model = &instructions;
-    result.naked_lowering = NakedLowering::Constrained;
     result.places_naked_endpoints = true;
     result.supports_manual_variadic_parameters = true;
     result.supports_manual_tail_outputs = true;

@@ -5,7 +5,7 @@
 #include "middle/hir.hpp"
 #include "middle/machine_ir.hpp"
 #include "middle/mir.hpp"
-#include "middle/raw_mir.hpp"
+#include "middle/assembly.hpp"
 #include "target/dispatch.hpp"
 
 #include <optional>
@@ -49,10 +49,6 @@ public:
     virtual void resolve_table_entries(data::Module&, hir::Module&,
                                        const Subtarget&) const {}
 
-    [[nodiscard]] virtual mir::RawModule lower_raw(
-        const hir::Module& hir_module, const Subtarget& subtarget,
-        Diagnostics& diagnostics) const = 0;
-
     // Prices shared by MIR switch conversion and machine table formation.
     [[nodiscard]] virtual native::JumpTableCosts dispatch_costs(
         const Subtarget&, const CompilerOptions&, unsigned address_bits) const = 0;
@@ -77,12 +73,6 @@ public:
         const hir::Module&, const Subtarget&, const hir::Function& function) const {
         return std::vector<std::optional<std::string>>(function.parameters.size() + 1);
     }
-
-    [[nodiscard]] virtual mir::AssemblyBundle emit_raw_assembly(
-        const mir::RawModule& raw_module,
-        const mir::ManagedModule& managed_module,
-        const hir::Module& hir_module, const Subtarget& subtarget,
-        const CompilerOptions& options, Diagnostics& diagnostics) const = 0;
 
     // Runs target legality and ABI planning before any output mode diverges.
     // It may specialize surviving calls, but must leave verified managed MIR
@@ -149,15 +139,6 @@ public:
     // Emitters that describe their functions in `debug` (line rows,
     // call-frame directives, and address ranges) override these; the
     // defaults emit the same code and describe nothing.
-    [[nodiscard]] virtual mir::AssemblyBundle emit_raw_assembly_with_debug(
-        const mir::RawModule& raw_module,
-        const mir::ManagedModule& managed_module,
-        const hir::Module& hir_module, const Subtarget& subtarget,
-        const CompilerOptions& options, native::DebugInfo&,
-        Diagnostics& diagnostics) const {
-        return emit_raw_assembly(raw_module, managed_module, hir_module,
-                                 subtarget, options, diagnostics);
-    }
     [[nodiscard]] virtual mir::ManagedAssembly emit_machine_assembly_with_debug(
         machine::Module& machine_module,
         const mir::ManagedModule& managed_module,

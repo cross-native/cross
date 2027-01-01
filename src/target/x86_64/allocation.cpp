@@ -86,32 +86,72 @@ void MachineLowerer::allocate_naked() {
         if (const auto* reg = find_register_view(name)) return machine::PhysicalRegisterId{reg->storage_id};
         return {};
     };
+    // Straight runs of fixed instructions have no values to color.
+    bool fixed = true;
+    bool reads_flags = false;
+    machine::for_each_instruction(current_, [&](const machine::Instruction& op) {
+        if (!op.fixed_form) {
+            if (op.kind != machine::InstructionKind::Unreachable) fixed = false;
+            return;
+        }
+        reads_flags |= std::ranges::find(op.fixed_form->form->implicit_reads, "flags") !=
+                       op.fixed_form->form->implicit_reads.end();
+    });
+    if (fixed) return;
     auto file = native::build_register_file(subtarget_.target(), options_, *abi_model(entity.abi), unit);
     file.units.resize(std::max<std::size_t>(file.units.size(), flags_storage.value + 1));
     native::DenseSet reserved(file.units.size());
     file.reserved.each([&](auto id) { reserved.insert(id); });
     file.reserved = std::move(reserved);
     std::unordered_set<unsigned> scratch;
-    for (const auto& name : entity.clobbers)
-        if (const auto id = unit(name)) scratch.insert(id->value);
+    for (const auto& name : entity.clobbers) {
+        const auto id = unit(name);
+        if (id && !file.reserved.contains(id->value)) scratch.insert(id->value);
+    }
+    const auto reserve_temp = [&](machine::Instruction& op, RegisterClass cls) {
+        for (const auto& name : entity.clobbers) {
+            const auto* view = find_register_view(name);
+            if (!view || view->register_class != cls || file.reserved.contains(view->storage_id)) continue;
+            op.clobbers.push_back(machine::Register::physical_register(
+                {view->storage_id}, cls == RegisterClass::integer ? machine::i64 : machine::i128));
+            return true;
+        }
+        diagnostics_.error(op.location, "operation requires another matching register in the naked caller's clobber contract");
+        return false;
+    };
     const auto count = current_.virtual_registers.size();
-    std::vector<std::optional<unsigned>> input(count);
+    std::vector<std::optional<unsigned>> input(count), output(count);
     for (auto& block : current_.blocks) {
         for (auto& op : block.instructions) {
             if (op.opcode == Opcode::Fabs || op.opcode == Opcode::Fsqrt ||
                 op.opcode == Opcode::Fmin || op.opcode == Opcode::Fmax ||
-                op.opcode == Opcode::Fconstant || op.opcode == Opcode::ReadStackPointer) {
+                op.opcode == Opcode::Fconstant || op.opcode == Opcode::ReadStackPointer ||
+                op.opcode == Opcode::Fneg || op.opcode == Opcode::Fiszero ||
+                op.opcode == Opcode::FcmpEq || op.opcode == Opcode::FcmpNe) {
                 op.clobbers.clear();
             } else if (op.opcode == Opcode::Fcopysign) {
                 op.clobbers.clear();
-                for (const auto& name : entity.clobbers) {
-                    const auto* view = find_register_view(name);
-                    if (!view || view->register_class != RegisterClass::simd) continue;
-                    op.clobbers.push_back(machine::Register::physical_register({view->storage_id}, machine::i128));
-                    break;
-                }
-                if (op.clobbers.empty()) {
-                    diagnostics_.error(op.location, "copying a sign needs an additional floating-point register");
+                if (!reserve_temp(op, RegisterClass::simd)) return;
+            } else if (op.opcode == Opcode::Sitofp || op.opcode == Opcode::Uitofp ||
+                       op.opcode == Opcode::Fptosi || op.opcode == Opcode::Fptoui) {
+                op.clobbers.clear();
+                const auto bits = op.uses.front().mode.bits;
+                if ((op.opcode == Opcode::Uitofp || (op.opcode == Opcode::Sitofp && bits < 32)) &&
+                    !reserve_temp(op, RegisterClass::integer)) return;
+                if (op.opcode == Opcode::Fptoui && op.defs.front().mode.bits == 64 &&
+                    !reserve_temp(op, RegisterClass::simd)) return;
+            }
+            if (reads_flags && !op.fixed_form && op.kind == machine::InstructionKind::Target) {
+                const auto base = base_opcode(op.opcode);
+                if (base == Opcode::Add || base == Opcode::Sub || base == Opcode::And ||
+                    base == Opcode::Or || base == Opcode::Xor || base == Opcode::Mul ||
+                    base == Opcode::Shl || base == Opcode::ShrS || base == Opcode::ShrU)
+                    op.clobbers.push_back(machine::Register::physical_register(flags_storage, machine::i64));
+            }
+            for (const auto& operand : op.operands) {
+                const auto* home = std::get_if<machine::StackSlotOperand>(&operand);
+                if (home && !current_.stack_slots[home->slot.value].hard_register) {
+                    diagnostics_.error(op.location, "a naked function cannot use an automatic stack object");
                     return;
                 }
             }
@@ -125,12 +165,18 @@ void MachineLowerer::allocate_naked() {
                     input[result.id] = storage;
                     op.uses.push_back(machine::Register::physical_register({storage}, result.mode));
                 } else {
-                    scratch.insert(storage);
+                    if (!file.reserved.contains(storage)) scratch.insert(storage);
+                    else if (op.uses.front().kind == machine::RegisterKind::Virtual)
+                        output[op.uses.front().id] = storage;
                     op.defs.push_back(machine::Register::physical_register({storage}, op.uses.front().mode));
                 }
             }
         }
     }
+    // A reservation bars automatic assignment. Explicit reads and
+    // writes may still use their own storage, including an alias.
+    for (const auto reg : input) if (reg) file.reserved.erase(*reg);
+    for (const auto reg : output) if (reg) file.reserved.erase(*reg);
     file.classes.resize(2);
     for (const auto& reg : file.units) {
         if (!reg.bits || (reg.register_class != "integer" && reg.register_class != "simd")) continue;
@@ -152,13 +198,17 @@ void MachineLowerer::allocate_naked() {
             result.distinct.emplace_back(op.defs.front(), op.uses.back());
         if (op.opcode == Opcode::Popcount)
             result.distinct.emplace_back(op.defs.front(), op.uses.front());
+        if (op.opcode == Opcode::Fcopysign) {
+            result.distinct.emplace_back(op.defs.front(), op.clobbers.front());
+            result.distinct.emplace_back(op.uses.front(), op.clobbers.front());
+        }
         return result;
     };
     auto problem = native::build_allocation_problem(current_, file, policy);
     for (unsigned i = 0; i < count; ++i) {
         auto& value = problem.values[i];
         std::erase_if(value.candidates, [&](auto color) {
-            return input[i] != color.first && !scratch.contains(color.first);
+            return input[i] != color.first && output[i] != color.first && !scratch.contains(color.first);
         });
     }
     native::CallPreservation own;

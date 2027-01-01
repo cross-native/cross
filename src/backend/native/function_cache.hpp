@@ -6,7 +6,7 @@
 #include "middle/machine_ir.hpp"
 #include "middle/mir_analysis.hpp"
 #include "middle/mir_profile.hpp"
-#include "middle/raw_mir.hpp"
+#include "middle/assembly.hpp"
 #include "target/subtarget.hpp"
 
 #include <map>

@@ -3,7 +3,6 @@
 
 #include "common/workers.hpp"
 #include "middle/mir_transform.hpp"
-#include "middle/raw_mir.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -3745,15 +3744,13 @@ bool reached_from_outside(const data::Object& object, const hir::Object& entity,
 } // namespace
 
 void find_managed_objects(const ManagedModule& module, hir::Module& hir,
-                          const RawModule& raw, const data::Module& data) {
+                          const data::Module& data) {
     const auto aliases = alias_targets(hir);
     for (const auto& object : data.objects) {
         auto& entity = hir.objects[object.source.value];
         entity.managed_only = !reached_from_outside(object, entity, aliases);
     }
     const auto names = [&](hir::ObjectId id) { hir.objects[id.value].managed_only = false; };
-    for (const auto id : raw.object_references) names({id});
-    for (const auto id : raw.object_definitions) names({id});
     for (const auto id : module.object_definitions) names({id});
     for (const auto& object : data.objects) {
         if (object.address && object.address->object) names(*object.address->object);
@@ -3766,7 +3763,7 @@ void find_managed_objects(const ManagedModule& module, hir::Module& hir,
 // publish them. A private call connects actuals to formals and returns to
 // results. A named pointer cell connects every store to every load.
 void find_invariant_objects(const ManagedModule& module, const hir::Module& hir,
-                            const RawModule& raw, data::Module& data) {
+                            data::Module& data) {
     using Node = std::size_t;
     constexpr Node exposed = 0;
     const auto aliases = alias_targets(hir);
@@ -3817,8 +3814,6 @@ void find_invariant_objects(const ManagedModule& module, const hir::Module& hir,
         observe(contents(id));
         observe(address(id));
     };
-    for (const auto id : raw.object_references) observe_storage({id});
-    for (const auto id : raw.object_definitions) observe_storage({id});
     for (const auto id : module.object_definitions) observe_storage({id});
     const auto private_body = [&](hir::FunctionId id) {
         const auto& entity = hir.function(id);
@@ -3921,7 +3916,6 @@ void find_invariant_objects(const ManagedModule& module, const hir::Module& hir,
 bool discard_write_only_objects(ManagedModule& module,
                                 hir::Module& hir_module,
                                 data::Module& data_module,
-                                const RawModule& raw_module,
                                 const CompilerOptions& options) {
     const auto targets = alias_targets(hir_module);
     std::vector<bool> kept(hir_module.objects.size(), true);
@@ -3932,8 +3926,6 @@ bool discard_write_only_objects(ManagedModule& module,
             object.initializer == data::InitializerKind::Uninitialized ||
             reached_from_outside(object, entity, targets) ||
             module.object_definitions.contains(object.source.value) ||
-            raw_module.object_definitions.contains(object.source.value) ||
-            raw_module.object_references.contains(object.source.value) ||
             volatile_storage(hir_module, entity.type);
     }
     // Each function's values that only store to an object: its direct

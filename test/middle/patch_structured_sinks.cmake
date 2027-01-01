@@ -47,7 +47,7 @@ foreach(pattern
         "\\.quad \\.Lcross\\.patch\\.value\\.0\\.end-8"
         "\\.quad \\.Lcross\\.patch\\.value\\.1\\.end-8"
         "\\.quad \\.Lcross\\.patch\\.value\\.2\\.end-8"
-        "\\.quad \\.Lcross\\.patch\\.0\\.end-8"
+        "\\.quad \\.Lcross\\.patch\\.value\\.3\\.end-8"
         "\\.quad patch_record"
         "11,0,0,0,0,0,0,0"
         "33,0,0,0,0,0,0,0"

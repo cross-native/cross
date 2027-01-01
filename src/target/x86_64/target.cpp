@@ -421,7 +421,9 @@ static_assert(std::size(selected_mnemonics) ==
 const InstructionModel instruction_model = [] {
     InstructionModel model;
     model.fixed_operands = true;
+    model.two_register_popcount = true;
     model.track_implicit_reads = true;
+    model.arithmetic_flags = "flags";
     model.entry_resources = {"rsp", "memory"};
     model.ordered_register_class = "x87";
     for (const auto& view : x86_64::register_views())

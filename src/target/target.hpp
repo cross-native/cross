@@ -1241,7 +1241,6 @@ struct ElfAbiTagEntry {
     unsigned address_bits{};
 };
 
-enum class NakedLowering { Raw, Constrained };
 
 // A compiler intrinsic that the target lowers to a registry instruction is
 // usable only where a form of that instruction is.
@@ -1344,7 +1343,9 @@ struct InstructionModel {
     unsigned short_instruction_bits{};
     // Architectural state visible to explicit instructions in a naked body.
     bool fixed_operands{};
+    bool two_register_popcount{};
     bool track_implicit_reads{};
+    std::string_view arithmetic_flags{};
     std::vector<std::string_view> entry_resources{};
     std::string_view ordered_register_class{};
     std::vector<std::string_view> ordered_registers{};
@@ -1397,10 +1398,6 @@ struct TargetInfo {
     std::vector<ElfAbiTagEntry> elf_abi_tags{};
     // Hazard resources that classes of instructions use or write implicitly.
     std::vector<HazardEventEntry> hazard_events{};
-    // How `[[naked]]` bodies lower: through the raw instruction lowerer, or
-    // through managed MIR with frameless, spill-free allocation restricted
-    // to the function's declared registers.
-    NakedLowering naked_lowering{NakedLowering::Raw};
     std::vector<IntrinsicFormEntry> intrinsic_forms{};
     // The instructions `cpu` entries describe and `--print-costs` lists:
     // the backend's own, then each registry form's mnemonic.

@@ -22,6 +22,23 @@ join:
     $::_ret();
 }
 
+[[naked, link_name("raw_flags"), clobber("flags")]]
+global void raw_flags(inout u64 value "rax") {
+    value += 1;
+    $::_je(raw_flags::done);
+    $::_movabs(value, 33);
+done:
+    $::_ret();
+}
+
+[[naked, link_name("raw_jump_next"), clobber("flags")]]
+global void raw_jump_next(inout u64 value "rax") {
+    $::_add(value, -1i8);
+    $::_jmp(raw_jump_next::next);
+next:
+    $::_ret();
+}
+
 [[naked, link_name("raw_goto")]]
 global void raw_goto() {
     goto done;

@@ -39,15 +39,11 @@ class FunctionBackend : public TargetBackend {
 public:
     explicit FunctionBackend(const TargetFacts& facts) : facts_(facts) {}
 
-    mir::RawModule lower_raw(const hir::Module&, const Subtarget&, Diagnostics&) const override { return {}; }
     std::optional<unsigned> call_transport(const hir::Module& module, const Subtarget& subtarget,
                                            const CompilerOptions& options, const hir::Function& callee) const override;
     std::vector<std::optional<std::string>> abi_endpoint_registers(const hir::Module& module,
                                                                    const Subtarget& subtarget,
                                                                    const hir::Function& function) const override;
-    mir::AssemblyBundle emit_raw_assembly(const mir::RawModule& raw, const mir::ManagedModule& managed,
-                                          const hir::Module& module, const Subtarget& subtarget,
-                                          const CompilerOptions& options, Diagnostics& diagnostics) const override;
     bool prepare_managed(mir::ManagedModule& managed, hir::Module& module, const Subtarget& subtarget,
                          const CompilerOptions& options, Diagnostics& diagnostics) const override;
     machine::Module lower_machine(const mir::ManagedModule& managed_module, const hir::Module& hir_module,

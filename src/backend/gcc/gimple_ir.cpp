@@ -1,5 +1,6 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "backend/native/machine_pipeline.hpp"
 #include "backend/gcc/gimple_ir.hpp"
 
 #include "target/target.hpp"
@@ -1694,17 +1695,17 @@ private:
 class ModuleEmitter {
 public:
     ModuleEmitter(const CompilerOptions& options, Diagnostics& diagnostics,
-                  const codegen::ModuleView& module, GimpleStart start)
+                  const codegen::ModuleView& module, const Subtarget& cpu, GimpleStart start)
         : options_(options), diagnostics_(diagnostics), hir_(module.hir()),
           data_(module.data()), managed_(module.managed()),
-          raw_assembly_(module.raw_assembly()),
+          module_(module), cpu_(cpu),
           types_(hir_, target_for_triple(options.target), diagnostics),
           start_(start) {}
 
     std::string run() {
         for (const auto& label : hir_.labels) {
             if (!label.is_global || !label.definition ||
-                raw_assembly_.owns(label.owner)) {
+                hir_.function(label.owner).naked) {
                 continue;
             }
             diagnostics_.error(
@@ -1725,12 +1726,13 @@ public:
         emit_function_declarations(out);
         emit_object_declarations(out);
         emit_object_definitions(out);
-        if (!raw_assembly_.module_assembly.empty()) {
-            out << "__asm__(" << c_string(raw_assembly_.module_assembly)
+        const auto assembly = native::embedded_assembly(module_, cpu_, options_, diagnostics_);
+        if (!assembly.empty()) {
+            out << "__asm__(" << c_string(assembly)
                 << ");\n\n";
         }
         for (const auto& function : hir_.functions) {
-            if (!function.definition || raw_assembly_.owns(function.id) ||
+            if (!function.definition || function.naked ||
                 function.ownership == hir::BodyOwnership::Discarded) {
                 continue;
             }
@@ -2056,7 +2058,7 @@ private:
             if (function.ownership == hir::BodyOwnership::Discarded) continue;
             const bool internal_definition =
                 function.linkage != Linkage::Global && function.definition &&
-                !raw_assembly_.owns(function.id);
+                !function.naked;
             out << (internal_definition ? "static " : "extern ")
                 << types_.name(function.result_type) << ' '
                 << function_identifier(function.id) << '(';
@@ -2145,7 +2147,7 @@ private:
             }
             out << object_prefix(
                        object, entity, true,
-                       raw_assembly_.owns(object.source))
+                       module_.patch_object(object.source))
                 << object_storage_type(object) << ' '
                 << object_identifier(object.source) << " __asm__("
                 << c_string(entity.link_symbol) << ')'
@@ -2282,7 +2284,7 @@ private:
 
     void emit_object_definitions(std::ostringstream& out) {
         for (const auto& object : data_.objects) {
-            if (raw_assembly_.owns(object.source) ||
+            if (module_.patch_object(object.source) ||
                 object.initializer == data::InitializerKind::Declaration) {
                 continue;
             }
@@ -2303,7 +2305,8 @@ private:
     const hir::Module& hir_;
     const data::Module& data_;
     const mir::ManagedModule& managed_;
-    const mir::AssemblyBundle& raw_assembly_;
+    const codegen::ModuleView& module_;
+    const Subtarget& cpu_;
     TypeEmitter types_;
     GimpleStart start_;
 };
@@ -2316,8 +2319,8 @@ GimpleTextSerializer::GimpleTextSerializer(const CompilerOptions& options,
     : options_(options), diagnostics_(diagnostics), start_(start) {
 }
 
-std::string GimpleTextSerializer::serialize(const codegen::ModuleView& module) {
-    return ModuleEmitter(options_, diagnostics_, module, start_).run();
+std::string GimpleTextSerializer::serialize(const codegen::ModuleView& module, const Subtarget& cpu) {
+    return ModuleEmitter(options_, diagnostics_, module, cpu, start_).run();
 }
 
 } // namespace cross::debug

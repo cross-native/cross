@@ -1330,6 +1330,13 @@ void MachineLowerer::materialize_scalar_spills() {
                     operation.clobbers.clear();
                 } else {
                     const auto input = place(source, xmm("xmm0", source.mode));
+                    if (hir_.function(current_.source).naked) {
+                        operation.opcode = Opcode::FcmpEq;
+                        operation.uses = {input};
+                        operation.operands = {register_operand(input), immediate_operand(0, 0, source.mode)};
+                        finish(target, fixed_gpr("rax", target.mode));
+                        continue;
+                    }
                     const auto zero = xmm("xmm1", source.mode);
                     auto clear = make(Opcode::PhiLiteral);
                     clear.defs = {zero};
@@ -1377,7 +1384,7 @@ void MachineLowerer::materialize_scalar_spills() {
                         }
                     }
                 }
-                if (predicate == Opcode::FcmpEq || predicate == Opcode::FcmpNe)
+                if (!hir_.function(current_.source).naked && (predicate == Opcode::FcmpEq || predicate == Opcode::FcmpNe))
                     operation.operands.push_back(register_operand(fixed_gpr("rdx", machine::i8)));
                 finish(target, fixed_gpr("rax", target.mode));
                 continue;
@@ -1391,17 +1398,24 @@ void MachineLowerer::materialize_scalar_spills() {
                 const bool sign = operation.opcode == Opcode::Sitofp || operation.opcode == Opcode::Fptosi;
                 const bool wide_unsigned = !sign && (to_fp ? source.mode.bits : target.mode.bits) == 64;
                 const auto fp_mode = to_fp ? target.mode : source.mode;
-                const auto x0 = xmm("xmm0", fp_mode);
-                const auto acc = fixed_gpr("rax", to_fp ? machine::i64 : target.mode);
-                const auto output = to_fp ? x0 : acc;
+                const bool constrained = hir_.function(current_.source).naked;
+                const auto x0 = constrained && !to_fp && wide_unsigned
+                    ? machine::Register::physical_register({operation.clobbers.front().id}, fp_mode)
+                    : xmm("xmm0", fp_mode);
+                const auto acc = constrained && to_fp && (source.mode.bits < 32 || !sign)
+                    ? operation.clobbers.front() : fixed_gpr("rax", to_fp ? machine::i64 : target.mode);
+                const auto output = constrained ? *assigned(target) : to_fp ? x0 : acc;
                 const auto flags = machine::Register::physical_register(flags_storage, machine::i64);
                 if (wide_unsigned) {
                     const auto input = move_to(source, to_fp ? acc : x0);
                     operation.opcode = to_fp ? Opcode::ScalarUintToFloat : Opcode::ScalarFloatToUint;
                     operation.uses = {input};
                     operation.operands = {register_operand(input)};
-                    operation.clobbers = {flags, temps_(fixed_gpr("r10", machine::i64)), input};
-                    if (from_fp) operation.clobbers.push_back(xmm("xmm1", fp_mode));
+                    operation.clobbers = {flags, input};
+                    if (!constrained) {
+                        operation.clobbers.push_back(temps_(fixed_gpr("r10", machine::i64)));
+                        if (from_fp) operation.clobbers.push_back(xmm("xmm1", fp_mode));
+                    }
                     if (assigned(target) == output) {
                         code.push_back(std::move(operation));
                     } else {

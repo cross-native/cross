@@ -479,27 +479,6 @@ bool FunctionBackend::prepare_managed(mir::ManagedModule& managed, hir::Module& 
     return diagnostics.errors() == 0;
 }
 
-mir::AssemblyBundle FunctionBackend::emit_raw_assembly(const mir::RawModule&, const mir::ManagedModule& managed,
-                                                       const hir::Module& module, const Subtarget& cpu,
-                                                       const CompilerOptions& options, Diagnostics& diagnostics) const {
-    mir::AssemblyBundle bundle;
-    std::unordered_set<std::uint32_t> sites;
-    for (const auto& function : managed.functions) {
-        for (const auto& value : function.values) {
-            if (value.kind != mir::ValueKind::PatchValue || !sites.insert(value.rare->patch_id).second) continue;
-            if (options.emit == EmitKind::LlvmTextDebug) {
-                diagnostics.error(value.location, "LLVM debug serialization cannot preserve a patch cell");
-                continue;
-            }
-            if (!value.rare->patch_sink) continue;
-            bundle.object_definitions.insert(value.rare->patch_sink->object.value);
-            bundle.patch_relocations.push_back({*value.rare->patch_sink, patch_cell_label(value.rare->patch_id, assembly_local_prefix(cpu.object_format())) + ".end",
-                                                type_bits(module, value.type) / 8});
-        }
-    }
-    return bundle;
-}
-
 // --- Lowering ---
 
 std::optional<SelectedFunction> FunctionBackend::select_body(

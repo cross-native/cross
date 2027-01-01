@@ -148,7 +148,6 @@ TargetInfo make_target() {
     t.descriptor_tls = true;
     t.integrated_assembler = &riscv::assemble;
     t.linker = &riscv::make_linker_target;
-    t.naked_lowering = NakedLowering::Constrained;
     t.places_naked_endpoints = true;
     t.round_overaligned_locals = true;
     t.supports_manual_variadic_parameters = true;

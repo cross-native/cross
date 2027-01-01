@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "backend/native/data_emitter.hpp"
 #include "backend/native/tls.hpp"
+#include "backend/native/symbols.hpp"
 
 #include "backend/native/call_interfaces.hpp"
 #include "common/diagnostic.hpp"
@@ -138,19 +139,19 @@ public:
                         module_.data().objects.end(),
                         [&](const data::Object& object) {
                             return object.is_thread_local &&
-                                   !module_.raw_assembly().owns(object.source);
+                                   !module_.patch_object(object.source);
                         })) {
             emit_coff_tls_support();
         }
         return out_.str();
     }
 
-    // The objects that raw code patches.
+    // Patch sink objects for the text serializers.
     std::string patch_data() {
         if (!supported(true)) return {};
         bool emitted_object = false;
         for (const auto& object : module_.data().objects) {
-            if (module_.raw_assembly().owns(object.source)) {
+            if (module_.patch_object(object.source)) {
                 emit_object(object);
                 emitted_object = true;
             }
@@ -170,7 +171,7 @@ private:
     bool supported(bool patch_owned) {
         if (format_ != ObjectFormat::Unsupported) return true;
         for (const auto& object : module_.data().objects) {
-            if (patch_owned == module_.raw_assembly().owns(object.source)) {
+            if (patch_owned == module_.patch_object(object.source)) {
                 diagnostics_.error(
                     object.location,
                     "native data emission is not implemented for this "
@@ -308,8 +309,8 @@ private:
 
     Contents contents(const hir::Object& entity, const data::Object& object) const {
         const bool patched = std::ranges::any_of(
-            module_.raw_assembly().patch_relocations,
-            [&](const mir::AssemblyBundle::PatchRelocation& relocation) {
+            module_.patch_relocations,
+            [&](const codegen::ModuleView::PatchRelocation& relocation) {
                 return relocation.sink.object == object.source;
             });
         // -fzero-init-in-data keeps zero values in the file image.
@@ -477,9 +478,9 @@ private:
     }
 
     void emit_initializer(const data::Object& object) {
-        std::vector<const mir::AssemblyBundle::PatchRelocation*> patches;
+        std::vector<const codegen::ModuleView::PatchRelocation*> patches;
         for (const auto& patch :
-             module_.raw_assembly().patch_relocations) {
+             module_.patch_relocations) {
             if (patch.sink.object == object.source) patches.push_back(&patch);
         }
         if (!patches.empty()) {
@@ -550,7 +551,7 @@ private:
 
     void emit_patched_initializer(
         const data::Object& object,
-        std::vector<const mir::AssemblyBundle::PatchRelocation*> patches) {
+        std::vector<const codegen::ModuleView::PatchRelocation*> patches) {
         if (object.initializer != data::InitializerKind::Zero &&
             object.initializer != data::InitializerKind::Bytes &&
             object.initializer != data::InitializerKind::Aggregate) {
@@ -561,7 +562,7 @@ private:
         }
         std::ranges::sort(
             patches, {},
-            [](const mir::AssemblyBundle::PatchRelocation* patch) {
+            [](const codegen::ModuleView::PatchRelocation* patch) {
                 return patch->sink.offset;
             });
         const auto emit_part = [&](std::size_t begin, std::size_t limit) {
@@ -573,7 +574,7 @@ private:
             std::uint64_t offset{};
             unsigned size{};
             const data::Relocation* data{};
-            const mir::AssemblyBundle::PatchRelocation* patch{};
+            const codegen::ModuleView::PatchRelocation* patch{};
         };
         std::vector<Event> events;
         events.reserve(object.relocations.size() + patches.size());
@@ -615,7 +616,7 @@ private:
                         "target has no $::patch sink relocation directive for this address width");
                     return;
                 }
-                out_ << event.patch->end_label << '-'
+                out_ << patch_cell_label(event.patch->identity, assembly_local_prefix(format_)) << ".end-"
                      << event.patch->field_bytes << '\n';
             } else if (event.size == 4) {
                 out_ << "\t.long " << address(event.data->address) << '\n';

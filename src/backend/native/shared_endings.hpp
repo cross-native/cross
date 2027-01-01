@@ -3,7 +3,7 @@
 #pragma once
 
 #include "middle/machine_ir.hpp"
-#include "middle/raw_mir.hpp"
+#include "middle/assembly.hpp"
 #include "common/options.hpp"
 #include "target/subtarget.hpp"
 

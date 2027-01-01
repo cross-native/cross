@@ -1,0 +1,38 @@
+// Copyright (C) 2026 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "middle/mir.hpp"
+#include "middle/code_ending.hpp"
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace cross::mir {
+
+// The stack a function uses itself: the most bytes below its caller's
+// stack pointer, and whether it also allocates at run time.
+struct StackUsage {
+    std::uint64_t bytes{};
+    bool dynamic{};
+};
+
+// The assembly of one function followed by its jump tables and literals.
+struct FunctionAssembly {
+    hir::FunctionId function;
+    std::string text;
+    StackUsage stack{};
+    // The function draws on its unit's shared literal pool.
+    bool unit_literals{};
+    Endings endings{};
+};
+
+// Managed functions, after directives that precede every definition.
+struct ManagedAssembly {
+    std::string header;
+    std::vector<FunctionAssembly> functions;
+};
+
+} // namespace cross::mir

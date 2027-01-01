@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "backend/native/machine_pipeline.hpp"
+#include "backend/native/data_emitter.hpp"
+#include "middle/codegen_module.hpp"
 
 #include "backend/native/machine_print.hpp"
 #include "backend/native/standalone_audit.hpp"
@@ -12,6 +14,27 @@
 #include <algorithm>
 
 namespace cross::native {
+
+std::string embedded_assembly(const codegen::ModuleView& module, const Subtarget& cpu,
+                              const CompilerOptions& options, Diagnostics& diagnostics) {
+    mir::ManagedModule selected;
+    for (const auto& body : module.managed().functions) {
+        if (!module.hir().function(body.source).naked) continue;
+        selected.definitions.insert(body.source.value);
+        selected.functions.push_back(body);
+    }
+    std::string text;
+    if (!selected.functions.empty()) {
+        const auto& backend = *target_backend_for(cpu.target());
+        auto machine = backend.lower_machine(selected, module.hir(), cpu, options, diagnostics);
+        if (!prepare_machine_assembly(machine, backend, module.hir(), cpu, options, diagnostics)) return {};
+        auto output = backend.emit_machine_assembly(machine, selected, module.hir(), cpu, options, diagnostics);
+        text = std::move(output.header);
+        for (const auto& function : output.functions) text += function.text;
+    }
+    text += emit_patch_data_assembly(module, cpu, options, diagnostics);
+    return text;
+}
 
 bool prepare_machine_assembly(machine::Module& module, const TargetBackend& backend,
                               const hir::Module& hir_module, const Subtarget& subtarget,

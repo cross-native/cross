@@ -168,7 +168,9 @@ void SimdSelection::scalar_constant() {
     }
     const auto dest = color(target).value_or(view(rax, bits));
     const auto signed_value = static_cast<std::int64_t>(literal.value);
-    if (literal.value == 0 && !constrained_) {
+    if (constrained_ && bits == 64) {
+        form(Op::SimdMovabsq, {imm(literal.value)}, r(dest));
+    } else if (literal.value == 0 && !constrained_) {
         zero(Op::SimdXorl, view(dest, 32), false);
         code_.back().defs.push_back(flags());
     } else if (bits == 64 && literal.value <= std::numeric_limits<std::uint32_t>::max()) {

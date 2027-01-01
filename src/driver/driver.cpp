@@ -818,7 +818,7 @@ void diagnose_codegen_ownership_gaps(const hir::Module& module,
             diagnostics.error(
                 function.location,
                 "middle end could not lower function '" +
-                    function.source_name + "' to managed or raw MIR");
+                    function.source_name + "' to MIR");
         }
     }
 }
@@ -1399,7 +1399,6 @@ int run_cpp(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& op
 
 struct LoweredGroup {
     data::Module data;
-    mir::RawModule raw;
     mir::ManagedModule managed;
 };
 
@@ -1423,7 +1422,7 @@ struct CompilationGroup {
 
 // Disjoint arithmetic progressions let each source unit number its cells
 // independently. Copies of a managed site keep their original identity.
-bool number_patch_sites(const hir::Module& hir, mir::ManagedModule& managed, mir::RawModule& raw,
+bool number_patch_sites(const hir::Module& hir, mir::ManagedModule& managed,
                         std::size_t units, std::size_t groups, unsigned group, Diagnostics& diagnostics) {
     if (units == 1) return true;
     // Compiler-created units follow the primary inputs, one lane per group.
@@ -1449,14 +1448,6 @@ bool number_patch_sites(const hir::Module& hir, mir::ManagedModule& managed, mir
             value.rare.edit().patch_id = site->second;
         }
     }
-    // Raw immediate fields have a separate label namespace.
-    std::iota(next.begin(), next.end(), std::uint64_t{0});
-    for (auto& function : raw.functions)
-        for (auto& block : function.blocks)
-            for (auto& instruction : block.instructions)
-                for (auto& operand : instruction.operands)
-                    if (operand.kind == mir::Operand::Kind::Immediate && operand.immediate.patch &&
-                        !assign(operand.immediate.patch_id, hir.function(function.source))) return false;
     return true;
 }
 
@@ -1632,7 +1623,7 @@ bool whole_program_exported(const Entity& entity) {
 // Apply after code liveness so omitting literal storage cannot also drop
 // functions that its initialization happened to reference.
 void discard_unused_compound_literals(hir::Module& hir, data::Module& data,
-                                      const mir::ManagedModule& managed, const mir::RawModule& raw) {
+                                      const mir::ManagedModule& managed) {
     const auto compound = [&](const data::Object& object) {
         const auto* declaration = hir.object(object.source).definition;
         return declaration && declaration->compound_literal;
@@ -1651,8 +1642,6 @@ void discard_unused_compound_literals(hir::Module& hir, data::Module& data,
     };
     for (const auto& object : data.objects)
         if (!compound(object)) keep(object.source);
-    for (const auto id : raw.object_references) keep({id});
-    for (const auto id : raw.object_definitions) keep({id});
     for (const auto id : managed.object_definitions) keep({id});
     for (const auto& function : managed.functions)
         for (const auto& block : function.blocks)
@@ -1687,7 +1676,7 @@ void internalize_whole_program(
     // functions that their own group never uses.
     for (const auto& group : groups) {
         auto& module = *group->hir;
-        auto& [data, raw, managed] = *group->lowered;
+        auto& [data, managed] = *group->lowered;
         mir::discard_unreferenced_functions(managed, module, data);
         const auto reference = [&](const auto& entity) {
             if ((!entity.definition && entity.linkage != Linkage::Static) ||
@@ -1729,12 +1718,6 @@ void internalize_whole_program(
                 if (value.rare->patch_initial_address) reference_address(*value.rare->patch_initial_address);
             }
         }
-        for (const auto id : raw.function_references)
-            reference(module.function({id}));
-        for (const auto id : raw.object_references)
-            reference_object({id});
-        for (const auto id : raw.object_definitions)
-            reference_object({id});
     }
     for (const auto& group : groups) {
         auto& module = *group->hir;
@@ -2308,7 +2291,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             for (auto& declaration : program.functions) {
                 if (declaration->body) continue;
                 const auto* function = group.hir->function(*declaration);
-                // Naked contracts compare every endpoint. Data and raw
+                // Naked contracts compare every endpoint. Data
                 // lowering consult the definition or the last prototype.
                 if (!function || function->naked ||
                     (!function->definition && function->declarations.back() == declaration.get()))
@@ -2338,7 +2321,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         auto& program = group.program;
         for (auto* functions : {&program.functions, &program.evaluation_definitions, &program.expansion_definitions})
             for (auto& function : *functions) {
-                // Data, raw lowering and the checks on naked declarations
+                // Data and the checks on naked declarations
                 // have consumed the prototypes. HIR owns the resolved
                 // signature. Keep the declaration for attributes and locations.
                 if (!function->body) {
@@ -2387,14 +2370,6 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         auto data_module = data::lower(hir_module, *subtarget, diagnostics);
         backend->resolve_table_entries(data_module, hir_module, *subtarget);
         data::place_data_bases(hir_module, data_module, group_options);
-        if (options.verbose) std::cerr << "cc: lowering raw MIR\n";
-        auto raw_mir = backend->lower_raw(
-            hir_module, *subtarget, diagnostics);
-        for (const auto id : raw_mir.function_references) {
-            hir_module.functions.at(id).used = true;
-            // Raw jumps supply the registered interface, even to a private body.
-            hir::stabilize_function_address(hir_module, {id});
-        }
         if (options.verbose) std::cerr << "cc: lowering managed SSA MIR\n";
         auto managed_mir = mir::lower_managed(
             hir_module, *subtarget, group_options, diagnostics, abi_endpoints, release_bodies(group));
@@ -2407,7 +2382,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             }
         }
         if (diagnostics.errors() != 0) return false;
-        if (!number_patch_sites(hir_module, managed_mir, raw_mir, unit_names.size(), named_groups,
+        if (!number_patch_sites(hir_module, managed_mir, unit_names.size(), named_groups,
                                 group_options.section_group, diagnostics)) return false;
         if (group_options.profile_sample_capture || (sample_profile && !sample_profile->probes.empty()))
             mir::assign_sample_probes(managed_mir, hir_module, *subtarget, group_options);
@@ -2415,7 +2390,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         managed_mir.sample_profile = sample_profile;
         mir::match_stale_probes(managed_mir);
         mir::validate_sample_probes(managed_mir, diagnostics, group_options.verbose);
-        group.lowered.emplace(LoweredGroup{std::move(data_module), std::move(raw_mir),
+        group.lowered.emplace(LoweredGroup{std::move(data_module),
                                            std::move(managed_mir)});
         if (options.whole_program || group_options.debug_info) release_unused_memory();
         return true;
@@ -2427,9 +2402,9 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         mir::prepare_sample_lines(group.lowered->managed, *group.hir, group.options, diagnostics);
         if (group.options.ipa_reference_addressable) {
             auto& lowered = *group.lowered;
-            mir::find_managed_objects(lowered.managed, *group.hir, lowered.raw, lowered.data);
+            mir::find_managed_objects(lowered.managed, *group.hir, lowered.data);
             if (group.options.tree_ccp)
-                mir::find_invariant_objects(lowered.managed, *group.hir, lowered.raw, lowered.data);
+                mir::find_invariant_objects(lowered.managed, *group.hir, lowered.data);
         }
         auto& program = group.program;
         for (auto& object : program.objects) object->initializer.reset();
@@ -2502,7 +2477,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         if (group_options.jobs != 1)
             hir_module.alias_cache_mutex = std::make_shared<std::recursive_mutex>();
         hir_module.index_names();
-        auto [data_module, raw_mir, managed_mir] = std::move(*group.lowered);
+        auto [data_module, managed_mir] = std::move(*group.lowered);
         group.lowered.reset();
         managed_mir.fit_cache = fit_cache;
         for (auto& function : managed_mir.functions)
@@ -2514,7 +2489,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         const auto costs = backend->dispatch_costs(*subtarget, group_options, hir_module.address_bits);
         mir::NativeTables tables{data_module, costs};
         const auto identities = native_output ? mir::observable_functions(
-            managed_mir, hir_module, data_module, raw_mir, group_options) : std::vector<bool>{};
+            managed_mir, hir_module, data_module, group_options) : std::vector<bool>{};
         mir::optimize(
             managed_mir, hir_module, *subtarget, group_options, messages,
             &data_module, [&](const hir::Function& callee) {
@@ -2554,27 +2529,16 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         // functions, and a discarded function to objects.
         while (options.ipa_reference_addressable &&
                mir::discard_write_only_objects(managed_mir, hir_module,
-                                               data_module, raw_mir, group_options)) {
+                                               data_module, group_options)) {
             mir::discard_unreferenced_functions(managed_mir, hir_module,
                                                 data_module);
         }
         if (!mir::check_patch_owners(managed_mir, hir_module, messages)) return false;
-        discard_unused_compound_literals(hir_module, data_module, managed_mir, raw_mir);
-        if (group_options.verbose) std::cerr << "cc: emitting raw machine assembly\n";
+        discard_unused_compound_literals(hir_module, data_module, managed_mir);
         native::DebugFiles debug_files(group_options, unit_names.size() > 1, groups.size() > 1);
         native::DebugInfo debug(group_options, hir_module, managed_mir,
                                 program, *subtarget, debug_files);
-        auto raw_assembly = backend->emit_raw_assembly_with_debug(
-            raw_mir, managed_mir, hir_module, *subtarget, group_options, debug,
-            messages);
-        if (messages.errors() != 0) return false;
-        const codegen::ModuleView patch_data_module{
-            hir_module, data_module, managed_mir, raw_mir, raw_assembly};
-        raw_assembly.module_assembly += native::emit_patch_data_assembly(
-            patch_data_module, *subtarget, group_options, messages);
-        if (messages.errors() != 0) return false;
-        const codegen::ModuleView codegen_module{
-            hir_module, data_module, managed_mir, raw_mir, raw_assembly};
+        const codegen::ModuleView codegen_module{hir_module, data_module, managed_mir};
         if (!codegen::verify(codegen_module, messages)) return false;
         if (!codegen_module.fully_lowered()) {
             diagnose_codegen_ownership_gaps(hir_module, messages);
@@ -2587,7 +2551,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 std::cerr << "cc: serializing debug/compatibility LLVM IR\n";
             }
             debug::LlvmTextSerializer serializer(group_options, messages);
-            output.body = serializer.serialize(codegen_module);
+            output.body = serializer.serialize(codegen_module, *subtarget);
 #else
             messages.command_error(
                 "LLVM text serialization is unavailable in this build; "
@@ -2605,7 +2569,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 ? debug::GimpleStart::Rtl
                 : debug::GimpleStart::Gimple;
             debug::GimpleTextSerializer serializer(group_options, messages, start);
-            output.body = serializer.serialize(codegen_module);
+            output.body = serializer.serialize(codegen_module, *subtarget);
 #else
             messages.command_error(
                 "GCC GIMPLE serialization is unavailable in this build; "
@@ -2620,8 +2584,6 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         auto managed = backend->emit_managed_assembly(
             managed_mir, hir_module, *subtarget, group_options, debug, messages);
         auto functions = std::move(managed.functions);
-        functions.insert(functions.end(), raw_assembly.functions.begin(),
-                         raw_assembly.functions.end());
         native::share_endings(functions, hir_module, group_options, subtarget->object_format(), debug);
         for (auto& body : functions)
             if (const auto* cpu = hir_module.function(body.function).target_override)
@@ -2631,12 +2593,6 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             for (const auto& f : managed_mir.functions)
                 estimates.emplace(f.source.value, std::pair{f.estimated_inline_bytes,
                     mir::estimated_body_bytes(f, hir_module, f.processor(*subtarget), group_options)});
-            for (const auto& f : raw_mir.functions) {
-                std::uint64_t estimate = 0;
-                for (const auto& block : f.blocks)
-                    estimate += block.instructions.size() * target->cost_model.inline_instruction_bytes;
-                estimates.emplace(f.source.value, std::pair{estimate, estimate});
-            }
             for (const auto& f : functions) {
                 const auto& name = hir_module.function(f.function).link_symbol;
                 const auto [estimate, optimized] = estimates.at(f.function.value);
@@ -2649,7 +2605,6 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
         }
         output.constant_store_packs = managed_mir.has_constant_store_packs;
         if (!debug.active()) managed_mir = {};
-        raw_mir = {};
         if (measure_rows) {
             for (const auto& body : functions) {
                 const auto& entity = hir_module.function(body.function);
@@ -3019,8 +2974,7 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
                 // referenced by the selected bodies. References to omitted
                 // functions, including aliases, remain relocations.
                 for (auto& entity : hir.functions) entity.alias_target.reset();
-                const mir::AssemblyBundle raw_assembly;
-                const codegen::ModuleView view{hir, lowered.data, module, lowered.raw, raw_assembly};
+                const codegen::ModuleView view{hir, lowered.data, module};
                 assembly.header += native::emit_module_assembly(
                     view, std::move(assembly.functions), *subtarget, settings, quiet);
                 if (quiet.errors()) return std::nullopt;

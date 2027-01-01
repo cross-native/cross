@@ -359,11 +359,12 @@ bool SimdSelection::run(Diagnostics& diagnostics) {
                value_.opcode == Op::Popcount || value_.opcode == Op::Bswap) {
         bit_operation(diagnostics);
     } else if (value_.opcode == Op::ScalarUintToFloat) {
-        const auto dest = xmm(0, value_.defs.front().mode.bits);
+        const auto dest = constrained_ ? *color(value_.defs.front()) : xmm(0, value_.defs.front().mode.bits);
         integer_lane_to_float(true, dest.mode.bits, value_.uses.front(), dest);
     } else if (value_.opcode == Op::ScalarFloatToUint) {
         const auto input = value_.uses.front();
-        float_lane_to_integer(true, input.mode.bits, input, gpr("rax", 64));
+        const auto dest = constrained_ ? *color(value_.defs.front()) : gpr("rax", 64);
+        float_lane_to_integer(true, input.mode.bits, input, dest);
     } else if ((value_.opcode == Op::Sitofp || value_.opcode == Op::Uitofp) &&
                value_.uses.front().mode.bits == 128 && value_.defs.front().mode.bits <= 64) {
         integer128_to_float();
@@ -1100,7 +1101,7 @@ void SimdSelection::float_negate() {
     const auto mask = xmm(1, source.mode.bits);
     const auto word = gpr("rax", source.mode.bits);
     load_float(source, input);
-    if (literal_masks()) {
+    if (constrained_ || literal_masks()) {
         masked(single ? Op::SimdXorps : Op::SimdXorpd, single ? Op::SimdVxorps : Op::SimdVxorpd,
                input, sign_mask(source.mode.bits), dest);
         store_float(target, dest);
@@ -1282,14 +1283,24 @@ void SimdSelection::float_comparison() {
                  (single ? Op::SimdVcomiss : Op::SimdVcomisd)) :
         (quiet ? (single ? Op::SimdUcomiss : Op::SimdUcomisd) :
                  (single ? Op::SimdComiss : Op::SimdComisd));
-    auto& compare = form(cmp, {physical(value_.operands[swap ? 0 : 1]), physical(value_.operands[swap ? 1 : 0])});
+    const auto& rhs = value_.operands[swap ? 0 : 1];
+    const auto* literal = std::get_if<machine::ImmediateOperand>(&rhs);
+    const auto right = literal ? scalar_literal(*literal) : physical(rhs);
+    auto& compare = form(cmp, {right, physical(value_.operands[swap ? 1 : 0])});
     compare.defs = {flags()};
     compare.may_trap = true;
     const auto dest = *color(value_.defs.front());
     const bool unequal = op == Op::FcmpNe;
     set_condition(quiet ? (unequal ? Op::FlagsNe : Op::FlagsEq)
                         : (op == Op::FcmpLt || op == Op::FcmpGt) ? Op::FlagsUgt : Op::FlagsUge, dest);
-    if (quiet) {
+    if (quiet && constrained_) {
+        // SETcc leaves PF intact. Correct the unordered case in place
+        // without borrowing a second byte register.
+        const auto ordered = new_label();
+        branch(Op::FlagsNotParity, ordered);
+        form(Op::SimdMovb, {imm(unequal)}, r(view(dest, 8)));
+        place_label(ordered);
+    } else if (quiet) {
         const auto parity = std::get<machine::RegisterOperand>(value_.operands[2]).value;
         set_condition(unequal ? Op::FlagsParity : Op::FlagsNotParity, *color(parity));
         wide_form(unequal ? Op::SimdOrb : Op::SimdAndb, {physical(value_.operands[2])}, r(view(dest, 8)), true);
@@ -1499,7 +1510,7 @@ void SimdSelection::integer_immediate(Op base, Op opcode, bool dword_sum) {
     const auto signed_value = static_cast<std::int64_t>(immediate.value);
     const bool peephole = options_.peephole2;
     const bool flags_needed = defines_arithmetic_flags(value_);
-    if (peephole && base == Op::Mul && bits >= 32 && immediate.high == 0) {
+    if (peephole && !(constrained_ && flags_needed) && base == Op::Mul && bits >= 32 && immediate.high == 0) {
         const auto mask = bits == 64 ? std::numeric_limits<std::uint64_t>::max()
                                      : (std::uint64_t{1} << bits) - 1;
         const auto factor = immediate.value & mask;
@@ -2027,11 +2038,31 @@ void AssemblyEmitter::prepare_control() {
             owner.instructions = std::move(code);
         }
         place_edge_stubs(function, stubs);
-        if (naked) continue;
-        if (wide && !manual && function.labels.empty() && options_.peephole2 &&
+        if (!naked && wide && !manual && function.labels.empty() && options_.peephole2 &&
             options_.optimize_for == OptimizationGoal::Speed)
             elide_upper_clears(function);
         select_empty_body_trap(function);
+        if (naked) {
+            // Expansion can add fixed temporaries. None may escape the
+            // interface, even when all virtual registers have colors.
+            std::unordered_set<unsigned> allowed;
+            for (const auto& name : hir_.function(function.source).clobbers)
+                if (const auto* view = find_register_view(name)) allowed.insert(view->storage_id);
+            for (const auto& slot : function.stack_slots)
+                if (slot.hard_register)
+                    allowed.insert(machine_register_view(*slot.hard_register)->storage_id);
+            machine::for_each_instruction(function, [&](const machine::Instruction& op) {
+                if (op.fixed_form || op.opcode == Opcode::IntrinsicNoop) return;
+                for (const auto def : op.defs) {
+                    if (def.kind != machine::RegisterKind::Physical || def.id == flags_storage.value ||
+                        allowed.contains(def.id)) continue;
+                    const auto* reg = canonical_storage_view({def.id});
+                    diagnostics_.error(op.location, "operation requires register '" +
+                        std::string(reg ? reg->name : "unknown") + "' outside the naked function's clobber contract");
+                }
+            });
+            continue;
+        }
         if (options_.peephole2) reuse_register_extensions(function);
         duplicate_dispatch(function);
         if (options_.fold_memory_operands) fold_indirect_loads(function);
@@ -2378,6 +2409,13 @@ void AssemblyEmitter::select_storage(machine::Function& function) {
                                      : SymbolAddress::Rip;
             const auto count = code.size();
             const bool constrained = hir_.function(function.source).naked;
+            if (op.opcode == Opcode::EntryJump && op.direct_callee) {
+                const auto& callee = hir_.function(*op.direct_callee);
+                if ((!options_.use_plt && externally_preemptible(callee)) ||
+                    (macho_large_pic_model() && !callee.definition))
+                    diagnostics_.error(op.location, "musttail in a naked function cannot reach '" +
+                                       callee.source_name + "' through a GOT entry");
+            }
             if (constrained && symbol && symbol->object) {
                 const auto& object = hir_.object(*symbol->object);
                 if (object.fixed_address) {
@@ -2723,10 +2761,16 @@ void AssemblyEmitter::reuse_spill_reloads(const machine::Function& function, std
 }
 
 void AssemblyEmitter::select_residual_scalars(machine::Function& function) {
+    const bool constrained = hir_.function(function.source).naked;
+    unsigned next_local_label = 0;
     std::unordered_set<std::uint32_t> zero_extended_dwords;
     const bool inspect_dwords = options_.peephole2;
     for (const auto& block : function.blocks) {
         for (const auto& value : block.instructions) {
+            if (constrained && value.opcode == Opcode::LateLabel) {
+                const auto label = std::get<machine::ImmediateOperand>(value.operands.front()).value;
+                next_local_label = std::max(next_local_label, static_cast<unsigned>(label) + 1);
+            }
             if (!inspect_dwords) continue;
             if (writes_selected_dword(value)) {
                 for (const auto& def : value.defs)
@@ -2785,7 +2829,8 @@ void AssemblyEmitter::select_residual_scalars(machine::Function& function) {
                      zero_extended_dwords.contains(input.id));
             }
             const auto first = code.size();
-            if (!SimdSelection(temps_, function, processor(), options_, homes, op, code)
+            if (!SimdSelection(temps_, function, processor(), options_, homes, op, code,
+                               &next_local_label, nullptr, constrained)
                     .residual_scalar(proven, !absolute_data_model(), diagnostics_))
                 code.push_back(std::move(op));
             else debug_result(function, op, std::span(code).subspan(first));

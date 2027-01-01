@@ -407,13 +407,6 @@ add_library(cross_debug_info
 target_link_libraries(cross_debug_info PUBLIC cross_middle cross_targets)
 cross_component(cross_debug_info)
 
-add_library(cross_raw_backend
-    src/target/x86_64/raw_backend.cpp
-)
-target_link_libraries(cross_raw_backend PUBLIC cross_middle cross_targets
-                                             cross_debug_info)
-cross_component(cross_raw_backend)
-
 add_library(cross_native_backend
     src/backend/native/naked.cpp
     src/backend/native/call_interfaces.cpp
@@ -580,7 +573,7 @@ add_library(cross_native_backend
     src/target/x86_64/x87_stack.cpp
 )
 target_link_libraries(cross_native_backend PUBLIC cross_middle cross_targets
-                                                cross_raw_backend)
+                                                cross_debug_info)
 cross_component(cross_native_backend)
 
 if(CROSS_ENABLE_LLVM_TEXT)
@@ -589,7 +582,7 @@ if(CROSS_ENABLE_LLVM_TEXT)
         src/backend/llvm/mir_ir.cpp
     )
     target_link_libraries(cross_llvm_debug PUBLIC cross_frontend cross_targets
-                                                  cross_middle cross_raw_backend)
+                                                  cross_middle cross_native_backend)
     cross_component(cross_llvm_debug)
 endif()
 
@@ -598,7 +591,7 @@ if(CROSS_ENABLE_GCC_GIMPLE_TEXT)
         src/backend/gcc/gimple_ir.cpp
     )
     target_link_libraries(cross_gcc_gimple_debug PUBLIC cross_frontend
-        cross_targets cross_middle cross_raw_backend)
+        cross_targets cross_middle cross_native_backend)
     cross_component(cross_gcc_gimple_debug)
 endif()
 
@@ -19420,7 +19413,7 @@ if(BUILD_TESTING)
             "feature.register-allocation;feature.optimization" ${level} -fno-eval-calls)
     endforeach()
     cross_target_tests(cross_naked_labels "${CMAKE_SOURCE_DIR}/test/backend/native/naked_labels.py"
-        ARCHS aarch64 arm mips powerpc riscv
+        ARCHS x86_64 aarch64 arm mips powerpc riscv
         LABELS feature.raw feature.labels check.compile
         ARGS $<TARGET_FILE:cross_cc>)
     cross_target_tests(cross_loop_homes "${CMAKE_SOURCE_DIR}/test/backend/native/loop_homes.py"

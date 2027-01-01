@@ -876,14 +876,13 @@ void discard_unreferenced_functions(ManagedModule& module,
                                     hir::Module& hir_module,
                                     const data::Module& data_module);
 
-struct RawModule;
 
 void find_invariant_objects(const ManagedModule& module, const hir::Module& hir,
-                            const RawModule& raw, data::Module& data);
+                            data::Module& data);
 
 // Marks the objects that only managed bodies name (hir::Object::managed_only).
 void find_managed_objects(const ManagedModule& module, hir::Module& hir,
-                          const RawModule& raw, const data::Module& data);
+                          const data::Module& data);
 
 // Once no later pass adds a reference, removes the internal objects that no
 // emitted code reads, with their stores, from Data IR, and marks them
@@ -895,7 +894,6 @@ void find_managed_objects(const ManagedModule& module, hir::Module& hir,
 bool discard_write_only_objects(ManagedModule& module,
                                 hir::Module& hir_module,
                                 data::Module& data_module,
-                                const RawModule& raw_module,
                                 const CompilerOptions& options);
 
 // Diagnoses a patch identity that more than one function of the final module
