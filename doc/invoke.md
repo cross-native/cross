@@ -454,6 +454,7 @@ arithmetic by a copy requires a denormal-operand trap and `ignore`.
 | `-fpic`, `-fPIC` | off | Generate position-independent code for shared libraries. |
 | `-fpie`, `-fPIE` | off | Generate position-independent code for an executable. Link it with `ld -pie`. |
 | `-fplt` | on | Allow external calls through the procedure linkage table (PLT). On x86-64 and PowerPC, `-fno-plt` permits indirect calls through the GOT instead. |
+| `-fvisibility=KIND` | default | Set visibility for public definitions without a `visibility` attribute. Use `default`, `hidden`, `internal` or `protected`. |
 | `-fsemantic-interposition` | on | With `-fPIC`, allow the loader to replace a default-visible `global` definition. Turning this off permits local binding. PIE assumes local binding. |
 | `-fzero-init-in-data` | off | Put zero-valued static objects in initialized data so an image patcher can change them. Even `const` reads then use memory. |
 
@@ -1880,7 +1881,7 @@ libraries and a small amount for `dlopen`. For an unresolved weak TLS
 reference in a static ARM, AArch64 or PowerPC executable, `ld` uses a
 zero thread-pointer offset. This does not allocate storage.
 
-Only x86-64, ARM and AArch64 support `global-dynamic` and `local-dynamic`.
+x86-64, ARM, AArch64 and RISC-V support `global-dynamic` and `local-dynamic`.
 Both require an explicit model and a TLS descriptor resolver supplied
 by the loader. For `local-dynamic`, define the symbol in the group or
 declare it with non-default visibility.

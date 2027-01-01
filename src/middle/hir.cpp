@@ -888,6 +888,14 @@ private:
         auto& weak = entity.weak;
         auto& visibility = entity.visibility;
         auto& has_visibility = entity.explicit_visibility;
+        const auto visibility_kind = [](std::string_view spelling) {
+            if (spelling == "hidden") return SymbolVisibility::Hidden;
+            if (spelling == "protected") return SymbolVisibility::Protected;
+            if (spelling == "internal") return SymbolVisibility::Internal;
+            return SymbolVisibility::Default;
+        };
+        if (linkage == Linkage::Global && (entity.definition || entity.alias_target))
+            visibility = visibility_kind(resolved_text(options_, "f.visibility", "default"));
         for (const auto* attribute : attributes) {
             if (attribute->name == "weak") {
                 weak = true;
@@ -912,15 +920,7 @@ private:
                     "visibility requires one visibility-kind string");
                 continue;
             }
-            const auto parsed = *spelling == "default"
-                ? SymbolVisibility::Default
-                : *spelling == "hidden"
-                      ? SymbolVisibility::Hidden
-                      : *spelling == "protected"
-                            ? SymbolVisibility::Protected
-                            : *spelling == "internal"
-                                  ? SymbolVisibility::Internal
-                                  : SymbolVisibility::Default;
+            const auto parsed = visibility_kind(*spelling);
             if (*spelling != "default" && *spelling != "hidden" &&
                 *spelling != "protected" && *spelling != "internal") {
                 diagnostics_.error(

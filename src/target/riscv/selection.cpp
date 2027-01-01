@@ -4,6 +4,7 @@
 #include "target/riscv/floating.hpp"
 
 #include "backend/native/jump_tables.hpp"
+#include "backend/native/symbols.hpp"
 #include "backend/native/tls.hpp"
 
 #include <algorithm>
@@ -300,10 +301,13 @@ private:
         symbol.jump_table = static_cast<unsigned>(index);
         const auto table_base = temp();
         symbol_address(table_base, std::move(symbol), {});
-        const auto offset = unary(Op::Slli, key, word_bits_ == 64 ? 3 : 2);
+        const bool relative = options_.position_independent;
+        const auto bytes = relative ? 4 : word_bits_ / 8;
+        const auto offset = unary(Op::Slli, key, bytes == 8 ? 3 : 2);
         const auto address = calc(Op::Add, table_base, offset);
-        const auto entry = temp();
-        load_bytes(entry, Address::at(address), word_bits_ / 8, false, false);
+        const auto value = temp();
+        load_bytes(value, Address::at(address), bytes, relative, false);
+        const auto entry = relative ? calc(Op::Add, table_base, value) : value;
         i.uses = {entry};
         i.operands = {register_operand(entry)};
         for (auto id : destinations) i.operands.push_back(block_operand(id.value));
@@ -384,6 +388,18 @@ private:
 
     void symbol_address(Register to, machine::SymbolOperand symbol, std::optional<std::uint64_t> fixed) override {
         if (fixed) return constant(to, *fixed + static_cast<std::uint64_t>(symbol.addend));
+        if (native::reaches_through_got(hir_, options_, symbol) &&
+            (!symbol.object || hir_.object(*symbol.object).visibility == hir::SymbolVisibility::Default) &&
+            (!symbol.function || hir_.function(*symbol.function).visibility == hir::SymbolVisibility::Default)) {
+            const auto offset = symbol.addend;
+            symbol.addend = 0;
+            const auto base = offset ? temp() : to;
+            auto& i = define(Op::GotAddress, base, {});
+            i.operands.push_back(std::move(symbol));
+            i.may_load = true;
+            if (offset) copy(to, address_register(Address::at(base, offset)));
+            return;
+        }
         define(Op::Address, to, {}).operands.push_back(std::move(symbol));
     }
     void block_address(Register to, std::uint32_t block) override {
@@ -393,7 +409,16 @@ private:
     void thread_local_address(Register to, hir::ObjectId id) override {
         const auto& obj = hir_.object(id);
         const auto model = native::elf_tls_model(obj, options_);
-        if (native::uses_tls_descriptor(model)) return unsupported(location_, "dynamic TLS models");
+        if (native::uses_tls_descriptor(model)) {
+            const auto result = native::hard_register(10, word_bits_);
+            auto& i = define(Op::DescriptorTLS, result, {});
+            i.operands.push_back(machine::SymbolOperand{obj.link_symbol, 0, false, id});
+            i.may_load = i.has_side_effects = true;
+            // The resolver links through t0 and returns a TP offset.
+            i.clobbers = {native::hard_register(5, word_bits_), native::hard_register(11, word_bits_)};
+            define(Op::Add, to, {result, native::hard_register(4, word_bits_)});
+            return;
+        }
         auto& i = define(model == native::TlsModel::LocalExec ? Op::LocalTLS : Op::InitialTLS, to, {});
         i.uses.push_back(native::hard_register(4, word_bits_));
         i.operands.push_back(machine::SymbolOperand{obj.link_symbol, 0, false, id});

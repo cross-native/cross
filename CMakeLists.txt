@@ -20573,7 +20573,7 @@ if(BUILD_TESTING)
         endforeach()
         cross_target_tests(cross_dynamic "${CMAKE_SOURCE_DIR}/test/target/riscv/dynamic.py"
             ARCHS riscv LABELS feature.linker feature.tls SKIP_RETURN_CODE 77
-            ARGS "$<TARGET_FILE:cross_as>" "$<TARGET_FILE:cross_ld>")
+            ARGS "$<TARGET_FILE:cross_cc>" "$<TARGET_FILE:cross_as>" "$<TARGET_FILE:cross_ld>")
         foreach(producer cross gcc clang)
             foreach(mode no-relax relax)
                 cross_target_tests(cross_links_${mode}_${producer} "${CMAKE_SOURCE_DIR}/test/target/riscv/link.py"

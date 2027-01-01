@@ -2547,9 +2547,16 @@ The default `-mcmodel=medlow` (also `small`) uses absolute addresses
 with `%hi` and `%lo`. Use `-mcmodel=medany` (also `medium`) for
 PC-relative references with `%pcrel_hi` and an anchored `%pcrel_lo`.
 The displacement must fit the signed high and low parts. Both models
-use direct PC-relative calls. Thread-local objects use local-exec or
-initial-exec addressing with the thread pointer in `x4`. PIC and the
-dynamic TLS models are unsupported.
+use direct PC-relative calls. Use `-fpic` or `-fPIC` for shared
+libraries and `-fpie` or `-fPIE` for executables. Position-independent
+code uses PC-relative addresses for local symbols and jump tables,
+the GOT for interposable addresses and PLT relocations for calls.
+
+Thread-local objects use the thread pointer in `tp`. Local-exec and
+initial-exec access use direct offsets and GOT entries respectively.
+Explicit `global-dynamic` and `local-dynamic` access use TLS descriptors.
+The Cross linker relaxes these to initial-exec, which requires static
+TLS space from the loader.
 
 The CPU models include `hazard3`, `sifive-u74`, `sifive-p550`,
 `rva20u64`, `rva22u64` and `rva23u64`. The RVA models describe user

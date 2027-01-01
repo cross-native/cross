@@ -145,6 +145,7 @@ TargetInfo make_target() {
     t.address_spaces = {{0, 0, 0, 0, true, true, true, true, false, true, true}};
     t.elf_abi_tags = {{"single"}, {"double"}, {"embedded", 32}};
     t.data_base_registers = {"x3"};
+    t.descriptor_tls = true;
     t.integrated_assembler = &riscv::assemble;
     t.linker = &riscv::make_linker_target;
     t.naked_lowering = NakedLowering::Constrained;

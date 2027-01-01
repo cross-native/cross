@@ -97,6 +97,22 @@ run(ld, "-e", "_start", "start.o", "test.o", "-o", "test")
 if qemu:
     run(qemu, "./test")
 
+for visibility in ("default", "hidden"):
+    opts = [*target, "-O2", "-fPIC", "-fcheck-machine-writes", "-fvisibility=" + visibility]
+    run(cc, *opts, "-S", root / "pic.x", "-o", "pic.s")
+    text = Path("pic.s").read_text()
+    assert ("%got_pcrel_hi(item)" in text) == (visibility == "default")
+    assert "%tlsdesc_hi(" in text and "%tlsdesc_call(" in text
+    run(assembler, *target, "pic.s", "-o", "pic.o")
+    run(ld, "-shared", "-o", "pic.so", "pic.o")
+
+Path("start.s").write_text(".text\n.globl _start\n_start:\n call test_entry\n li a7,93\n ecall\n")
+run(assembler, *target, "start.s", "-o", "start.o")
+run(cc, *target, "-O2", "-fpie", "-c", root / "../../language/switch/tables.x", "-o", "tables.o")
+run(ld, "-e", "_start", "start.o", "tables.o", "-o", "tables")
+if qemu:
+    run(qemu, "./tables")
+
 for isa in ["i", "ia", "i_zmmul", "imac_zba_zbb_zbs"] + (["e", "ec"] if bits == "32" else []):
     target = ["-target", f"riscv{bits}-unknown-elf", f"-march=rv{bits}{isa}"]
     if isa == "e":

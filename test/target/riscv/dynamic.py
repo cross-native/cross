@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import sys
 
-assembler, linker, _ = sys.argv[1:]
+cc, assembler, linker, _ = sys.argv[1:]
 gnu = "riscv64-linux-gnu-ld"
 qemu = "qemu-riscv64"
 if not shutil.which(gnu) or not shutil.which(qemu):
@@ -89,3 +89,15 @@ for make_lib, make_main in [(linker, linker), (gnu, linker), (linker, gnu)]:
     run(make_main, *interp, "-o", "main", "le.o" if make_main == gnu else "main.o", "-L.", "-lexample")
     run(qemu, "-L", root, "-E", "LD_LIBRARY_PATH=.", "main")
     run(qemu, "-L", root, "-E", "LD_LIBRARY_PATH=.", "-E", "LD_BIND_NOW=1", "main")
+
+# Check compiler output with the same loader, including the local alias
+# of a default-visible TLS definition and an interposable data address.
+src = pathlib.Path(__file__).resolve().parent
+flags = ["-target", "riscv64-unknown-linux-gnu", "-march=rv64gc", "-O2", "-fcheck-machine-writes"]
+assemble("start", ".globl _start\n_start:\n call run\n li a7,93\n ecall\n")
+for pic in ("-fPIC", "-fpic"):
+    run(cc, *flags, pic, "-c", src / "pic.x", "-o", "lib.o")
+    run(linker, "-shared", "-o", "libexample.so", "lib.o")
+    run(cc, *flags, "-fpie", "-c", src / "pie.x", "-o", "pie.o")
+    run(linker, "-pie", "-o", "main", "start.o", "pie.o", "-L.", "-lexample")
+    run(qemu, "-L", root, "-E", "LD_LIBRARY_PATH=.", "main")

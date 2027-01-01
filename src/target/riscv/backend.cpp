@@ -37,7 +37,6 @@ public:
     }
     bool validate_hir(const hir::Module& module, const Subtarget& cpu, const CompilerOptions& options,
                       Diagnostics& diagnostics) const override {
-        if (options.position_independent) diagnostics.command_error("RISC-V PIC code generation is unsupported");
         const auto unsupported = [](const AbiEntry& abi, const Subtarget& processor) -> std::string_view {
             if (abi.elf_abi_tag == "single" && !processor.has_feature("f"))
                 return "the single-float ABI requires the F extension";

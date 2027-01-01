@@ -4,6 +4,7 @@
 #include "target/riscv/floating.hpp"
 
 #include "backend/native/function_emitter.hpp"
+#include "backend/native/tls.hpp"
 #include "target/riscv/machine.hpp"
 
 #include <algorithm>
@@ -30,7 +31,8 @@ private:
         native::DenseSet writes(64);
         const auto space = text.find(' ');
         const auto name = text.substr(0, space);
-        if (name == "call" || name == "jalr") writes.insert(ra);
+        if (name == "jalr" && text.starts_with("jalr t0,")) writes.insert(5);
+        else if (name == "call" || name == "jalr") writes.insert(ra);
         else if (name == "tail") writes.insert(6);
         else if (space != text.npos && name != "sb" && name != "sh" && name != "sw" && name != "sd" &&
                  name != "fsw" && name != "fsd" &&
@@ -48,7 +50,7 @@ private:
         return branch_target(arg);
     }
     void address(const std::string& to, const std::string& target) {
-        if (options_.code_model == CodeModel::Medium) {
+        if (options_.position_independent || options_.code_model == CodeModel::Medium) {
             const auto label = local_label(++anchor_);
             out_ << label << ":\n";
             line("auipc " + to + ",%pcrel_hi(" + target + ")");
@@ -253,12 +255,25 @@ private:
             line("add " + dest() + "," + dest() + ",tp,%tprel_add(" + arg(0) + ")");
             line("addi " + dest() + "," + dest() + ",%tprel_lo(" + arg(0) + ")");
             return;
+        case Opcode::DescriptorTLS: {
+            const auto anchor = label();
+            place(anchor);
+            const auto& object = hir_.object(*std::get<machine::SymbolOperand>(i.operands[0]).object);
+            const auto name = native::needs_local_tls_alias(object, options_) ? native::local_tls_alias(object) : arg(0);
+            line("auipc a0,%tlsdesc_hi(" + name + ")");
+            line((facts_.word_bits == 64 ? "ld a1," : "lw a1,") + std::string("%tlsdesc_load_lo(") + anchor + ")(a0)");
+            line("addi a0,a0,%tlsdesc_add_lo(" + anchor + ")");
+            line("jalr t0,a1,%tlsdesc_call(" + anchor + ")");
+            return;
+        }
+        case Opcode::GotAddress:
         case Opcode::InitialTLS: {
             const auto anchor = label();
             place(anchor);
-            line("auipc " + dest() + ",%tls_ie_pcrel_hi(" + arg(0) + ")");
+            const auto reloc = op == Opcode::GotAddress ? "%got_pcrel_hi(" : "%tls_ie_pcrel_hi(";
+            line("auipc " + dest() + "," + reloc + arg(0) + ")");
             line((facts_.word_bits == 64 ? "ld " : "lw ") + dest() + ",%pcrel_lo(" + anchor + ")(" + dest() + ")");
-            line("add " + dest() + "," + dest() + ",tp");
+            if (op == Opcode::InitialTLS) line("add " + dest() + "," + dest() + ",tp");
             return;
         }
         case Opcode::Branch: {
@@ -348,9 +363,14 @@ private:
     }
     std::string local_label(std::uint64_t id) const override { return own_label("local." + std::to_string(id)); }
     void emit_jump_table(const machine::Function& f, std::size_t index) override {
-        const bool wide = facts_.word_bits == 64;
-        out_ << ".p2align " << (wide ? 3 : 2) << "\n" << table_label(hir_, f, index) << ":\n";
-        for (auto id : f.jump_tables[index].entries) out_ << (wide ? "\t.quad " : "\t.long ") << block_label(id) << '\n';
+        const bool wide = facts_.word_bits == 64 && !options_.position_independent;
+        const auto table = table_label(hir_, f, index);
+        out_ << ".p2align " << (wide ? 3 : 2) << "\n" << table << ":\n";
+        for (auto id : f.jump_tables[index].entries) {
+            out_ << (wide ? "\t.quad " : "\t.long ") << block_label(id);
+            if (options_.position_independent) out_ << '-' << table;
+            out_ << '\n';
+        }
     }
 };
 
