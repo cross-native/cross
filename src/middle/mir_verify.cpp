@@ -1304,10 +1304,10 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                                                !hir::same_callable_type(
                                                    hir_module, *actual->pointee,
                                                    expected)
-                                         : function
-                                                   .values[argument.value
-                                                               ->value]
-                                                   .type != expected)) {
+                                         : !unqualified_representation_compatible(
+                                               hir_module,
+                                               function.values[argument.value->value].type,
+                                               expected))) {
                                     fail(value.location,
                                          "call value argument type or mode "
                                          "mismatch");
@@ -1450,7 +1450,8 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                          "memory return is not the address of the result record");
                 }
             } else if (terminator.value && terminator.value->value < function.values.size() &&
-                       function.values[terminator.value->value].type != function.result_type) {
+                       !unqualified_representation_compatible(
+                           hir_module, function.values[terminator.value->value].type, function.result_type)) {
                 fail(terminator.location, "return value type mismatch");
             }
         } else if (terminator.kind == TerminatorKind::ConditionalBranch) {

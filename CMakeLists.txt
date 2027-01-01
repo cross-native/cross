@@ -19478,6 +19478,8 @@ if(BUILD_TESTING)
     add_native_matrix_runtime(zero_scan zero-scan middle "middle;feature.optimization;feature.loop" O3)
     add_native_matrix_runtime(zero_scan zero-scan middle "middle;feature.optimization;feature.loop")
     add_native_matrix_runtime(zero_scan zero-scan middle "middle;feature.optimization;feature.loop" -fno-tree-loop-distribute-patterns)
+    add_native_matrix_runtime(qualified_values qualified-values middle "middle;feature.calls;feature.types")
+    add_native_matrix_runtime(qualified_values qualified-values middle "middle;feature.calls;feature.types" -O1)
     add_native_matrix_runtime(inline_discard inline-discard middle "middle;feature.optimization;feature.inline;feature.calls")
     add_native_matrix_runtime(branch_hints branch-hints middle "middle;feature.attributes;feature.profile")
     cross_target_tests(cross_branch_hints "${CMAKE_SOURCE_DIR}/test/middle/branch_hints.py"
