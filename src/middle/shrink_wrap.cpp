@@ -366,21 +366,28 @@ bool own_component_transfer(const Instruction& instruction,
         component_transfer(instruction, component, FrameOperation::Restore);
 }
 
+// PHIs stand first in their block and alone name blocks without ending one.
+static bool phi(const Instruction& instruction) {
+    return instruction.kind == InstructionKind::Target && !instruction.operands.empty() &&
+        std::holds_alternative<BlockOperand>(instruction.operands.front());
+}
+
 // The component parts live before instruction `stop`, given the parts
-// live after the block.
+// live after the block. A PHI writes here and reads at the end of each
+// predecessor.
 unsigned component_live_before(const Function& function, const Block& block,
                                const FrameComponent& component, unsigned live, std::size_t stop) {
     for (auto index = block.instructions.size(); index-- > stop;) {
         const auto& instruction = block.instructions[index];
         if (own_component_transfer(instruction, component)) continue;
         const auto effect = component_touch(function, instruction, component);
-        live = (live & ~effect.writes) | effect.reads;
+        live &= ~effect.writes;
+        if (!phi(instruction)) live |= effect.reads;
     }
     return live;
 }
 
 // The live parts of the component at the end of each block, by position.
-// A PHI reads and writes at the head of its block.
 std::vector<unsigned> component_live_out(const Function& function,
                                          const FrameComponent& component) {
     const auto count = function.blocks.size();
@@ -390,7 +397,17 @@ std::vector<unsigned> component_live_out(const Function& function,
         for (auto block = count; block-- > 0;) {
             unsigned after = 0;
             for (const auto successor : function.blocks[block].successors) {
-                if (successor.value < count) after |= in[successor.value];
+                if (successor.value >= count) continue;
+                after |= in[successor.value];
+                for (const auto& instruction : function.blocks[successor.value].instructions) {
+                    if (!phi(instruction)) break;
+                    for (std::size_t index = 0; index + 1 < instruction.operands.size(); index += 2) {
+                        const auto* from = std::get_if<BlockOperand>(&instruction.operands[index]);
+                        const auto* value = std::get_if<RegisterOperand>(&instruction.operands[index + 1]);
+                        if (from && value && from->target == function.blocks[block].id)
+                            after |= covered_parts(component, storage(function, value->value), value->value.mode.bits);
+                    }
+                }
             }
             const auto before =
                 component_live_before(function, function.blocks[block], component, after, 0);

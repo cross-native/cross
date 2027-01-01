@@ -504,6 +504,34 @@ int main() {
                     kept == 32 ? "a call that keeps the kept word needed the register"
                                : "a call that keeps half the register missed it") && ok;
     }
+    // A PHI reads at the end of the predecessor. The value of block 1 lives
+    // until there, although another PHI of the join takes its register:
+    // 0 -> {1, 4}; 1 writes -> 2 -> 3; 3 joins, returns.
+    {
+        auto function = graph({{1, 4}, {2}, {3}, {}, {}});
+        Instruction write;
+        write.opcode = add_opcode;
+        write.defs = {preserved};
+        function.blocks[1].instructions.push_back(write);
+        const auto other = Register::physical_register({5}, i64);
+        for (const auto& [target, source] : {std::pair{preserved, other}, std::pair{other, preserved}}) {
+            Instruction phi;
+            phi.opcode = phi_opcode;
+            phi.defs = {target};
+            phi.operands = {BlockOperand{{2}}, RegisterOperand{source}};
+            function.blocks[3].instructions.push_back(phi);
+        }
+        terminate(function);
+        save_preserved(function);
+        const std::vector<std::uint64_t> frequency{64, 8, 8, 8, 64};
+        ok = expect(wrap_components_separately(function, frequency, rules()) &&
+                        transfers(function.blocks[1].instructions.front(), FrameOperation::Save) &&
+                        function.blocks[1].instructions.size() == 3 &&
+                        function.blocks[2].instructions.size() == 1 &&
+                        transfers(function.blocks[3].instructions[2], FrameOperation::Restore) &&
+                        invalid_components(function).empty(),
+                    "a PHI's write hid what another PHI of its block reads") && ok;
+    }
     // A value that lives from the cold path into the join keeps the whole
     // function as its region: 0 -> {1, 2}; 1 writes -> 2; 2 reads, returns.
     {
