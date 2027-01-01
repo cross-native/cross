@@ -521,7 +521,9 @@ std::optional<EvaluationError> source_name_error(const Expr& node, Program& prog
     // entity; query the non-decayed bound type before resolving a function.
     if (direct_callee && (!type || type->kind == Type::Kind::Function))
         if (const auto* function = resolve_function(program, caller, node,
-                [](const FunctionDecl& candidate) { return candidate.attribute("interrupt") != nullptr; }))
+                [](const FunctionDecl& candidate) {
+                    return candidate.attribute("interrupt") && !evaluation_only(candidate);
+                }))
             return "cannot directly call interrupt function '" + function->name + "'";
     if (!direct_callee && (!type || type->kind == Type::Kind::Function))
         if (const auto* function = resolve_function(program, caller, node,

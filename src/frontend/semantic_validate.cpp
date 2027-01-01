@@ -2471,7 +2471,7 @@ EvaluationTask<bool> Evaluator::validate_required_tree_async(const Expr& node, b
             if (!(co_await validate_required_tree_async(*node.arguments[index], false,
                     source_argument_use(node, index,
                         [&](const Expr& operand) { return expression_type(operand); })))) co_return false;
-        if (function->attribute("interrupt")) {
+        if (function->attribute("interrupt") && !evaluation_only(*function)) {
             fail(node.location, "cannot directly call interrupt function '" + function->name + "'");
             co_return false;
         }
