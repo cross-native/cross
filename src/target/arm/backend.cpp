@@ -1555,6 +1555,11 @@ private:
         const Encoding state(lowering.subtarget);
         optimize(lowering);
         native::widen_integer_registers(f);
+        // Narrow loads and the words they feed now have the same
+        // mode even on phi edges and tied inputs.
+        if (options.cprop_registers && options.register_allocation && !state.t16 &&
+            options.optimize_for == OptimizationGoal::Speed && !lowering.entity.naked)
+            (void)native::propagate_word_copies(f, Op::Phi);
         native::AllocationPolicy policy;
         policy.enabled = options.register_allocation || lowering.entity.naked;
         policy.track_fixed_operands = lowering.entity.naked;
