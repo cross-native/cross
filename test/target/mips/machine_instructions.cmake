@@ -141,7 +141,7 @@ endforeach()
 
 execute_process(COMMAND "${CC}" -target mips-unknown-elf --print-instructions
     RESULT_VARIABLE status OUTPUT_VARIABLE registry ERROR_VARIABLE errors)
-foreach(row "$::_mfc0 instruction [mips] privileged volatile"
+foreach(row "$::_mfc0 instruction [mips,!rsp] privileged volatile"
             "$::_cache instruction [mips3,!mips32r6,!mips64r6] privileged volatile"
             "$::_cache instruction [mips32r6] privileged volatile"
             "$::_sqrt instruction [mips2,hard-float,!single-float]"

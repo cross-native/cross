@@ -192,12 +192,12 @@ compile(rejection_probes -O2 -mprofile=vr4300-o32 -fno-ivopts -fprofile-sample-c
 assembly_loop("${OUTPUT}-rejection_probes.s" "\"edge_scan::scan\"" mips unused rejection reload)
 
 set(SOURCE "${test_dir}/guarded_read.x")
-compile(guarded -O2 -mprofile=vr4300-o32 -mdata-bases=mips-gp)
-compile(guarded_disabled -O2 -mprofile=vr4300-o32 -mdata-bases=mips-gp -fno-tree-pre)
+# A peeled pass also reads the flag in front of the cycle: isolate load PRE.
+compile(guarded -O2 -mprofile=vr4300-o32 -mdata-bases=mips-gp -fno-move-loop-invariants)
+compile(guarded_disabled -O2 -mprofile=vr4300-o32 -mdata-bases=mips-gp -fno-move-loop-invariants -fno-tree-pre)
 assembly_loop("${OUTPUT}-guarded.s" "\"guarded_read::scan\"" mips unused guarded "guarded_read::enabled" carry)
 assembly_loop("${OUTPUT}-guarded_disabled.s" "\"guarded_read::scan\"" mips unused guarded "guarded_read::enabled" reload)
 compile(guarded_pic -O2 -mprofile=vr4300-o32 -fPIC -mshared -g)
 compile(guarded_executable -O2 -mprofile=vr4300-o32 -mabicalls -mno-shared)
 assembly_loop("${OUTPUT}-guarded_pic.s" "\"guarded_read::scan\"" mips unused guarded "guarded_read::enabled" carry)
-# The executable's clean path improves but its weighted entry and loop tie.
-assembly_loop("${OUTPUT}-guarded_executable.s" "\"guarded_read::scan\"" mips unused guarded "guarded_read::enabled" reload)
+assembly_loop("${OUTPUT}-guarded_executable.s" "\"guarded_read::scan\"" mips unused guarded "guarded_read::enabled" carry)

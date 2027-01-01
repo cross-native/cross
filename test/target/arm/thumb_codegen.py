@@ -138,7 +138,7 @@ assert "\ttbb " in text
 text = check(source / "predication.x", "-O2")
 assert "\tite " in text and "\titttt " in text
 steps = text.split("\nsteps:")[1].split(".size")[0]
-assert "\tsbcs " in steps and ("\tbmi " in steps or "\tbpl " in steps)
+assert re.search(r"\tsbcs [^\n]*\n(?:[.\w]+:\n)*\t(?:b|it[te]* )(?:mi|pl)\b", steps), steps
 text = check(source / "predication.x", "-O2", "-fno-if-conversion")
 assert "\tcbz " in text and "\tcbnz " in text
 text = check(source / "predication.x", "-O2", "-fno-compare-branch-fusion")

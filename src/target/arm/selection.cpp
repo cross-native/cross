@@ -1092,7 +1092,7 @@ private:
         if (n) {
             const auto immediate = [&](unsigned bound) {
                 if (encoding.modified(bound)) define(Op::Cmp, hard(apsr), {a}, {bound});
-                else if (!encoding.t16 && encoding.modified(-bound)) define(Op::Cmn, hard(apsr), {a}, {-bound});
+                else if (!encoding.t16 && encoding.modified(-bound)) define(Op::Cmn, hard(apsr), {a}, {0U - bound});
                 else return false;
                 return true;
             };

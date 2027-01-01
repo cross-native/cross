@@ -1458,7 +1458,7 @@ void group_words(machine::Function& f, const Subtarget& cpu, const CompilerOptio
                     !(advance == -bytes && offset == -bytes)) continue;
                 const bool ordered = regs.front().id < regs.back().id;
                 const auto update = encoding.t16 && !offset && ordered && regs.back().id < 8
-                    ? thumb_update(code, k + 1, base, bytes) : code.size();
+                    ? thumb_update(code, k + 1, base, static_cast<unsigned>(bytes)) : code.size();
                 const bool list = update < code.size() || (ordered && encoding.multiple(offset, bytes));
                 const bool pair = regs.size() == 2 && cpu.has_feature("v5te") &&
                     (Encoding::v7(cpu) || (base.id == sp && aligned_sp && offset % 8 == 0)) &&
