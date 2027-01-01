@@ -26,62 +26,53 @@ RECORDS = {"Quad": ("w4 v;", "w4"), "Row": ("f4 a; f4 b;", "f4"), "Two": ("f2 a;
            "Six": ("i16 a; i16 v[2];", None), "Large": ("i64 a; i32 b[4];", None)}
 
 MIPS = "-ffreestanding -mno-abicalls -fno-pic -G0"
-# ABI: options of Cross, start code, emulator, a C function attribute, and
+# ABI: options of Cross, emulator, a C function attribute, and
 # for each C compiler its command and the vectors on which it is followed.
-START = {
-    "riscv": "call test_main\nli a7,93\necall",
-    "x86_64": "call test_main\nmovl %eax,%edi\nmovl $60,%eax\nsyscall",
-    "aarch64": "bl test_main\nmov x8,#93\nsvc #0",
-    "arm": "bl test_main\nmov r7,#1\nsvc #0",
-    "powerpc": "stwu 1,-16(1)\nbl test_main\nli 0,1\nsc",
-    "mips": ".set noreorder\naddiu $sp,$sp,-64\njal test_main\nnop\nmove $a0,$v0\nli $v0,4001\nsyscall",
-    "mips64": ".set noreorder\ndaddiu $sp,$sp,-64\njal test_main\nnop\nmove $a0,$v0\nli $v0,5058\nsyscall",
-}
 CASES = {
     "riscv": [
-        (abi, f"-target riscv{bits}-unknown-linux-gnu -march=rv{bits}imac", "riscv", [f"qemu-riscv{bits}"], "",
+        (abi, f"-target riscv{bits}-unknown-linux-gnu -march=rv{bits}imac", [f"qemu-riscv{bits}"], "",
          {"riscv64-linux-gnu-gcc": (flags, {}), "clang": (f"-target riscv{bits}-linux-gnu " + flags, {})})
         for bits, abi in [(32, "ilp32"), (64, "lp64")]
         for flags in [f"-march=rv{bits}imac -mabi={abi} -fno-pic -msmall-data-limit=0 -ffreestanding"]
     ],
     "x86_64": [
-        ("sysv_abi", "-target x86_64-unknown-linux-gnu", "x86_64", [], "",
+        ("sysv_abi", "-target x86_64-unknown-linux-gnu", [], "",
          {"gcc": ("-ffreestanding -fno-pie", {**EVERY, **WIDE}),
           "clang": ("-target x86_64-linux-gnu -ffreestanding", {**EVERY, **WIDE})}),
-        ("ms_abi", "-target x86_64-unknown-linux-gnu", "x86_64", [], "__attribute__((ms_abi))",
+        ("ms_abi", "-target x86_64-unknown-linux-gnu", [], "__attribute__((ms_abi))",
          {"gcc": ("-ffreestanding -fno-pie", {**EVERY, **WIDE}),
           "clang": ("-target x86_64-linux-gnu -ffreestanding", {**QUADS, **WIDE})}),
     ],
     "aarch64": [
-        ("aapcs64", "-target aarch64-unknown-linux-gnu", "aarch64", ["qemu-aarch64"], "",
+        ("aapcs64", "-target aarch64-unknown-linux-gnu", ["qemu-aarch64"], "",
          {"aarch64-none-elf-gcc": ("-ffreestanding", {**EVERY, **WIDE}),
           "clang": ("-target aarch64-linux-gnu -ffreestanding", {**PAIRS, **WORDS, **QUADS, **WIDE})}),
     ],
     "arm": [
-        ("aapcs", "-target armv7-none-eabi", "arm", ["qemu-arm", "-cpu", "cortex-a9"], "",
+        ("aapcs", "-target armv7-none-eabi", ["qemu-arm", "-cpu", "cortex-a9"], "",
          {"arm-none-eabi-gcc": ("-march=armv7-a -mfloat-abi=soft -marm -ffreestanding", EVERY),
           "clang": ("-target armv7-none-eabi -mfloat-abi=soft -marm -ffreestanding", {**WORDS, **QUADS})}),
-        ("aapcs_vfp", "-target armv7-none-eabi -mneon", "arm", ["qemu-arm", "-cpu", "cortex-a9"], "",
+        ("aapcs_vfp", "-target armv7-none-eabi -mneon", ["qemu-arm", "-cpu", "cortex-a9"], "",
          {"arm-none-eabi-gcc": ("-march=armv7-a -mfpu=neon -mfloat-abi=hard -marm -ffreestanding", EVERY),
           "clang": ("-target armv7-none-eabihf -mfpu=neon -marm -ffreestanding", {**WORDS, **QUADS})}),
     ],
     "mips": [
-        ("o32", "-target mips-unknown-linux-gnu -march=mips32r2", "mips", ["qemu-mips", "-cpu", "24Kf"], "",
+        ("o32", "-target mips-unknown-linux-gnu -march=mips32r2", ["qemu-mips", "-cpu", "24Kf"], "",
          {"mips64-elf-gcc": ("-mabi=32 -march=mips32r2 -mfp32 " + MIPS, EVERY),
           "clang": ("-target mips-linux-gnu -march=mips32r2 " + MIPS, EVERY)}),
-        ("n64", "-target mips64-unknown-linux-gnu -march=mips64r2", "mips64",
+        ("n64", "-target mips64-unknown-linux-gnu -march=mips64r2",
          ["qemu-mips64", "-cpu", "MIPS64R2-generic"], "",
          {"mips64-elf-gcc": ("-mabi=64 -march=mips64r2 " + MIPS, {**EVERY, **WIDE}),
           "clang": ("-target mips64-linux-gnu -march=mips64r2 " + MIPS, {**PAIRS, **WORDS, **QUADS})}),
-        ("eabi32", "-target mips-unknown-elf -march=mips32r2", "mips", ["qemu-mips", "-cpu", "24Kf"], "",
+        ("eabi32", "-target mips-unknown-elf -march=mips32r2", ["qemu-mips", "-cpu", "24Kf"], "",
          {"mips64-elf-gcc": ("-mabi=eabi -mgp32 -march=mips32r2 -mfp32 " + MIPS, EVERY)}),
     ],
     # Both PowerPC ABIs leave vectors without a convention.
     "powerpc": [
-        ("sysv_ppc", "-target powerpc-unknown-linux-gnu", "powerpc", ["qemu-ppc"], "",
+        ("sysv_ppc", "-target powerpc-unknown-linux-gnu", ["qemu-ppc"], "",
          {"powerpc-eabi-gcc": ("-mcall-sysv -mno-eabi -msdata=none -maix-struct-return -ffreestanding", {}),
           "clang": ("-target powerpc-linux-gnu -ffreestanding", {})}),
-        ("eabi_ppc", "-target powerpc-none-eabi", "powerpc", ["qemu-ppc"], "",
+        ("eabi_ppc", "-target powerpc-none-eabi", ["qemu-ppc"], "",
          {"powerpc-eabi-gcc": ("-meabi -msdata=none -ffreestanding", {})}),
     ],
 }
@@ -185,14 +176,14 @@ def run(*command):
 
 
 tested = 0
-for abi, options, start, emulator, attribute, compilers in CASES[architecture]:
+for abi, options, emulator, attribute, compilers in CASES[architecture]:
     if emulator and not shutil.which(emulator[0]):
         continue
     options = options.split()
-    entry = work / f"{abi}.s"
-    entry.write_text(f".text\n.globl _start\n_start:\n{START[start]}\n")
-    selected = ["-mabi=" + abi] if architecture == "mips" else []
-    run(assembler, *options, *selected, entry, "-o", work / f"{abi}-start.o")
+    entry = Path(__file__).with_name("linux_start.x")
+    # The C driver has the platform ABI even when its test calls use ms_abi.
+    driver = "sysv_abi" if abi == "ms_abi" else abi
+    run(cc, *options, "-mabi=" + driver, "-O2", "-c", entry, "-o", work / f"{abi}-start.o")
     for compiler, (flags, types) in compilers.items():
         if not shutil.which(compiler):
             continue

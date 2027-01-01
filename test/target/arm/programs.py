@@ -20,7 +20,8 @@ work.mkdir(exist_ok=True, parents=True)
 cpu = {"arm": "arm926", "armv5te": "arm926", "armv6k": "arm11mpcore", "armv7": "cortex-a9"}[version]
 target = ["-target", f"{version}-none-eabi"]
 start = work / "start.o"
-subprocess.run([assembler, *target, Path(__file__).with_name("start.s"), "-o", start], check=True)
+subprocess.run([cc, *target, f"-mabi={abi}", "-O2", "-c",
+                tests / "backend/native/linux_start.x", "-o", start], check=True)
 
 
 def check(source):

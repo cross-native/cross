@@ -9,14 +9,12 @@ import sys
 
 cc, clang, arch = sys.argv[1:]
 source = Path(__file__).with_suffix(".x")
-machine, abi, options, emu, entry = {
-    "x86_64": ("x86_64-linux-gnu", "sysv_abi", [], "x86_64",
-               "call test_main\nmov %eax,%edi\nmov $60,%eax\nsyscall"),
-    "aarch64": ("aarch64-linux-gnu", "aapcs64", [], "aarch64", "bl test_main\nmov x8,#93\nsvc #0"),
-    "mips": ("mips-linux-gnu", "o32", ["-march=vr4300"], "mips",
-             ".set noreorder\njal test_main\naddiu $sp,$sp,-32\nmove $4,$2\nli $2,4001\nsyscall"),
-    "arm": ("arm-linux-gnueabihf", "aapcs_vfp", [], "arm", "bl test_main\nmov r7,#1\nsvc #0"),
-    "powerpc": ("powerpc-linux-gnu", "sysv_ppc", [], "ppc", "stwu 1,-32(1)\nbl test_main\nli 0,1\nsc"),
+machine, abi, options, emu = {
+    "x86_64": ("x86_64-linux-gnu", "sysv_abi", [], "x86_64"),
+    "aarch64": ("aarch64-linux-gnu", "aapcs64", [], "aarch64"),
+    "mips": ("mips-linux-gnu", "o32", ["-march=vr4300"], "mips"),
+    "arm": ("arm-linux-gnueabihf", "aapcs_vfp", [], "arm"),
+    "powerpc": ("powerpc-linux-gnu", "sysv_ppc", [], "ppc"),
 }[arch]
 flags = [cc, "-target", machine, "-mabi=" + abi, *options, "-fno-eval-calls", str(source)]
 for extra, table, exported in [
@@ -115,13 +113,10 @@ fixed = "word" if arch in ("arm", "mips", "powerpc") else "wide"
 assert len(pairs) == 1 and set(pairs[0]) == {fixed, "native_width"}, pairs
 
 qemu = shutil.which("qemu-" + emu) or shutil.which("qemu-" + emu + "-static")
-if not qemu or not shutil.which("ld.lld") or not shutil.which(clang):
+if not qemu or not shutil.which("ld.lld"):
     sys.exit(77)
-Path("start.s").write_text(".text\n.globl _start\n_start:\n" + entry + "\n")
-for name, march in (("start.o", "mips3"), ("start-width.o", "mips32r2")):
-    sp.run([clang, "-target", machine,
-            *(["-march=" + march, "-mabi=32", "-mno-abicalls", "-fno-pic"] if arch == "mips" else []),
-            "-c", "start.s", "-o", name], check=True)
+for name, selected in (("start.o", flags[:-1]), ("start-width.o", width_flags)):
+    sp.run([*selected, "-O2", "-c", source.with_name("linux_start.x"), "-o", name], check=True)
 sp.run(["ld.lld", "--threads=2", "-static", "-e", "_start", "start-width.o", "width.o", "-o", "width"], check=True)
 sp.run([qemu, "./width"], check=True, timeout=10)
 

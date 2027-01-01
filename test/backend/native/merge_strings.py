@@ -31,8 +31,7 @@ if arch == "x86_64":
     if platform.system() != "Linux" or platform.machine() not in ("x86_64", "amd64"):
         sys.exit(77)
     require("ld.bfd")
-    startup = work / "start.s"
-    startup.write_text(".text\n.globl _start\n_start:\n call test_main\n movl %eax,%edi\n movl $60,%eax\n syscall\n")
+    startup = here / "linux_start.x"
     linkers = ["ld.bfd", linker]
     ldflags = ["-e", "_start"]
 elif arch == "aarch64":
@@ -53,7 +52,10 @@ else:
         linkers.append("mips64-elf-ld")
     ldflags = ["-T", mips / "bare.ld"]
 
-run(assembler, *flags, startup, "-o", "start.o")
+if arch == "x86_64":
+    run(cc, *flags, "-O2", "-c", startup, "-o", "start.o")
+else:
+    run(assembler, *flags, startup, "-o", "start.o")
 sources = [here / f"merge_strings_{part}.x" for part in ("first", "second")]
 for enabled in (False, True):
     option = "-fmerge-constants" if enabled else "-fno-merge-constants"

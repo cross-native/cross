@@ -53,16 +53,7 @@ if arch == "x86_64":
     # return convention allows two independent 16-byte pieces.
     level = ["-Oz", "-DVECTOR_BYTES=32", "-fno-tree-sra"]
     widths = {4, 8, 16, 32}
-    startup = work / "start.s"
-    startup.write_text(""".text
-.globl _start
-_start:
-    call test_main
-    movl %eax, %edi
-    movl $60, %eax
-    syscall
-.section .note.GNU-stack,"",@progbits
-""")
+    startup = here / "linux_start.x"
     # Keep the four input-pool names visible in the executable section table.
     script = """ENTRY(_start)
 SECTIONS
@@ -97,7 +88,10 @@ linkers = [ld for ld in linkers if shutil.which(ld)]
 pool_sections = {f".rodata.cst{width}": width for width in sorted(widths)}
 layout = "".join(f"    {name} : {{ *({name}) }}\n" for name in pool_sections)
 (work / "layout.ld").write_text(script.replace("    .rodata :", layout + "    .rodata :"))
-run(assembler, *flags, startup, "-o", "start.o")
+if arch == "x86_64":
+    run(cc, *flags, "-O2", "-c", startup, "-o", "start.o")
+else:
+    run(assembler, *flags, startup, "-o", "start.o")
 
 defines = [f"-Dpool_{name}=pool_{name}_other" for name in
            ("named", "single", "double", "vector", "wide", "check")]

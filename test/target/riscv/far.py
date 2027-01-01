@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 cc, assembler, ld, bits, _ = sys.argv[1:]
+start = Path(__file__).resolve().parents[2] / "backend/native/linux_start.x"
 qemu = shutil.which("qemu-riscv" + bits) or shutil.which("qemu-riscv" + bits + "-static")
 if not qemu:
     print(f"missing qemu-riscv{bits}")
@@ -51,8 +52,7 @@ for i in range(5):
         x ^= i
     else:
         x = x + 3 & 0xffffffff
-Path("start.s").write_text(".text\n.globl _start\n_start:\n call test_entry\n li a7,93\n ecall\n")
-run(assembler, *target, "start.s", "-o", "start.o")
+run(cc, *target, "-O2", "-DTEST_MAIN=test_entry", "-c", start, "-o", "start.o")
 run(cc, *target, "-O1", "-fcheck-machine-writes", "-c", "far.x", "-o", "far.o")
 for mode in ("--relax", "--no-relax"):
     run(ld, mode, "-e", "_start", "start.o", "far.o", "-o", "far")

@@ -19,8 +19,8 @@ if not qemu:
     sys.exit(77)
 target = ["-target", f"riscv{bits}-unknown-linux-gnu", f"-march=rv{bits}imac", "-mabi=" + abi]
 entry = "test_entry" if cases else "test_main"
-Path("start.s").write_text(f".text\n.globl _start\n_start:\n call {entry}\n li a7,93\n ecall\n")
-subprocess.run([assembler, *target, "start.s", "-o", "start.o"], check=True)
+subprocess.run([cc, *target, "-O2", "-DTEST_MAIN=" + entry, "-c",
+                tests / "backend/native/linux_start.x", "-o", "start.o"], check=True)
 
 
 def check(source):

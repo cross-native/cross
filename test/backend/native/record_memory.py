@@ -9,13 +9,13 @@ import sys
 
 cc, assembler, linker, arch = sys.argv[1:]
 here = Path(__file__).parent
-target, abi, cpu, start, load = {
+target, abi, cpu, load = {
     "aarch64": ("aarch64-linux-gnu", "aapcs64", "cortex-a57",
-                "bl record_memory_entry\nmov x8,#93\nsvc #0", r"ld\w+ "),
+                r"ld\w+ "),
     "arm": ("armv7-linux-gnueabihf", "aapcs_vfp", "cortex-a9",
-            "bl record_memory_entry\nmov r7,#1\nsvc #0", r"(?:v?ld\w+|pop) "),
+            r"(?:v?ld\w+|pop) "),
     "powerpc": ("powerpc-linux-gnu", "sysv_ppc", "750",
-                "stwu %r1,-16(%r1)\nbl record_memory_entry\nli %r0,1\nsc", r"l[wfhmb]\w+ "),
+                r"l[wfhmb]\w+ "),
 }[arch]
 flags = ["-target", target, "-mabi=" + abi, "-fcheck-machine-writes"]
 
@@ -80,8 +80,8 @@ emulator = "qemu-" + ("ppc" if arch == "powerpc" else arch)
 qemu = shutil.which(emulator) or shutil.which(emulator + "-static")
 if not qemu:
     sys.exit(77)
-Path("entry.s").write_text(".text\n.globl _start\n_start:\n" + start + "\n")
-subprocess.run([assembler, "-target", target, "entry.s", "-o", "entry.o"], check=True)
+subprocess.run([cc, *flags, "-O2", "-DTEST_MAIN=record_memory_entry", "-c",
+                here / "linux_start.x", "-o", "entry.o"], check=True)
 for level in ("-O0", "-O2", "-Os"):
     subprocess.run([cc, *flags, level, "-c", here / "record_memory.x", "-o", "unit.o"], check=True)
     subprocess.run([linker, "entry.o", "unit.o", "-o", "program"], check=True)

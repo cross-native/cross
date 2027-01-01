@@ -19,9 +19,8 @@ qemu = shutil.which("qemu-ppc") or shutil.which("qemu-ppc-static")
 if not qemu:
     print("skipping: qemu-ppc is not installed")
     sys.exit()
-start = work / "start.s"
-start.write_text((Path(__file__).parent / "start.s").read_text().replace("bl test", "bl test_main"))
-subprocess.run([assembler, *target, start, "-o", work / "start.o"], check=True)
+subprocess.run([cc, *target, f"-mabi={abi}", "-O2", "-c",
+                tests / "backend/native/linux_start.x", "-o", work / "start.o"], check=True)
 
 
 def check(source):

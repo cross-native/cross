@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 cc, assembler, ld, bits, _ = sys.argv[1:]
+start = Path(__file__).resolve().parents[2] / "backend/native/linux_start.x"
 root = Path(__file__).resolve().parent
 qemu = shutil.which("qemu-riscv" + bits) or shutil.which("qemu-riscv" + bits + "-static")
 target = ["-target", f"riscv{bits}-unknown-linux-gnu"]
@@ -21,8 +22,7 @@ for isa, suffix in (("gc", "d"), ("imafc", "f"), ("gc", "f"), ("gc", "")):
     flags = [*target, f"-march=rv{bits}{isa}", "-mabi=" + abi + suffix]
     for source in (root / "floating.x", root / "../../language/semantics/floating_intrinsics.x", root / "soft.x"):
         entry = "test_entry" if source.name == "floating_intrinsics.x" else "test_main"
-        Path("start.s").write_text(f".text\n.globl _start\n_start:\n call {entry}\n li a7,93\n ecall\n")
-        run(assembler, *flags, "start.s", "-o", "start.o")
+        run(cc, *flags, "-O2", "-DTEST_MAIN=" + entry, "-c", start, "-o", "start.o")
         for level in ("-O0", "-O2", "-Os"):
             run(cc, *flags, level, "-fcheck-machine-writes", "-c", source, "-o", "test.o")
             run(ld, "-e", "_start", "start.o", "test.o", "-o", "test")
@@ -40,7 +40,7 @@ for isa, suffix in (("gc", "d"), ("imafc", "f"), ("gc", "f"), ("gc", "")):
 flags = [*target, f"-march=rv{bits}gc"]
 run(cc, *flags, "-O2", "-fcheck-machine-writes", *[f"-ffixed-f{i}" for i in range(32) if i not in (10, 11)],
     "-c", root / "exchange.x", "-o", "exchange.o")
-run(assembler, *flags, "start.s", "-o", "start.o")
+run(cc, *flags, "-O2", "-c", start, "-o", "start.o")
 run(ld, "-e", "_start", "start.o", "exchange.o", "-o", "exchange")
 if qemu:
     run(qemu, "./exchange")

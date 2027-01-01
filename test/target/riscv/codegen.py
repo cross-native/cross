@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 cc, assembler, ld, bits, _ = sys.argv[1:]
+start = Path(__file__).resolve().parents[2] / "backend/native/linux_start.x"
 qemu = shutil.which("qemu-riscv" + bits) or shutil.which("qemu-riscv" + bits + "-static")
 root = Path(__file__).resolve().parent
 objdump = shutil.which("llvm-objdump")
@@ -19,8 +20,7 @@ def run(*cmd):
 for model, system in (("medlow", "elf"), ("medany", "linux-gnu")):
     target = ["-target", f"riscv{bits}-unknown-{system}", f"-march=rv{bits}imac"]
     for source, entry in ((root / "word.x", "test_main"), (root / "../../language/switch/tables.x", "test_entry")):
-        Path("start.s").write_text(f".text\n.globl _start\n_start:\n call {entry}\n li a7,93\n ecall\n")
-        run(assembler, *target, "start.s", "-o", "start.o")
+        run(cc, *target, "-O2", "-DTEST_MAIN=" + entry, "-c", start, "-o", "start.o")
         for level in ("O0", "O1", "O2", "O3", "Os", "Oz"):
             opts = [*target, "-" + level, "-mcmodel=" + model, "-fcheck-machine-writes", "-g"]
             if level == "Os" and entry == "test_main":
@@ -43,8 +43,7 @@ for model, system in (("medlow", "elf"), ("medany", "linux-gnu")):
                 else:
                     assert ".table." in text
                 assert ".cfi_startproc" in text and ".loc " in text
-Path("start.s").write_text(".text\n.globl _start\n_start:\n call test_main\n li a7,93\n ecall\n")
-run(assembler, *target, "start.s", "-o", "start.o")
+run(cc, *target, "-O2", "-c", start, "-o", "start.o")
 run(cc, *target, "-O2", "-fcheck-machine-writes", "-S", root / "names.x", "-o", "names.s")
 assert "addi t0,a0,1" in Path("names.s").read_text()
 run(assembler, *target, "names.s", "-o", "names.o")
@@ -56,7 +55,7 @@ for spelling in (["t0", "t1", "t2"], ["x5", "x6", "x7"]):
         root / "frame_scratch.x", "-o", spelling[0] + ".s")
 assert Path("x5.s").read_text() == Path("t0.s").read_text()
 short = ["-target", f"riscv{bits}-unknown-elf", f"-march=rv{bits}imac_zicond_zcmp"]
-run(assembler, *short, "start.s", "-o", "start.o")
+run(cc, *short, "-O2", "-c", start, "-o", "start.o")
 for level in ("-O2", "-Os", "-Oz"):
     run(cc, *short, level, "-g", "-fcheck-machine-writes", "-fno-ipa-ra", "-S",
         root / "short.x", "-o", "short.s")
@@ -79,7 +78,7 @@ for level in ("-O2", "-Os", "-Oz"):
         result = subprocess.run([qemu, "-cpu", cpu, "./short"], capture_output=True, timeout=30)
         if b"Property" not in result.stderr:
             result.check_returncode()
-run(assembler, *target, "start.s", "-o", "start.o")
+run(cc, *target, "-O2", "-c", start, "-o", "start.o")
 
 # Force an alternate frame temporary, then leave no preserved color for
 # the indirect function pointer live across the calls that use it.
@@ -132,8 +131,7 @@ for visibility in ("default", "hidden"):
     run(assembler, *target, "pic.s", "-o", "pic.o")
     run(ld, "-shared", "-o", "pic.so", "pic.o")
 
-Path("start.s").write_text(".text\n.globl _start\n_start:\n call test_entry\n li a7,93\n ecall\n")
-run(assembler, *target, "start.s", "-o", "start.o")
+run(cc, *target, "-O2", "-DTEST_MAIN=test_entry", "-c", start, "-o", "start.o")
 run(cc, *target, "-O2", "-fpie", "-c", root / "../../language/switch/tables.x", "-o", "tables.o")
 run(ld, "-e", "_start", "start.o", "tables.o", "-o", "tables")
 if qemu:
@@ -143,9 +141,7 @@ for isa in ["i", "ia", "i_zmmul", "imac_zba_zbb_zbs"] + (["e", "ec"] if bits == 
     target = ["-target", f"riscv{bits}-unknown-elf", f"-march=rv{bits}{isa}"]
     if isa == "e":
         target.append("-mabi=ilp32e")
-    number = "t0" if isa.startswith("e") else "a7"
-    Path("start.s").write_text(f".text\n.globl _start\n_start:\n call test_main\n li {number},93\n ecall\n")
-    run(assembler, *target, "start.s", "-o", "start.o")
+    run(cc, *target, "-O2", "-c", start, "-o", "start.o")
     sources = [root / "integer.x", root / "soft.x"]
     if bits == "64":
         sources.append(root / "extended.x")
