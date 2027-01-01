@@ -810,7 +810,7 @@ std::optional<OperandType> operand_type(std::string_view name) {
     if (name == "rspv" || name == "rspgroup") {
         OperandType result{OperandKind::Register, "floating", 0, 31};
         result.exposable = true;
-        result.widths = {{128, "rsp"}};
+        result.widths = {{128, "rsp", 16}};
         result.id = id(Id::RspVector);
         if (name == "rspgroup") result.memory_bits = 128;
         return result;

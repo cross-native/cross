@@ -1018,10 +1018,10 @@ void lower_packed_vectors(ManagedFunction& function, hir::Module& module, const 
 
 void lower_fixed_vectors(ManagedFunction& function, hir::Module& module,
                          const Subtarget& subtarget, const CompilerOptions& options) {
-    // Keep RSP vector locals in SSA even in a function that has no
-    // non-native shapes to split. In particular, a partial load updates
-    // the previous register value, without a round trip through DMEM.
-    if (subtarget.target().architecture == "mips" && subtarget.has_feature("rsp")) {
+    // Where machine built-ins alone compute vectors, no packed width says
+    // that the locals belong in registers. A partial load updates the value
+    // before it, without a round trip through memory.
+    if (subtarget.vector_widths().empty()) {
         std::vector<SlotId> cells;
         for (const auto& slot : function.slots)
             if (!slot.is_volatile && !slot.address_taken && !slot.physical_location &&

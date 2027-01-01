@@ -1653,6 +1653,7 @@ void add_builtin_forms(const TargetInfo& target, std::string_view name,
                         field.register_class = type.register_class;
                         const auto& chosen = type.widths[std::min(width, type.widths.size() - 1)];
                         field.value_bits = chosen.bits;
+                        field.lane_bits = chosen.lane_bits;
                         for (const auto& reg : target.registers) {
                             if (reg.register_class != type.register_class) continue;
                             if (!field.register_bits || reg.bits == chosen.bits)

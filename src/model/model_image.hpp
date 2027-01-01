@@ -202,7 +202,7 @@ private:
            immediate_signed, allow_label, patchable, register_class, assembly_indirect, allow_memory,
            memory_bits, allow_atomic_memory, register_storage, patch_types, immediate_range,
            immediate_minimum, immediate_maximum, patch_address, patch_supports_symbol_relocation,
-           label_scope, value_bits, assembly_immediate_prefix, symbolic_label, operand_type,
+           label_scope, value_bits, lane_bits, assembly_immediate_prefix, symbolic_label, operand_type,
            zero_register, memory_offset_minimum, memory_offset_maximum)
     RECORD(InstructionEntry, name, feature, assembly_mnemonic, operands, implicit_reads, implicit_writes,
            stack_delta, control, required_features, ordered_stack_delta, ordered_stack_reset,
@@ -235,7 +235,7 @@ private:
            immediate_prefix, pc_relative_label, entry_target, id, relocated_slices, implicit_builtin,
            encoding)
     RECORD(RelocatedSlice, shift, width, low)
-    RECORD(OperandWidth, bits, feature)
+    RECORD(OperandWidth, bits, feature, lane_bits)
     RECORD(x86_64::ModelInstructionForm, alternatives, operands, encoding, requires_features,
            locked_mnemonic, stack_delta, x87_stack_delta, x87_stack_reset, mask, zeroing, broadcast,
            broadcast_count, rounding)

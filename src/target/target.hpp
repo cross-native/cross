@@ -435,6 +435,8 @@ struct InstructionOperandEntry {
     // Forms of one mnemonic can differ only by value width, such as single
     // and double precision in the same floating registers.
     unsigned value_bits{};
+    // Nonzero: the operand is a vector of integers of this width.
+    unsigned lane_bits{};
     // The immediate names an architectural register by number and prints in
     // register syntax, such as a MIPS coprocessor register `$12`.
     std::string_view assembly_immediate_prefix{};
@@ -1269,6 +1271,8 @@ enum class OperandKind : std::uint8_t {
 struct OperandWidth {
     unsigned bits{};
     std::string_view feature{};
+    // Nonzero: the register holds a vector of integers of this width.
+    unsigned lane_bits{};
 };
 
 // Bits of a relocated value in the instruction word: `width` bits of the
