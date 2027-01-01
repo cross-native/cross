@@ -173,6 +173,9 @@ protected:
     virtual bool implicit_argument(Instruction&, std::string_view, std::uint64_t) { return false; }
     // Moves the bits of `from` to a register of either class.
     virtual void move(Register to, Register from) = 0;
+    // Capture a wider raw carrier when the ABI leaves its upper bits
+    // unspecified and the target must normalize the value on entry.
+    virtual unsigned incoming_bits(const ValuePiece&, unsigned bits) const { return bits; }
     virtual void constant(Register to, std::uint64_t bits) = 0;
     virtual void floating_constant(Register to, std::uint64_t bits) = 0;
     // The low 8, 16, or 32 `bits` of `from`, or any number of them,
@@ -471,7 +474,7 @@ protected:
     // Captures incoming register `physical` into `to` at entry. A value of
     // the other register class is captured in a register of the incoming
     // one and moved to `to` where the capture's user is.
-    void capture_into(Register to, std::uint32_t physical);
+    void capture_into(Register to, std::uint32_t physical, const ValuePiece* piece = nullptr);
     // The register or stack value of an incoming piece, captured at entry.
     std::optional<Register> incoming_piece(const ValuePiece& piece, unsigned bits,
                                            SourceLocation location);

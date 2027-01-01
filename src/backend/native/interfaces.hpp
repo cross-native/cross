@@ -16,6 +16,10 @@
 
 namespace cross::native::interfaces {
 
+inline bool supplies_signed_word(const ValuePiece& piece, unsigned bits) {
+    return bits == 32 && piece.carrier_bits == 32 && piece.extension == AbiExtensionKind::Sign;
+}
+
 // Records and arrays, which live in memory.
 [[nodiscard]] bool is_aggregate(const hir::Module& module, hir::TypeId id);
 [[nodiscard]] bool is_vector(const hir::Module& module, hir::TypeId id);

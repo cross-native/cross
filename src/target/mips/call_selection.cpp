@@ -3,6 +3,7 @@
 
 #include "target/mips/native_backend.hpp"
 #include "backend/native/function_cache.hpp"
+#include "backend/native/interfaces.hpp"
 #include "middle/shrink_wrap.hpp"
 #include "target/abi_lowering.hpp"
 #include "target/mips/abi.hpp"
@@ -46,9 +47,7 @@ bool canonical_stack_word(const Subtarget& subtarget, const ValuePiece& piece, u
 
 bool abi_supplies_canonical_word(const Subtarget& subtarget, const ValuePiece& piece,
                                  unsigned bits) {
-    return bits == 32 && piece.carrier_bits == 32 &&
-        piece.extension == AbiExtensionKind::Sign &&
-        subtarget.has_feature(Feature::Mips3);
+    return native::interfaces::supplies_signed_word(piece, bits) && subtarget.has_feature(Feature::Mips3);
 }
 
 // Whether a whole value of `bits` arrives in the form that

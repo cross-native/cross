@@ -95,6 +95,14 @@ for isa in ["i", "ia", "i_zmmul", "imac_zba_zbb_zbs"] + (["e", "ec"] if bits == 
     Path("start.s").write_text(f".text\n.globl _start\n_start:\n call test_main\n li {number},93\n ecall\n")
     run(assembler, *target, "start.s", "-o", "start.o")
     sources = [root / "integer.x", root / "soft.x"]
+    if bits == "64":
+        sources.append(root / "extended.x")
+        if "zba" in isa:
+            run(cc, *target, "-O2", "-S", sources[-1], "-o", "extended.s")
+            text = Path("extended.s").read_text()
+            for op in ("addw", "mulw", "divuw", "add.uw", "sh2add.uw"):
+                assert op + " " in text, op
+            assert "addiw " not in text.split("signed_sum:", 1)[1].split(".size", 1)[0]
     if "a" in isa:
         sources.append(root / "atomic.x")
     else:

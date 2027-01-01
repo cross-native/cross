@@ -2565,6 +2565,11 @@ is 16 bytes. On RV32E the default `x` selects `ilp32e` with x10
 through x15 and four-byte alignment. Select that convention explicitly
 with `-march=rv32e -mabi=ilp32e`.
 
+On RV64 the compiler keeps 32-bit integers sign-extended in registers,
+including unsigned integers. Unsigned widening clears the upper word.
+With Zba, an unsigned word index can extend and scale in the address
+addition.
+
 Without M the compiler expands division and remainder in integer code.
 Without M or Zmmul it also expands multiplication. These operations
 need no external support library. A enables lock-free atomic access

@@ -2668,7 +2668,7 @@ void FunctionSelector::lower_parameter(const mir::ManagedValue& item) {
         found != cell_initials_.end()) {
         const auto& piece = assignment.pieces.front();
         const auto physical = transport_register(piece.location.reg, item.location);
-        if (physical) capture_into(found->second, *physical);
+        if (physical) capture_into(found->second, *physical, &piece);
         return;
     }
     if (!parameter_outputs_.empty() && !item.slot && !item.parameter_address &&
@@ -2823,7 +2823,7 @@ void FunctionSelector::lower_parameter(const mir::ManagedValue& item) {
         if (piece.location.kind == LocationKind::Register) {
             const auto physical = transport_register(piece.location.reg, item.location);
             if (!physical) return;
-            capture_into(to, *physical);
+            capture_into(to, *physical, &piece);
         } else {
             const auto bytes = (to.mode.bits + 7U) / 8U;
             // The low bytes of a promoted value's carrier.
@@ -2895,9 +2895,11 @@ std::optional<std::uint32_t> FunctionSelector::transport_register(const std::str
     return std::nullopt;
 }
 
-void FunctionSelector::capture_into(Register to, std::uint32_t physical) {
+void FunctionSelector::capture_into(Register to, std::uint32_t physical, const ValuePiece* piece) {
     auto into = to;
-    if (facts_.floating(physical) != floating_register(to)) {
+    if (piece && !facts_.floating(physical) && incoming_bits(*piece, to.mode.bits) != to.mode.bits) {
+        into = new_register(incoming_bits(*piece, to.mode.bits));
+    } else if (facts_.floating(physical) != floating_register(to)) {
         into = facts_.floating(physical) ? new_floating(to.mode.bits) : new_register(to.mode.bits);
     }
     Instruction capture;
@@ -2918,7 +2920,7 @@ std::optional<Register> FunctionSelector::incoming_piece(const ValuePiece& piece
     if (piece.location.kind == LocationKind::Register) {
         const auto physical = transport_register(piece.location.reg, location);
         if (!physical) return std::nullopt;
-        capture_into(to, *physical);
+        capture_into(to, *physical, &piece);
         return to;
     }
     const auto bytes = (bits + 7U) / 8U;
@@ -3391,7 +3393,8 @@ void FunctionSelector::lower_call(const mir::ManagedValue& item) {
             if (!physical) return;
             if (capture != captures.end() && capture->first == index) {
                 const auto to = reg(capture++->second);
-                const auto from = hard_register(*physical, to.mode.bits);
+                const auto from = hard_register(*physical, facts_.floating(*physical) ? to.mode.bits :
+                                                incoming_bits(pieces[index], to.mode.bits));
                 call.defs.push_back(from);
                 record_results.emplace_back(to, from);
             } else {
@@ -3419,7 +3422,8 @@ void FunctionSelector::lower_call(const mir::ManagedValue& item) {
                 const auto mode = vector_parts_.at(item.id.value).front().mode;
                 if (mode.bits > facts_.vector_bits) view_bits = mode.bits;
             }
-            const auto view = hard_register(*physical, view_bits);
+            const auto view = hard_register(*physical, facts_.floating(*physical) ? view_bits :
+                                            incoming_bits(piece, view_bits));
             call.defs.push_back(view);
             results.emplace_back(view, &piece);
         }

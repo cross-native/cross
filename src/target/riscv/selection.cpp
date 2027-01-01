@@ -53,9 +53,19 @@ private:
     Register calc(Op op, Register a, Register b) { return compute(op, word_bits_, {a, b}); }
     Register unary(Op op, Register a, std::uint64_t n) { return compute(op, word_bits_, {a}, {n}); }
     bool has(std::string_view feature) const { return subtarget_.has_feature(feature); }
+    bool word(unsigned bits) const { return bits == 32 && word_bits_ == 64; }
+    unsigned incoming_bits(const ValuePiece& piece, unsigned bits) const override {
+        return word(bits) && !native::interfaces::supplies_signed_word(piece, bits) ? word_bits_ : bits;
+    }
+    void copy(Register to, Register from) override {
+        if (word(to.mode.bits) && from.mode.bits > 32)
+            define(Op::Addiw, to, {from}, {0});
+        else FunctionSelector::copy(to, from);
+    }
     void move(Register to, Register from) override { copy(to, from); }
     void constant(Register to, std::uint64_t n) override {
         if (word_bits_ == 32) n = static_cast<std::uint32_t>(n);
+        else if (word(to.mode.bits)) n = static_cast<std::uint64_t>(std::int32_t(n));
         define(Op::Constant, to, {}, {n});
     }
     void floating_constant(Register to, std::uint64_t n) override { constant(to, n); }
@@ -123,7 +133,7 @@ private:
     Register extend(Register r, unsigned bits, bool sign, unsigned width) override {
         if (bits >= width) return r;
         if (!sign && bits <= 11) return compute(Op::Andi, width, {r}, {(1U << bits) - 1});
-        if (sign && bits == 32) return unary(Op::Addiw, r, 0);
+        if (sign && bits == 32) return r.mode.bits == 32 ? r : unary(Op::Addiw, r, 0);
         if (!sign && bits == 32 && has("zba")) return calc(Op::Adduw, r, zero());
         if (has("zbb")) {
             if (bits == 16) return compute(sign ? Op::Sexth : Op::Zexth, width, {r});
@@ -139,19 +149,23 @@ private:
         return extend(r, kept, false, width);
     }
     Register promoted(Id id, bool sign) { return extend(reg(id), bits_of(id), sign, word_bits_); }
+    // Sign extension preserves unsigned order too.
+    Register comparable(Id id, bool sign) { return word(bits_of(id)) ? reg(id) : promoted(id, sign); }
     void bitwise(B op, Register to, Register a, Register b) override {
         define(op == B::BitAnd ? Op::And : op == B::BitOr ? Op::Or : Op::Xor, to, {a,b});
     }
     void shift(B op, Register to, Register r, unsigned n) override {
-        define(op == B::ShiftLeft ? Op::Slli : op == B::ShiftRightLogical ? Op::Srli : Op::Srai,
-               to, {r}, {n % word_bits_});
+        const bool w = word(to.mode.bits);
+        define(op == B::ShiftLeft ? (w ? Op::Slliw : Op::Slli) :
+               op == B::ShiftRightLogical ? (w ? Op::Srliw : Op::Srli) : (w ? Op::Sraiw : Op::Srai),
+               to, {r}, {n % (w ? 32 : word_bits_)});
     }
 
     // Keep both operands alive up to the branch. A low bit in the
     // predicate selects its complement when the true edge falls through.
     struct Condition { Test test; Register left, right; };
     Condition comparison(const V& v) {
-        if (v.kind == K::Unary) return {Eq, promoted(v.operands[0], false), zero()};
+        if (v.kind == K::Unary) return {Eq, comparable(v.operands[0], false), zero()};
         auto op = v.binary;
         auto [a,b] = ordered_operands(v);
         if (op == B::SignedGreater || op == B::UnsignedGreater ||
@@ -162,13 +176,13 @@ private:
         const bool sign = op == B::SignedLess || op == B::SignedGreaterEqual;
         const auto test = op == B::Equal ? Eq : op == B::NotEqual ? Ne : op == B::SignedLess ? Lt :
                           op == B::UnsignedLess ? Ltu : op == B::SignedGreaterEqual ? Ge : Geu;
-        const auto left = promoted(a, sign);
-        const auto right = constant_of(b) == 0 ? zero() : promoted(b, sign);
+        const auto left = comparable(a, sign);
+        const auto right = constant_of(b) == 0 ? zero() : comparable(b, sign);
         return {test, left, right};
     }
     Condition condition(Id id) {
         if (absorbed(id)) return comparison(value(id));
-        return {Ne, promoted(id, false), zero()};
+        return {Ne, comparable(id, false), zero()};
     }
     void branch(Condition c, Instruction& i) {
         i.operands = {immediate_operand(c.test), register_operand(c.left), register_operand(c.right)};
@@ -261,8 +275,9 @@ private:
             site_ = i.inline_site;
             if (table) dispatch(block, i, *table);
             else {
-                const auto a = extend(test->selector, test->bits(), false, word_bits_);
-                const auto b = test->value ? constant(word_bits_, test->value) : zero();
+                const auto a = word(test->bits()) ? test->selector :
+                    extend(test->selector, test->bits(), false, word_bits_);
+                const auto b = test->value ? constant(word(test->bits()) ? 32 : word_bits_, test->value) : zero();
                 i.operands[1] = register_operand(a);
                 i.operands[2] = register_operand(b);
                 i.uses = {a};
@@ -354,8 +369,18 @@ private:
             return field_address(base_id, word_bits_ == 64 ? std::int64_t(displacement) : std::int32_t(displacement),
                                  bytes, 2047);
         }
-        auto offset = promoted(index, sign);
         const auto address = reg(base_id);
+        if (has("zba") && word_bits_ == 64 && std::has_single_bit(size) && size <= 8) {
+            const auto& v = value(index);
+            const bool widened = v.kind == K::Cast && v.cast == mir::CastOperation::ZeroExtend;
+            const auto input = widened ? v.operands.front() : index;
+            if ((widened || !sign) && bits_of(input) == 32) {
+                const auto op = size == 1 ? Op::Adduw : size == 2 ? Op::Sh1adduw :
+                                size == 4 ? Op::Sh2adduw : Op::Sh3adduw;
+                return Address::at(calc(op, reg(input), address));
+            }
+        }
+        auto offset = promoted(index, sign);
         if (std::has_single_bit(size)) {
             if (has("zba") && size >= 2 && size <= 8)
                 return Address::at(calc(size == 2 ? Op::Sh1add : size == 4 ? Op::Sh2add : Op::Sh3add, offset, address));
@@ -386,10 +411,11 @@ private:
     void load_bytes(Register to, const Address& a, unsigned bytes, bool sign, bool vol, unsigned alignment = 16) override {
         if (alignment < bytes) {
             const auto raw = load_piece(a, bytes * 8, alignment, vol);
-            copy(to, extend(raw, bytes * 8, sign, word_bits_));
+            if (word(to.mode.bits) && bytes == 4) copy(to, raw);
+            else copy(to, extend(raw, bytes * 8, sign, word_bits_));
             return;
         }
-        auto i = target(access(true, bytes, sign || bytes == word_bits_ / 8));
+        auto i = target(access(true, bytes, sign || bytes == word_bits_ / 8 || (bytes == 4 && word(to.mode.bits))));
         i.defs = {to};
         i.may_load = true;
         i.has_side_effects = vol;
@@ -434,6 +460,13 @@ private:
             define(left ? (word ? Op::Rolw : Op::Rol) : (word ? Op::Rorw : Op::Ror), to, {a,b});
             return;
         }
+        if (bits >= 32) {
+            const auto neg = calc(Op::Sub, zero(), b);
+            const auto up = calc(word ? Op::Sllw : Op::Sll, a, left ? b : neg);
+            const auto down = calc(word ? Op::Srlw : Op::Srl, a, left ? neg : b);
+            define(Op::Or, to, {up, down});
+            return;
+        }
         a = extend(a, bits, false, word_bits_);
         const auto neg = calc(Op::Sub, zero(), b);
         const auto l = unary(Op::Andi, left ? b : neg, bits - 1);
@@ -473,6 +506,7 @@ private:
         auto a = reg(left);
         auto b = reg(right);
         const auto bits = bits_of(v.id);
+        const bool w = word(bits);
         const auto c = constant_of(right);
         if (c) {
             const auto n = op == B::Subtract ? -*c : *c;
@@ -480,7 +514,7 @@ private:
             if (fits(s)) {
                 const auto value = static_cast<std::uint64_t>(s);
                 if (op == B::Add || op == B::Subtract) {
-                    define(Op::Addi, to, {a}, {value});
+                    define(w ? Op::Addiw : Op::Addi, to, {a}, {value});
                     return;
                 }
                 if (op == B::BitAnd || op == B::BitOr || op == B::BitXor) {
@@ -490,7 +524,7 @@ private:
             }
             if (has("zbs") && (op == B::BitAnd || op == B::BitOr || op == B::BitXor)) {
                 const auto mask = (op == B::BitAnd ? ~n : n) & (UINT64_MAX >> (64 - bits));
-                if (std::has_single_bit(mask)) {
+                if (std::has_single_bit(mask) && !(w && mask == 0x80000000U)) {
                     define(op == B::BitAnd ? Op::Bclri : op == B::BitOr ? Op::Bseti : Op::Binvi, to,
                            {a}, {static_cast<unsigned>(std::countr_zero(mask))});
                     return;
@@ -498,13 +532,16 @@ private:
             }
         }
         switch (op) {
-        case B::Add: case B::Subtract: define(op == B::Add ? Op::Add : Op::Sub, to, {a,b}); return;
+        case B::Add: case B::Subtract:
+            define(op == B::Add ? (w ? Op::Addw : Op::Add) : (w ? Op::Subw : Op::Sub), to, {a,b}); return;
         case B::BitAnd: case B::BitOr: case B::BitXor: bitwise(op, to, a, b); return;
         case B::Multiply:
-            if (has("zmmul")) define(Op::Mul, to, {a,b});
+            if (has("zmmul")) define(w ? Op::Mulw : Op::Mul, to, {a,b});
             else {
-                auto& i = define(Op::SoftMultiply, to, {a,b});
+                const auto product = w ? temp() : to;
+                auto& i = define(Op::SoftMultiply, product, {a,b});
                 for (unsigned j = 0; j < 3; ++j) i.defs.push_back(temp());
+                if (w) copy(to, product);
             }
             return;
         case B::SignedMultiplyHigh: case B::UnsignedMultiplyHigh: {
@@ -514,12 +551,17 @@ private:
                 a = promoted(left, sign);
                 b = promoted(right, sign);
                 const auto product = calc(Op::Mul, a, b);
-                shift(B::ShiftRightLogical, to, product, bits);
+                define(w ? Op::Srai : Op::Srli, to, {product}, {bits});
             }
             return;
         }
         case B::SignedDivide: case B::SignedRemainder: case B::UnsignedDivide: case B::UnsignedRemainder: {
             const bool sign = op == B::SignedDivide || op == B::SignedRemainder;
+            if (w && has("m")) {
+                define(op == B::SignedDivide ? Op::Divw : op == B::UnsignedDivide ? Op::Divuw :
+                       op == B::SignedRemainder ? Op::Remw : Op::Remuw, to, {a,b});
+                return;
+            }
             a = promoted(left, sign);
             b = promoted(right, sign);
             if (!has("m")) return divide(to, a, b, sign, op == B::SignedRemainder || op == B::UnsignedRemainder);
@@ -528,12 +570,11 @@ private:
             return;
         }
         case B::ShiftLeft: case B::ShiftRightLogical: case B::ShiftRightArithmetic: {
-            const bool word = bits == 32 && word_bits_ == 64 && !c;
-            if (op != B::ShiftLeft && !word) a = promoted(left, op == B::ShiftRightArithmetic);
+            if (op != B::ShiftLeft && !w) a = promoted(left, op == B::ShiftRightArithmetic);
             if (c) return shift(op, to, a, static_cast<unsigned>(*c % bits));
             if (bits < 32) b = unary(Op::Andi, b, bits - 1);
-            define(op == B::ShiftLeft ? (word ? Op::Sllw : Op::Sll) :
-                   op == B::ShiftRightLogical ? (word ? Op::Srlw : Op::Srl) : (word ? Op::Sraw : Op::Sra), to, {a,b});
+            define(op == B::ShiftLeft ? (w ? Op::Sllw : Op::Sll) :
+                   op == B::ShiftRightLogical ? (w ? Op::Srlw : Op::Srl) : (w ? Op::Sraw : Op::Sra), to, {a,b});
             return;
         }
         case B::RotateLeft: case B::RotateRight: return rotate(to, a, b, bits, op == B::RotateLeft);
@@ -562,7 +603,7 @@ private:
             if (bits == word_bits_) define(Op::Rev8, to, {a});
             else {
                 const auto reversed = compute(Op::Rev8, word_bits_, {a});
-                shift(B::ShiftRightLogical, to, reversed, word_bits_ - bits);
+                define(word(bits) ? Op::Srai : Op::Srli, to, {reversed}, {word_bits_ - bits});
             }
             return;
         }
@@ -595,7 +636,7 @@ private:
         case K::Unary: {
             const auto a = reg(v.operands.front());
             const auto to = reg(v.id);
-            if (v.unary == mir::UnaryOperation::Negate) define(Op::Sub, to, {zero(),a});
+            if (v.unary == mir::UnaryOperation::Negate) define(word(to.mode.bits) ? Op::Subw : Op::Sub, to, {zero(),a});
             else if (v.unary == mir::UnaryOperation::IsZero) boolean(to, comparison(v));
             else define(Op::Xori, to, {a}, {UINT64_MAX});
             return;

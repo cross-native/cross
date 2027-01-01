@@ -196,6 +196,8 @@ private:
         line("bne " + status + "," + old + "," + loop);
         line("sc" + width + ".rl " + status + "," + next + "," + address);
         line("bne " + status + ",x0," + loop);
+        if (bits == 32 && facts_.word_bits == 64 && op == A::FetchUpdate)
+            line("addiw " + dest + "," + dest + ",0");
         if (cas) {
             line("li " + dest + ",1");
             line("j " + done);
