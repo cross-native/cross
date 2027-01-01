@@ -38,8 +38,9 @@ bool frame(native::FunctionLowering& lowering, bool& scratch) {
             return error("RISC-V naked function requires a stack slot or spill");
         const auto& entity = lowering.entity;
         const bool memory = std::ranges::find(entity.clobbers, "memory") != entity.clobbers.end();
+        // The call that enters the function overwrites ra in any case.
         const auto undeclared = [&](auto reg) {
-            return reg.kind == machine::RegisterKind::Physical &&
+            return reg.kind == machine::RegisterKind::Physical && reg.id != ra &&
                    !native::naked_writable(entity, selected.result_registers, reg.id, facts(bits));
         };
         machine::for_each_instruction(f, [&](const auto& i) {

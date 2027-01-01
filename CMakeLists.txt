@@ -19308,7 +19308,7 @@ if(BUILD_TESTING)
             "feature.register-allocation;feature.optimization" ${level} -fno-eval-calls)
     endforeach()
     cross_target_tests(cross_naked_labels "${CMAKE_SOURCE_DIR}/test/backend/native/naked_labels.py"
-        ARCHS aarch64 arm mips powerpc
+        ARCHS aarch64 arm mips powerpc riscv
         LABELS feature.raw feature.labels check.compile
         ARGS $<TARGET_FILE:cross_cc>)
     cross_target_tests(cross_loop_homes "${CMAKE_SOURCE_DIR}/test/backend/native/loop_homes.py"

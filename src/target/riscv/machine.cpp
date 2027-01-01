@@ -52,7 +52,7 @@ native::RegisterFile registers(const Subtarget& cpu, const CompilerOptions& opti
     }
     auto& gprs = file.classes.emplace_back();
     auto& tails = file.subsets.emplace_back(file.units.size());
-    for (unsigned i : {5,6,7,28,29,30,31,17,16,15,14,13,12,11,10,8,9,18,19,20,21,22,23,24,25,26,27}) {
+    for (unsigned i : std::initializer_list<unsigned>{5,6,7,28,29,30,31,17,16,15,14,13,12,11,10,8,9,18,19,20,21,22,23,24,25,26,27}) {
         if (i >= limit) continue;
         gprs.order.push_back({static_cast<std::uint16_t>(i)});
         if (i < 8 || (i >= 10 && i <= 17) || i >= 28) tails.insert(i);

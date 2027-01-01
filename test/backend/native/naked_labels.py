@@ -12,6 +12,7 @@ target, register, clobbers, link, marker = {
     "arm": ("armv7-linux-gnueabihf", "r14", ["r0", "r1", "r2", "r3", "r12"], "", "wfi"),
     "mips": ("mips-linux-gnu", "ra", ["ra", "at", "t0", "t1"], "", "syscall"),
     "powerpc": ("powerpc-linux-gnu", "r12", ["r12", "r11", "r0", "r9", "lr"], "$::_mtlr(link);", "rfi"),
+    "riscv": ("riscv64-unknown-elf", "x1", ["x5", "x6", "x7"], "", "fence_i"),
 }[arch]
 names = ", ".join(f'"{name}"' for name in [*clobbers, "memory"])
 head = f"[[naked, clobber({names})]] global void"
@@ -33,5 +34,5 @@ global {kind} table[1] = {{ {view}in_data::resume }};
 """)
     for level in ("-O0", "-O2", "-Os"):
         text = subprocess.check_output([cc, "-target", target, level, "-w", "-S", "labels.x", "-o", "-"], text=True)
-        found = len(re.findall(rf"^\s+{marker}\b", text, re.M))
+        found = len(re.findall(rf"^\s+{marker.replace('_', '.')}\b", text, re.M))
         assert found == 3, (kind, level, found, text)

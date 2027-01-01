@@ -302,7 +302,7 @@ private:
     }
 
     void symbol_address(Register to, machine::SymbolOperand symbol, std::optional<std::uint64_t> fixed) override {
-        if (fixed) return constant(to, *fixed + symbol.addend);
+        if (fixed) return constant(to, *fixed + static_cast<std::uint64_t>(symbol.addend));
         define(Op::Address, to, {}).operands.push_back(std::move(symbol));
     }
     void block_address(Register to, std::uint32_t block) override {
@@ -359,14 +359,14 @@ private:
         if (std::has_single_bit(size)) {
             if (has("zba") && size >= 2 && size <= 8)
                 return Address::at(calc(size == 2 ? Op::Sh1add : size == 4 ? Op::Sh2add : Op::Sh3add, offset, address));
-            if (size > 1) offset = unary(Op::Slli, offset, std::countr_zero(size));
+            if (size > 1) offset = unary(Op::Slli, offset, static_cast<unsigned>(std::countr_zero(size)));
         } else if (has("zmmul")) {
             const auto scale = constant(word_bits_, size);
             offset = calc(Op::Mul, offset, scale);
         } else {
             auto sum = zero();
             for (; size; size &= size - 1) {
-                const auto term = unary(Op::Slli, offset, std::countr_zero(size));
+                const auto term = unary(Op::Slli, offset, static_cast<unsigned>(std::countr_zero(size)));
                 sum = calc(Op::Add, sum, term);
             }
             offset = sum;
@@ -551,7 +551,7 @@ private:
         for (unsigned step = bits / 2; step; step /= 2) {
             const auto hi = unary(Op::Srli, a, step);
             const auto nonzero = calc(Op::Sltu, zero(), hi);
-            const auto count = unary(Op::Slli, nonzero, std::countr_zero(step));
+            const auto count = unary(Op::Slli, nonzero, static_cast<unsigned>(std::countr_zero(step)));
             n = calc(Op::Sub, n, count);
             a = calc(Op::Srl, a, count);
         }
