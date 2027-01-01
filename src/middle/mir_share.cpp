@@ -472,7 +472,8 @@ void share_operations(ManagedModule& module, hir::Module& hir, const Subtarget& 
     const auto routine_processor = [&](const Subtarget& cpu) -> std::optional<std::size_t> {
         if (const auto found = routines.find(&cpu); found != routines.end()) return found->second;
         const auto* processor = &cpu;
-        if (const auto adjust = cpu.target().shared_operation_features; adjust && module.function_targets) {
+        // Another instruction set may be faster, but it is not smaller.
+        if (const auto adjust = cpu.target().shared_operation_features; !size && adjust && module.function_targets) {
             const auto features = adjust(cpu);
             if (!features.empty()) {
                 std::size_t index = 0;

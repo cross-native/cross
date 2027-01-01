@@ -66,9 +66,13 @@ compile_source("-Os", "-ffunction-sections", "-g", "-fasynchronous-unwind-tables
 if arch == "arm":
     # An ordinary Thumb entry followed by a word-aligned ARM body works
     # on ARMv4T, including on a branch without link from a tail caller.
-    thumb = compile_source("-Os", "-mthumb", "-ma32", "-foperation-section=.fast")
+    thumb = compile_source("-O2", "-mthumb", "-ma32", "-foperation-section=.fast")
     check(thumb)
     assert re.search(r"__cross_add_f64:\s+bx pc\s+nop\s+[.]arm", thumb)
+    # At size goals the halfword instructions are the shorter routine.
+    short = compile_source("-Os", "-mthumb", "-ma32")
+    check(short)
+    assert not re.search(r"__cross_add_f64:\s+bx pc", short)
     assert "\n.arm\n" not in compile_source("-Os", "-mthumb", "-mno-a32")
     compile_source("-mthumb", "-O2", "-g", "-fasynchronous-unwind-tables", obj=True)
 
@@ -197,14 +201,14 @@ if arch == "arm":
 global f64 narrow(f64 a, f64 b) { return a + b; }
 [[target("no-thumb")]] global f64 full(f64 a, f64 b) { return b + a; }
 """)
-    text = compile_source("-Os", "-mthumb", "-ma32", "-j2")
+    text = compile_source("-O2", "-mthumb", "-ma32", "-j2")
     assert text.count("\n__cross_add_f64:") == 1
     assert ".arm\n.thumb\n" not in text  # .arm would pad the preceding Thumb code with zeroes.
     assert re.search(r"__cross_add_f64:\s+bx pc\s+nop\s+[.]arm", text)
     for caller in ("narrow", "full"):
         body = text.split("\n" + caller + ":")[1].split(".size")[0]
         assert "__cross_add_f64" in body and "bx pc" not in body
-    compile_source("-Os", "-mthumb", "-ma32", "-g", obj=True)
+    compile_source("-O2", "-mthumb", "-ma32", "-g", obj=True)
 
 # Both source orders must call the same operation. Two words of
 # quotient and two of remainder travel as one 128-bit result. Two

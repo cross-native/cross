@@ -341,7 +341,7 @@ than signal fences are unavailable. The compiler counts leading zeros in
 software. With `-ma32` each shared routine has a Thumb entry at a word
 boundary. It switches to ARM state with `bx pc` before the prologue,
 computes with integer registers and returns to the caller's state.
-With `-mno-a32` the routines stay in Thumb state.
+At size goals and with `-mno-a32` the routines stay in Thumb state.
 
 For long products the compiler can switch to A32 at a word boundary
 with `bx pc`, multiply and return to T16 through r12. No helper or
