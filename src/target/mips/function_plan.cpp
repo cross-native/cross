@@ -1128,7 +1128,7 @@ bool FunctionPlanner::lower_function_plan(machine::Function& function, const Bou
         !subtarget_.has_feature(Feature::LoadInterlocks);
     const bool schedule_words = options_.schedule_insns2 && options_.register_allocation &&
         !hir_.function(function.source).naked && subtarget_.has_feature(Feature::LoadInterlocks) &&
-        subtarget_.issue_width() == 1;
+        (subtarget_.issue_width() == 1 || !subtarget_.schedule().empty());
     if ((fill_loads || schedule_words) && (debug_ || debug_frames_)) plan_.issued_debug.emplace(debug_);
     build_issued_stream(function, layout);
     if (release6(subtarget_) && options_.delayed_branch &&

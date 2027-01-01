@@ -778,6 +778,10 @@ if(BUILD_TESTING)
             ARCHS x86_64 arm aarch64 powerpc mips
             LABELS feature.vectors feature.codegen check.compile check.diagnostic
             ARGS $<TARGET_FILE:cross_cc>)
+        cross_target_tests(cross_mips_issue "${CMAKE_SOURCE_DIR}/test/target/mips/issue.py"
+            ARCHS mips
+            LABELS feature.model feature.optimization isa.r5900 check.compile
+            ARGS $<TARGET_FILE:cross_cc>)
         cross_target_tests(cross_vu0_vectors "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/vu0_vectors.py"
             ARCHS mips
             LABELS feature.vectors feature.codegen isa.r5900 check.runtime

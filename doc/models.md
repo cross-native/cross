@@ -2798,6 +2798,22 @@ arithmetic keeps those instructions in place.
   interval for double-precision products. `pair.fp` (0 or 1) enables
   two independent scalar floating-point operations per cycle.
 
+MIPS describes two logical issue pipes. Each `pipe.CLASS` gives the
+allowed pipes as a bit mask, 1 for pipe 0, 2 for pipe 1 and 3 for either.
+The classes are `alu`, `branch`, `memory` (including quadword transfers),
+`sync`, `lzc`, `eret`, `sa`, `cop0`, `cop1`, `cop2`, `move1`, `move2`,
+`mac0`, `mac1` and `wide`. The two move classes include loads and stores
+of the respective coprocessor. The MAC classes include transfers to and
+from their accumulator pair. `wide` covers packed integer operations.
+
+Two independent instructions need different pipes to issue together.
+For `pair.branch.branch`, `pair.branch.eret`, `pair.cop1.move1`,
+`pair.cop2.move2`, `pair.wide.alu`, `pair.wide.lzc` and `pair.wide.mac1`,
+0 forbids the pair, 1 allows it and 2 charges one extra cycle. The order
+of the instructions makes no difference. All other combinations that
+fit the pipes have cost 1. These costs describe timing only. Restrictions
+on the contents of a delay slot still apply.
+
 PowerPC defines the following settings, from 1 to 255 unless stated
 otherwise.
 

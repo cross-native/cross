@@ -675,6 +675,13 @@ const SubtargetTable subtargets{
         {"vu0-vectors", false, true, {}, {}, {{"vu0"}}},
         {"mmi-vectors", false, true, {}, {}, {{"mmi"}}},
     },
+    {
+#define PIPE(id, name) {"pipe." name, 1, 3},
+#define PAIR(first, second, name) {"pair." name, 0, 2},
+#include "target/mips/schedule.def"
+#undef PAIR
+#undef PIPE
+    },
 };
 
 std::vector<OptionDefinition> target_options() {

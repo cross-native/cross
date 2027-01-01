@@ -2265,6 +2265,16 @@ cpu "r5900" {
     features = ["mips3", "soft-float", "branch-likely", "cond-move",
                 "load-interlocks", "fpu-transfer-interlocks",
                 "fpu-compare-interlocks", "hilo-interlocks", "fix-r5900", "r5900-mult", "mmi", "mmi-vectors", "ee-fpu", "vu0", "vu0-vectors"];
+    # EE Core User's Manual 6.0, Tables 1-2 and 1-3.
+    issue_width = 2;
+    in_order = true;
+    schedule = ["pipe.alu=3", "pipe.branch=3", "pipe.memory=2", "pipe.sync=2",
+                "pipe.lzc=2", "pipe.eret=2", "pipe.sa=1", "pipe.cop0=2",
+                "pipe.cop1=1", "pipe.cop2=1", "pipe.move1=2", "pipe.move2=2",
+                "pipe.mac0=1", "pipe.mac1=2", "pipe.wide=1",
+                "pair.branch.branch=0", "pair.branch.eret=0",
+                "pair.cop1.move1=2", "pair.cop2.move2=2", "pair.wide.alu=2",
+                "pair.wide.lzc=2", "pair.wide.mac1=2"];
     instruction "bc2f" { latency = 2; issue = 2; }
     instruction "bc2t" { latency = 2; issue = 2; }
     instruction "bc2fl" { latency = 2; issue = 2; }

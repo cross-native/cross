@@ -1,0 +1,26 @@
+// Copyright (C) 2027 Cross contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+PIPE(Alu, "alu")
+PIPE(Branch, "branch")
+PIPE(Memory, "memory")
+PIPE(Sync, "sync")
+PIPE(Lzc, "lzc")
+PIPE(Eret, "eret")
+PIPE(Sa, "sa")
+PIPE(Cop0, "cop0")
+PIPE(Cop1, "cop1")
+PIPE(Cop2, "cop2")
+PIPE(Move1, "move1")
+PIPE(Move2, "move2")
+PIPE(Mac0, "mac0")
+PIPE(Mac1, "mac1")
+PIPE(Wide, "wide")
+
+PAIR(Branch, Branch, "branch.branch")
+PAIR(Branch, Eret, "branch.eret")
+PAIR(Cop1, Move1, "cop1.move1")
+PAIR(Cop2, Move2, "cop2.move2")
+PAIR(Wide, Alu, "wide.alu")
+PAIR(Wide, Lzc, "wide.lzc")
+PAIR(Wide, Mac1, "wide.mac1")
