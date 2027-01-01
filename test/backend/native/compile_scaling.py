@@ -87,6 +87,13 @@ def ranked_calls(n):
             + "x = step(x, y);\n" * n + "return x;\n}\n")
 
 
+def loop_constants(n):
+    # Few of these constants can wait in a register for the next round. All
+    # stores share the address, which leaves the loop.
+    body = "".join(f"cell = {(0x12345678 + i * 0x1234567) % 2**32}u32;\n" for i in range(n))
+    return "static volatile u32 cell;\nglobal void f(u32 n) {\nwhile (n--) {\n" + body + "}\n}\n"
+
+
 def record_argument(n):
     # A record is asked for each of its bytes, but not for pairs of them.
     return (f"struct Large {{ u8 bytes[{n}]; }};\n"
@@ -135,6 +142,10 @@ def main(cc, *args):
     if cases == ["records"]:
         target = {"aarch64": "aarch64-unknown-linux-gnu", "powerpc": "powerpc-unknown-linux-gnu"}[arch]
         check(qemu, plugin, cc, [target], record_argument, 8192, 2.4, jobs=3)
+        return 0
+    if cases == ["constants"]:
+        target = {"aarch64": "aarch64-unknown-linux-gnu", "riscv": "riscv64-unknown-linux-gnu"}[arch]
+        check(qemu, plugin, cc, [target], loop_constants, 1024, 2.3, jobs=3)
         return 0
     if cases == ["reloads"]:
         check(qemu, plugin, cc, ["arm-linux-gnueabihf"], reloads, 16, 2.7, jobs=3)

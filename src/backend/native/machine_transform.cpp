@@ -2460,16 +2460,19 @@ bool hoist_loop_constants(machine::Function& function,
         }
         for (const auto block : members) {
             auto& instructions = function.blocks[block].instructions;
-            for (auto instruction = instructions.begin();
-                 instruction != instructions.end();) {
+            // What leaves the block stays as an instruction without effect
+            // until the whole block has been read.
+            std::vector<bool> gone;
+            const auto remove = [&](const machine::Instruction& instruction) {
+                gone.resize(instructions.size());
+                gone[static_cast<std::size_t>(&instruction - instructions.data())] = true;
+            };
+            for (auto instruction = instructions.begin(); instruction != instructions.end(); ++instruction) {
                 // A virtual SSA input live out of the unique preheader
                 // is available here and cannot be defined in the loop.
                 if (!constant(*instruction) ||
                     (!instruction->uses.empty() &&
-                     !pressure.blocks[*preheader].out.contains(instruction->uses.front().id))) {
-                    ++instruction;
-                    continue;
-                }
+                     !pressure.blocks[*preheader].out.contains(instruction->uses.front().id))) continue;
                 const auto equal = [&](const machine::Instruction& other) {
                     return same_selected_expression(other, *instruction) &&
                            policy.bank(other.defs.front()) ==
@@ -2481,7 +2484,8 @@ bool hoist_loop_constants(machine::Function& function,
                     note_edit(block, *instruction);
                     replacements[instruction->defs.front().id] =
                         merged->defs.front();
-                    instruction = instructions.erase(instruction);
+                    *instruction = {};
+                    remove(*instruction);
                     continue;
                 }
                 const auto bank = *policy.bank(instruction->defs.front());
@@ -2505,19 +2509,19 @@ bool hoist_loop_constants(machine::Function& function,
                     fits = policy.profitable_split(*instruction, function.blocks[block],
                                                     function.blocks[*preheader], call_weight);
                 }
-                if (!fits) {
-                    ++instruction;
-                    continue;
-                }
+                if (!fits) continue;
                 for (std::size_t index = 0; index < region.size(); ++index) {
                     if (!region[index]->constants.contains(id)) ++added[index][bank];
                 }
                 if (preserved) --preserved_free[bank];
                 if (bank < volatile_free.size() && volatile_free[bank]) --volatile_free[bank];
                 note_edit(block, *instruction);
-                hoisted.push_back(std::move(*instruction));
-                instruction = instructions.erase(instruction);
+                hoisted.push_back(std::exchange(*instruction, {}));
+                remove(*instruction);
             }
+            if (!gone.empty()) std::erase_if(instructions, [&](const machine::Instruction& instruction) {
+                return gone[static_cast<std::size_t>(&instruction - instructions.data())];
+            });
         }
         if (hoisted.empty() && replacements.empty()) continue;
         target.insert(target.end() - 1,

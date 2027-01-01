@@ -3715,6 +3715,7 @@ protected:
     // count down from the last number.
     std::set<std::pair<std::uint32_t, std::uint32_t>> refused_loans_;
     std::vector<std::vector<Instruction>> constants_;
+    std::unordered_multimap<std::size_t, std::uint32_t> constant_index_;
     // The names of constants that left a loop, with one that the problem knows.
     std::unordered_map<std::uint32_t, std::uint32_t> models_;
     // Whether an instruction only forms a value that it can form anywhere.
@@ -4413,6 +4414,25 @@ void RangeSplits::separate_definitions(std::uint32_t id, const MachineLiveness& 
     }
 }
 
+// Recipes that form the same constant have the same key.
+static std::size_t recipe_key(const std::vector<Instruction>& recipe) {
+    std::size_t key = 0;
+    const auto mix = [&](std::size_t part) { key = key * 0x100000001b3U + part; };
+    for (const auto& step : recipe) {
+        mix(step.opcode.value);
+        for (const auto& operand : step.operands) {
+            if (const auto* immediate = std::get_if<machine::ImmediateOperand>(&operand)) {
+                mix(static_cast<std::size_t>(immediate->value));
+                mix(static_cast<std::size_t>(immediate->high));
+            } else if (const auto* symbol = std::get_if<machine::SymbolOperand>(&operand)) {
+                mix(std::hash<std::string>{}(symbol->name));
+                mix(static_cast<std::size_t>(symbol->addend));
+            }
+        }
+    }
+    return key;
+}
+
 // A value that a loop never mentions keeps its register all through it, while
 // values of the loop live in memory. Let such a sleeping value lend its
 // register: its home, written once, gives it back behind the loop. What the
@@ -4456,9 +4476,14 @@ bool RangeSplits::lend_registers(bool spare) {
                 formed.value = code[++n].defs[0];
                 recipe.push_back(code[n]);
             }
-            const auto known = std::ranges::find_if(constants_, [&](const auto& other) { return same(recipe, other); });
-            const auto number = static_cast<std::uint32_t>(known - constants_.begin());
-            if (known == constants_.end()) constants_.push_back(std::move(recipe));
+            const auto key = recipe_key(recipe);
+            const auto [first, last] = constant_index_.equal_range(key);
+            const auto known = std::find_if(first, last, [&](const auto& entry) { return same(recipe, constants_[entry.second]); });
+            const auto number = known == last ? static_cast<std::uint32_t>(constants_.size()) : known->second;
+            if (known == last) {
+                constant_index_.emplace(key, number);
+                constants_.push_back(std::move(recipe));
+            }
             formations[number].push_back(formed);
         }
     }
