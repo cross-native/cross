@@ -2029,6 +2029,21 @@ private:
                 offset <= std::numeric_limits<std::int32_t>::max()) {
                 return Address::in_slot({origin.slot->value}, offset);
             }
+            // A reverse index -i - 1 is ~i at pointer width. Keep the
+            // scale on the access instead of forming the address first.
+            if (options_.combine_addresses && options_.machine_combine && options_.machine_dce &&
+                origin.kind == mir::ValueKind::IndexedAddress && uses_[origin.id.value] == 1) {
+                const auto scale = element_size(origin);
+                const auto subscript = origin.operands[1];
+                if ((scale == 1 || scale == bytes) && offset == -static_cast<std::int64_t>(scale) &&
+                    bits_of(subscript) == 64 && uses_[subscript.value] == 1 &&
+                    unary_is(subscript, mir::UnaryOperation::Negate) &&
+                    !claimed(value(subscript).operands[0]) && !fields_.contains(subscript.value)) {
+                    const auto inverted = compute(Opcode::Mvn, 64, {reg(value(subscript).operands[0])});
+                    const auto shift = static_cast<unsigned>(std::countr_zero(scale));
+                    return Address::indexed(reg(origin.operands[0]), inverted, shift);
+                }
+            }
             if (encodable_memory_offset(offset, bytes)) {
                 return Address::at(reg(through_casts(root)), offset);
             }

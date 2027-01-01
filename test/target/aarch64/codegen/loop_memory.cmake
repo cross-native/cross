@@ -36,6 +36,12 @@ compile(growth_bounded -fpeel-limit=192)
 compile(size -Oz)
 
 compile(address_off -fno-combine-addresses)
+body(reverse_index "${speed}" reverse)
+body(reverse_index "${address_off}" uncombined)
+if(NOT reverse MATCHES "\tmvn x" OR NOT reverse MATCHES "\tldr x[0-9]+, \\[x[0-9]+, x[0-9]+, lsl #3\\]" OR
+   uncombined MATCHES "\tmvn x")
+    message(FATAL_ERROR "Unexpected reverse index forms\n${reverse}\n${uncombined}")
+endif()
 body(mirror "${speed}" stores)
 body(earlier "${speed}" load)
 body(mirror "${address_off}" separate)
