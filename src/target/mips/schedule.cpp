@@ -545,6 +545,7 @@ unsigned MachineLowerer::estimated_issue(const machine::Instruction& instruction
         return issue(float_to_integer_word(instruction));
     case Opcode::Machine: {
         const auto index = std::get<machine::ImmediateOperand>(instruction.operands.front()).value;
+        if (subtarget_.target().instructions.at(index).feature != "mmi") return 1U;
         const auto opcode = subtarget_.target().form_instructions.at(index);
         return std::max(1U, subtarget_.instruction_cost(opcode).issue);
     }
