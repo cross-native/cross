@@ -101,6 +101,17 @@ std::vector<RegisterEntry> target_registers() {
     gpr("gp", "r28", true); gpr("sp", "r29", true);
     gpr("fp", "r30", true); gpr("ra", "r31", false, false);
 
+    // Quadword instruction operands alias the ordinary GPRs. The ABI
+    // and hard scalar bindings continue to use their low views.
+    static constexpr std::string_view quad_names[] = {
+        "q0", "q1", "q2", "q3", "q4", "q5", "q6", "q7",
+        "q8", "q9", "q10", "q11", "q12", "q13", "q14", "q15",
+        "q16", "q17", "q18", "q19", "q20", "q21", "q22", "q23",
+        "q24", "q25", "q26", "q27", "q28", "q29", "q30", "q31"};
+    for (unsigned i = 0; i < 32; ++i)
+        result.push_back({quad_names[i], result[i].storage, 128, "integer", "mmi",
+                          false, {}, false, {}, true, i != 0, i == 0});
+
     for (unsigned index = 0; index < 32; ++index) {
         static constexpr std::array<std::string_view, 32> names{
             std::string_view{"f0"}, "f1", "f2", "f3", "f4", "f5",
@@ -514,6 +525,7 @@ const SubtargetTable subtargets{
         {"crc", false, false, {"mips64r6"}, {}},
         {"ginv", false, false, {"mips64r6"}, {}},
         {"gpr-mult", false, false, {"mips1"}, {}},
+        {"mmi", false, false, {"mips3"}, {}},
         {"r5900-mult", false, false, {"gpr-mult"}, {}},
         {"vr41-macc", false, false, {"mips3"}, {}},
         {"vr4181-madd", false, false, {"mips3"}, {}},
@@ -640,6 +652,8 @@ std::optional<OperandType> operand_type(std::string_view name) {
     if (name == "gpr") return gpr({{32}, {64, "mips3"}});
     if (name == "gpr32") return gpr({{32}});
     if (name == "gpr64") return gpr({{64, "mips3"}});
+    if (name == "gpr128" || name == "gpr128b" || name == "gpr128h" ||
+        name == "gpr128w" || name == "gpr128d") return gpr({{128, "mmi"}});
     if (name == "fpr32") return fpr(Id::Fpr32, 32);
     if (name == "fpr64") return fpr(Id::Fpr64, 64);
     if (name == "cpr") return fpr(Id::Cpr, 32);
@@ -744,7 +758,7 @@ std::optional<OperandType> operand_type(std::string_view name) {
             spelling = spelling.substr(0, suffix);
         }
         const auto bits = spelling.empty() ? std::optional<std::int64_t>(0) : parse(spelling);
-        if (!bits || (*bits != 0 && *bits != 8 && *bits != 16 && *bits != 32 && *bits != 64)) {
+        if (!bits || (*bits != 0 && *bits != 8 && *bits != 16 && *bits != 32 && *bits != 64 && *bits != 128)) {
             return std::nullopt;
         }
         OperandType result{OperandKind::Memory, "integer", 0, 31,
@@ -805,7 +819,8 @@ const InstructionModel instruction_model{
     operand_type,
     register_number,
     {"load", "coprocessor-load", "from-coprocessor", "to-coprocessor", "coprocessor",
-     "condition-read", "condition-write", "no-delay-slot", "coprocessor-command"},
+     "condition-read", "condition-write", "no-delay-slot", "coprocessor-command",
+     "pipe0", "pipe1"},
     {{"li", {OperandKind::Register, OperandKind::Expression},
       {"addiu", "ori", "lui", "dsll", "dsrl32"}},
      {"dli", {OperandKind::Register, OperandKind::Expression},

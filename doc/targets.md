@@ -1173,7 +1173,9 @@ the VR4100 series, the R3900, the 4K, M4K, M14K, 24Kc, 34Kc, 74Kc, and 5Kc
 cores, the XLR, and the Octeon before Octeon III, use `-msoft-float`; the
 R4650 has a single-precision FPU, and the VR4100 series has no LL/SC. The
 `r5900` entry (the PlayStation 2's Emotion Engine) has no LL/SC and no
-doubleword multiply or divide. The compiler expands doubleword arithmetic
+doubleword multiply or divide. It includes the `mmi` feature for the
+128-bit multimedia instructions, shift amount register and quadword
+loads and stores. The compiler expands doubleword arithmetic
 that needs those instructions into inline word operations. It uses software
 floating point by default. On this CPU `-mnon-ieee-float` accepts the
 [Emotion Engine's arithmetic](consoles.md#playstation-2) and selects its

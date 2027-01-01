@@ -383,6 +383,21 @@ and assembly steps, or put `m.non-ieee-float = true;` in a derived profile.
 This selects the single-precision hardware ABI. Keep the software ABI
 for code that needs IEEE arithmetic. Use matching libraries for each ABI.
 
+The assembler accepts the multimedia operations on the usual integer
+registers. Use `lq` and `sq` only at 16-byte aligned addresses. Both
+instructions round the address down. A variable funnel shift reads SA.
+Use `mtsab` for a byte count or `mtsah` for a halfword count. Keep
+three instructions between a read of SA (`qfsrv` or `mfsa`) and the
+next write. Use `mtsa` only to restore a value saved with `mfsa`, at
+least three instructions after any other access to SA.
+
+```text
+    lq      $8,0($4)
+    lq      $9,0($5)
+    paddub  $8,$8,$9
+    sq      $8,0($6)
+```
+
 The FPU has 32 single-precision registers and a separate accumulator.
 It rounds toward zero, treats subnormals as zero and has no infinities
 or NaNs. Exponent 255 represents finite numbers. Avoid depending on

@@ -753,7 +753,7 @@ EffectPlan effect_plan(const ModelInstruction& entry) {
                       : hazard == "coprocessor-command" ? command
                       : hazard == "condition-read"   ? read_condition
                       : hazard == "condition-write"  ? write_condition
-                                                     : no_delay_slot;
+                      : hazard == "no-delay-slot"      ? no_delay_slot : 0;
     }
     if (entry.delay_slot) {
         plan.flags |= delayed;

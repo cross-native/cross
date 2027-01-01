@@ -1749,7 +1749,7 @@ the machine instruction built-in (`$::_NAME`,
 an architecture form its instruction table, which the assembler, the
 built-ins, `cpu` entries, `cc --print-instructions`, and `cc --print-costs`
 share. The shipped MIPS, AArch64, ARM, PowerPC, and x86-64 tables are
-`model/mips_instructions.xm` and `model/mips_vfpu.xm`, `model/aarch64_instructions.xm`,
+`model/mips_instructions.xm` `model/mips_mmi.xm` and `model/mips_vfpu.xm`, `model/aarch64_instructions.xm`,
 `model/arm_instructions.xm` and `model/arm_thumb.xm`,
 `model/powerpc_instructions.xm`, and
 `model/x86_64_instructions.xm` with `model/x86_64_encodings.xm`.
@@ -2216,11 +2216,16 @@ reduce their count modulo the width. `shift-right-signed` extends the sign
 bit. Managed integer calls to the built-in can fold or combine this
 operation with the same arithmetic elsewhere in the function.
 
+The `pipe0` and `pipe1` hazard classes name the logical issue pipe on
+the Emotion Engine. A wide operation enters through pipe 0 even when it
+uses both integer execution pipelines.
+
 Standard MIPS instructions have 32 bits. The operand types:
 
 | Type | Assembler operand | Field value | As a built-in operand |
 | --- | --- | --- | --- |
 | `gpr`, `gpr32`, `gpr64` | A general register, such as `$4` or `$a0`. | Its number. | A general register of 32 or 64 bits, 32 bits, or 64 bits; 64 bits need `mips3`. |
+| `gpr128`, `gpr128b`, `gpr128h`, `gpr128w`, `gpr128d` | A general register. | Its number. | A 128-bit vector with `mmi`. The suffix describes byte, halfword, word or doubleword lanes. The register holds the bits of any such vector. |
 | `fpr32`, `fpr64` | `$f0` to `$f31`. An odd register holds a 32-bit value only where odd single-precision registers exist, and a 64-bit value only with 64-bit FPRs. | Its number. | A floating register of 32 or 64 bits; needs `hard-float`, and for 64 bits not `single-float`. |
 | `cpr`, `cpr64` | As `fpr32` and `fpr64`, or a coprocessor register `$0` to `$31`, which counts in no register mask and no hazard. | Its number. | As `fpr32` and `fpr64`. |
 | `fcc` | `$fcc0` to `$fcc7`. | Its number. | An integer constant from 0 to 7. It needs `hard-float`. |
@@ -2235,7 +2240,7 @@ Standard MIPS instructions have 32 bits. The operand types:
 | `uimmN`, `simmN` | An unsigned or signed integer of `N` bits, from 1 to 32. | The value. | A constant of `N` bits. |
 | `LOW..HIGH` | An integer from `LOW` to `HIGH`. | The value. | A constant. |
 | `imm` | An integer of up to 64 bits. | Macros only. | None. |
-| `mem`, `mem8`, `mem16`, `mem32`, `mem64` | `offset(base)`, `(base)`, or an absolute `offset`, whose base is `$zero`; the offset is signed 16 bits. | Parts `.base` and `.offset`. | An lvalue of any width, or of that width. |
+| `mem`, `mem8`, `mem16`, `mem32`, `mem64`, `mem128` | `offset(base)`, `(base)`, or an absolute `offset`, whose base is `$zero`; the offset is signed 16 bits. | Parts `.base` and `.offset`. | An lvalue of any width, or of that width. |
 | `mem_simmK`, `memN_simmK` | As `mem` and `memN`, with a signed offset of `K` bits, from 1 to 16, that takes no relocation operator. | Parts `.base` and `.offset`. | As `mem` and `memN`. |
 | `mem_base`, `memN_base` | A base register in parentheses. | Part `.base`. | An lvalue at the base address. |
 | `mem_index`, `memN_index` | An indexed address `$index($base)`. | The register numbers in parts `.base` and `.offset`. | None. |

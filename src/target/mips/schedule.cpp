@@ -543,6 +543,11 @@ unsigned MachineLowerer::estimated_issue(const machine::Instruction& instruction
     case Opcode::Fptoui:
     case Opcode::FtruncateInt:
         return issue(float_to_integer_word(instruction));
+    case Opcode::Machine: {
+        const auto index = std::get<machine::ImmediateOperand>(instruction.operands.front()).value;
+        const auto opcode = subtarget_.target().form_instructions.at(index);
+        return std::max(1U, subtarget_.instruction_cost(opcode).issue);
+    }
     default: return 1U;
     }
 }
