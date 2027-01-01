@@ -527,7 +527,7 @@ calls and spending the ordinary expansion budget.
 | `-finline-growth-outside-loops=N` 0..1048576 | 1048576 / 40 O2 O3 / 0 Os Oz | Maximum growth at an ordinary call outside a loop. Zero requires no growth unless the callee-wide test passes. |
 | `-finline-hot-limit=N` 0..1048576 | 0 / 72 O2 / 160 O3 | Raise the ordinary limit for [hot calls](#sample-profiles). Zero leaves the ordinary rules in force. |
 | `-finline-large-function=N` 1..1048576 | 1048576 / 2700 O1 O2 O3 Os Oz | Above N instructions, charge a caller its size divided by N times the usual callee size and growth. |
-| `-finline-limit=N` 0..1048576 | 36 / 14 O1 / 48 O2 O3 / 10 Os / 4 Oz | Maximum estimated instructions in an ordinary callee. An explicit limit also disables the extra allowance for exposing vector operations. |
+| `-finline-limit=N` 0..1048576 | 36 / 14 O1 / 48 O2 O3 / 10 Os / 4 Oz | Maximum estimated instructions in an ordinary callee. An explicit limit also disables the extra allowances for vector operations and address arguments. |
 | `-finline-once-growth=N` 0..1048576 | 10 | Maximum percentage growth above the largest original body in the inline chain for a large called-once result. |
 | `-finline-once-insns=N` 0..1048576 | 2700 | Apply the called-once percentage limit above this result size. |
 
@@ -572,7 +572,12 @@ must leave the caller or group no larger.
 
 Ordinary calls in loops must fit `-finline-limit` and, at size goals,
 `-finline-callee-growth`. A zero growth limit still allows copies paid
-for by removing the original. Called-once inlining has its own rules.
+for by removing the original. At speed presets, a private, single-block
+leaf called with indexed addresses in a loop can use the estimated growth
+at the call when argument transport costs more than one move per argument.
+The body must fit twice the preset limit and the growth across calls must
+fit the limit after deducting the original. Called-once inlining has its
+own rules.
 
 Hot calls bypass these growth limits and the ordinary expansion budget.
 Large-caller charges and group budgets still apply. A hot indirect call

@@ -2066,7 +2066,7 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         // elsewhere. A guarded splice keeps the original call as a fallback.
         const auto& cpu = caller.processor(subtarget);
         const bool vectors = !cpu.vector_widths().empty();
-        const bool credit_retirement = speed && vectors && (options.tree_loop_vectorize || options.tree_slp_vectorize);
+        const bool packing = vectors && (options.tree_loop_vectorize || options.tree_slp_vectorize);
         const bool credit_transport = options.tree_sra &&
             (speed || integer_leaf || (record_size && (options.tree_slp_vectorize || !vectors)));
         // Constant arguments can reduce a multiword calculation to less
@@ -2142,8 +2142,19 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
             }
             if (cold && growth > 0 && (cold_ws || overall > 0)) return reject("cold", &candidate);
             // A private body can disappear when all remaining calls expand.
-            // Credit that saving against the ordinary size limit only
-            // when a vectorizer can use the exposed operations.
+            // Passing several addresses to a leaf in a loop can cost more
+            // than one move per argument. Inlining also lets the loads and
+            // stores use the caller's addressing modes directly.
+            const auto folds_addresses = [&] {
+                return own > 1 + call.call_arguments.size() && callee->blocks.size() == 1 &&
+                       growth > 0 && weighted(static_cast<std::size_t>(growth)) <= ordinary_limit &&
+                       loop_depth(state, block_index) &&
+                       std::ranges::all_of(call.call_arguments, [&](const auto& arg) {
+                           return arg.value && caller.values[arg.value->value].kind == ValueKind::IndexedAddress;
+                       }) && std::ranges::none_of(callee->values, [](const auto& v) {
+                           return v.kind == ValueKind::Call;
+                       });
+            };
             const auto exposes_pack = [&] {
                 // A queue refresh can change the net growth but the pack
                 // depends only on the two bodies, like the site cost.
@@ -2173,10 +2184,10 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
                            options.inline_once_insns;
             }();
             if (weighted(operations) > (hot ? std::max(hot_limit * hint, limit) : limit) && !moves &&
-                !(credit_retirement && sites && !sites->kept[call.callee->value] &&
+                !(speed && sites && !sites->kept[call.callee->value] &&
                   weighted(cost) <= 2 * limit &&
                   (overall <= 0 || weighted(static_cast<std::size_t>(overall)) <= limit) &&
-                  exposes_pack()))
+                  (folds_addresses() || (packing && exposes_pack()))))
                 return reject("limit", &candidate);
             // Scalar replacement can remove record transfers from a
             // hinted helper in a computed dispatch. Charge the folded
