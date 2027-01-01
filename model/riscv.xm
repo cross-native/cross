@@ -432,6 +432,18 @@ abi "lp64d" {
 cpu "generic" {
     architecture = "riscv";
     features = ["i"];
+    # Conservative single-issue estimates for an unspecified core.
+    issue_width = 1;
+    in_order = true;
+    schedule = ["load=2", "mul=3", "div-min=6", "div-max=66",
+                "fadd-s=4", "fmul-s=4", "fma-s=4", "fadd-d=5", "fmul-d=5", "fma-d=5"];
+    instruction "mul" { latency = 3; }
+    instruction "mulh" { latency = 3; }
+    instruction "mulhu" { latency = 3; }
+    instruction "div" { latency = 6; }
+    instruction "divu" { latency = 6; }
+    instruction "lw" { latency = 2; }
+    instruction "ld" { latency = 2; }
     operand_names = [
         "rm.rne=0", "rm.rtz=1", "rm.rdn=2", "rm.rup=3", "rm.rmm=4", "rm.dyn=7",
         "fence.w=1", "fence.r=2", "fence.rw=3", "fence.o=4", "fence.ow=5", "fence.or=6",
@@ -604,7 +616,8 @@ cpu "generic-rv32" {
     features = ["rv32", "i", "m", "a", "c", "zicsr", "zifencei"];
 }
 
-# U74 Core Complex Manual 21G3, table 6. Load assumes an L1 hit.
+# U74 Core Complex Manual 21G3, section 3.3 and tables 6, 179 and 180.
+# Load assumes an L1 hit. Most ALU inputs can wait for M2.
 cpu "sifive-u74" {
     architecture = "riscv";
     inherits = "generic";
@@ -612,7 +625,39 @@ cpu "sifive-u74" {
     features = ["rv64", "i", "m", "a", "f", "d", "c", "zicsr", "zifencei", "zicntr"];
     issue_width = 2;
     in_order = true;
-    schedule = ["load=3", "mul=3", "div-min=6", "div-max=68"];
+    schedule = ["load=3", "mul=3", "div-min=6", "div-max=68", "load-alu=1",
+                "fadd-s=5", "fmul-s=5", "fma-s=5", "fadd-d=7", "fmul-d=7", "fma-d=7"];
+    instruction "lw" { latency = 3; }
+    instruction "ld" { latency = 3; }
+}
+
+# XuanTie C906 and C910 user manuals (2024-06-27), chapters 4 and 3.
+# Use the shortest listed cached load and integer operation latencies.
+cpu "thead-c906" {
+    architecture = "riscv";
+    inherits = "generic-rv64";
+    issue_width = 1;
+    in_order = true;
+    schedule = ["load=2", "mul=3", "div-min=5", "div-max=36",
+                "fadd-s=3", "fmul-s=3", "fma-s=4", "fadd-d=4", "fmul-d=4", "fma-d=5"];
+    instruction "div" { latency = 5; }
+    instruction "divu" { latency = 5; }
+}
+
+cpu "thead-c910" {
+    architecture = "riscv";
+    inherits = "generic-rv64";
+    issue_width = 3;
+    in_order = false;
+    schedule = ["load=3", "mul=4", "div-min=3", "div-max=20",
+                "fadd-s=3", "fmul-s=4", "fma-s=5", "fadd-d=3", "fmul-d=4", "fma-d=5"];
+    instruction "mul" { latency = 4; }
+    instruction "mulh" { latency = 4; }
+    instruction "mulhu" { latency = 4; }
+    instruction "div" { latency = 3; }
+    instruction "divu" { latency = 3; }
+    instruction "lw" { latency = 3; }
+    instruction "ld" { latency = 3; }
 }
 
 # SiFive Performance P550 product description.
@@ -634,6 +679,11 @@ cpu "hazard3" {
     issue_width = 1;
     in_order = true;
     schedule = ["load=2", "mul=1", "div-min=18", "div-max=19"];
+    instruction "mul" { latency = 1; }
+    instruction "mulh" { latency = 1; }
+    instruction "mulhu" { latency = 1; }
+    instruction "div" { latency = 18; }
+    instruction "divu" { latency = 18; }
 }
 
 cpu "rva20u64" {

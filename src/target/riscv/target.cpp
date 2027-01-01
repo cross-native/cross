@@ -43,7 +43,9 @@ const SubtargetTable extensions{
         RV_FEATURE(svinval), RV_FEATURE(smstateen), RV_FEATURE(smrnmi), RV_FEATURE(smctr), RV_FEATURE(ssctr), RV_FEATURE(zvl128b),
 #undef RV_FEATURE
     },
-    {{"load", 1, 64, true}, {"mul", 1, 64, true}, {"div-min", 1, 128, true}, {"div-max", 1, 128, true}},
+    {{"load", 1, 64, true}, {"mul", 1, 64, true}, {"div-min", 1, 128, true}, {"div-max", 1, 128, true},
+     {"load-alu", 1, 64, true}, {"fadd-s", 1, 64, true}, {"fmul-s", 1, 64, true}, {"fma-s", 1, 64, true},
+     {"fadd-d", 1, 64, true}, {"fmul-d", 1, 64, true}, {"fma-d", 1, 64, true}},
     {}, {{"x", "e", 32, "ilp32e"}, {"auto", "e", 32, "ilp32e"},
          {"auto", "d", 32, "ilp32d"}, {"auto", "d", 64, "lp64d"},
          {"auto", "f", 32, "ilp32f"}, {"auto", "f", 64, "lp64f"}}
@@ -193,6 +195,9 @@ TargetInfo make_target() {
         case O::Add: name = "add"; break;
         case O::Subtract: case O::Negate: name = "sub"; break;
         case O::ShiftLeft: name = "sll"; break;
+        case O::Load:
+            name = q.bits <= 8 ? "lb" : q.bits <= 16 ? "lh" : q.bits <= 32 ? "lw" : "ld";
+            break;
         case O::CompareLess: name = "slt"; break;
         default: return {};
         }

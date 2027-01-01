@@ -23,7 +23,7 @@ for width in (32, 64):
     run(width, f"rv{96-width}i", "--print-features", ok=False)
     for bad in ("", "i9p1", "ii", "imm", "iam", "i_", "i_zunknown", "ig"):
         run(width, f"rv{width}{bad}", "--print-features", ok=False)
-for cpu in ("sifive-u74", "sifive-p550", "rva20", "rva22", "rva23", "rv64gc_zcb"):
+for cpu in ("sifive-u74", "sifive-p550", "thead-c906", "thead-c910", "rva20", "rva22", "rva23", "rv64gc_zcb"):
     text = run(64, cpu, "--print-features")
     assert "::f target extension [enabled]" in text
 assert "::zca target extension [enabled]" in run(32, "rv32i_zcb", "--print-features")

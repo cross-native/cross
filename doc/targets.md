@@ -2645,7 +2645,7 @@ cc -target riscv32-unknown-elf -march=rv32imac_zba_zbb --print-features
 ```
 
 The CPU models include `hazard3`, `sifive-u74`, `sifive-p550`,
-`rva20u64`, `rva22u64` and `rva23u64`. The RVA models describe user
+`thead-c906`, `thead-c910`, `rva20u64`, `rva22u64` and `rva23u64`. The RVA models describe user
 mode. A feature in a profile does not guarantee an instruction form.
 The table covers scalar instructions. It has no vector forms.
 
@@ -2717,6 +2717,14 @@ a word, can use both banks. If a bank lacks space, the whole argument
 uses the integer convention. Unnamed arguments use that convention too.
 
 ### RISC-V code generation
+
+At speed goals, `-fschedule-insns2` uses the tuning CPU's load,
+multiply, divide and floating-point timings to separate dependent
+instructions. The generic schedule assumes single issue. The U74
+schedule models dual issue and the shorter bypass to integer ALU
+inputs. The C906 and C910 models use standard RV64GC instructions.
+For the out-of-order C910, the scheduler uses dependency distances
+without simulating the issue queues.
 
 On RV64 the compiler keeps 32-bit integers sign-extended in registers,
 including unsigned integers. Unsigned widening clears the upper word.

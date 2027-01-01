@@ -480,6 +480,8 @@ private:
                 else (void)native::compact_fallthroughs(f);
             }
             final_words(f, facts(hir_module.address_bits, cpu.has_feature("e")), options.debug_info.has_value(), d);
+            if (speed && enabled && options.schedule_insns2)
+                schedule_words(f, cpu, options.floating_environment == floating::Environment{});
             relax_branches(f);
         }
         return d.errors() == 0;

@@ -87,6 +87,13 @@ for level in ("-O2", "-Os", "-Oz"):
             result.check_returncode()
 run(cc, *target, "-O2", "-c", start, "-o", "start.o")
 
+if bits == "64":
+    for cpu in ("generic-rv64", "sifive-u74", "thead-c906", "thead-c910"):
+        run(cc, *short, "-O2", "-mtune=" + cpu, "-S", root / "short.x", "-o", "loads.s")
+        body = Path("loads.s").read_text().split("sum_bytes:", 1)[1].split(".size", 1)[0]
+        # U74 bypasses a load to the late integer ALU without a stall.
+        assert (body.rindex("lbu ") < body.index("addw ")) == (cpu != "sifive-u74")
+
 # Force an alternate frame temporary, then leave no preserved color for
 # the indirect function pointer live across the calls that use it.
 preserved = [8, 9, *range(18, 28)]

@@ -43,6 +43,7 @@ std::optional<native::SelectedFunction> select(const mir::ManagedFunction&, cons
                                                const Subtarget&, const CompilerOptions&, Diagnostics&);
 bool plan_frame(native::FunctionLowering&, bool&);
 void final_words(machine::Function&, const native::TargetFacts&, bool debug, Diagnostics&);
+void schedule_words(machine::Function&, const Subtarget&, bool floating);
 // Makes every branch of final words reach its destination.
 void relax_branches(machine::Function&, std::int64_t jump_reach = 1 << 20);
 inline unsigned base(const machine::Function& f) {

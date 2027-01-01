@@ -478,6 +478,7 @@ add_library(cross_native_backend
     src/target/riscv/machine.cpp
     src/target/riscv/frame.cpp
     src/target/riscv/relaxation.cpp
+    src/target/riscv/schedule.cpp
     src/target/riscv/selection.cpp
     src/target/riscv/emission.cpp
     src/target/backend.cpp
