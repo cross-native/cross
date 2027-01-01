@@ -17,9 +17,10 @@ if mode == 'execute' and not runner:
     sys.exit(77)
 
 
-def build(source):
-    flags = ['-mprofile=n64-rsp', '-O2', '-Werror', '-Wframe-larger-than=0',
-             '-fcheck-machine-writes']
+def build(source, allow_frame=False):
+    flags = ['-mprofile=n64-rsp', '-O2', '-Werror', '-fcheck-machine-writes']
+    if not allow_frame:
+        flags.append('-Wframe-larger-than=0')
     images = []
     for debug in [[], ['-g']]:
         run(cc, *flags, *debug, '-c', source, '-o', 'unit.o')
@@ -113,7 +114,7 @@ if mode == 'execute':
 
 def transfers(name, source):
     Path('transfer.x').write_text('typedef i16 V [[ext_vector_type(8)]];\n' + source)
-    build('transfer.x')
+    build('transfer.x', allow_frame=name in ('loop', 'pressure'))
     for i in range(16):
         data = bytearray(rng.randbytes(4096))
         struct.pack_into('>I', data, 16, i if name == 'unaligned' else 256)
@@ -121,7 +122,22 @@ def transfers(name, source):
             data[288:290] = bytes(2)
         Path('input').write_bytes(data)
         run(runner, 'imem', 'input', 'output')
-        if name == 'unaligned':
+        actual = Path('output').read_bytes()
+        if name == 'pressure':
+            assert actual[1024:1600] == data[256:832], (name, i)
+            continue
+        if name == 'loop':
+            x = struct.unpack_from('>8h', data, 256)
+            y = struct.unpack_from('>8h', data, 272)
+            result = [a ^ max(-32768, min(32767, a + 4*b)) for a, b in zip(x, y)]
+            assert struct.unpack_from('>8h', actual, 288) == tuple(result), (name, i)
+            continue
+        if name == 'transpose':
+            for lane in range(8):
+                pos = 256 + 18*lane
+                data[pos:pos+2] = data[512+2*lane:514+2*lane]
+            data[768:784] = data[512:528]
+        elif name == 'unaligned':
             data[527-i:543-i] = data[256+i:272+i]
         elif name == 'alias':
             data[256:260] = bytes.fromhex('002a0011')
@@ -137,7 +153,7 @@ def transfers(name, source):
                 dot = x[j] * (y[j] + z)
                 clipped = max(-32768, min(32767, (dot + 16384) // 32768))
                 struct.pack_into('>h', data, 512 + 2*j, clipped)
-        assert data == Path('output').read_bytes(), (name, i)
+        assert data == actual, (name, i)
 
 
 if mode == 'execute':
@@ -173,6 +189,42 @@ global void run() {
     if (*q) { $::_lsv(x,2,*q); }
     $::_vmacf(r,x,save,0);
     *(V *)512 = r;
+    $::_break();
+}
+''')
+    transfers('transpose', '''
+global void run() {
+    V *p = (V *)256;
+    V *a = (V *)512;
+    V *b = (V *)768;
+    $::_ltv(p[0], 0, a[0]);
+    $::_stv(p[0], 0, b[0]);
+    $::_break();
+}
+''')
+    transfers('loop', '''
+[[noinline]] global V add(in V a, in V b, in u32 n) {
+    while (n) {
+        $::_vadd(a, a, b, 0);
+        n--;
+    }
+    return a;
+}
+[[section(".text.start")]] global void run() {
+    V *a = (V *)256;
+    V x = a[0];
+    V y = add(x, a[1], 4);
+    $::_vxor(y, x, y, 0);
+    a[2] = y;
+    $::_break();
+}
+''')
+    transfers('pressure', '[[noinline]] global void flood(in V *a, in V *b) {\n' +
+              ''.join(f' V x{i}=a[{i}];\n' for i in range(36)) +
+              ''.join(f' b[{i}]=x{i};\n' for i in range(36)) + '''
+}
+[[section(".text.start")]] global void run() {
+    flood((V *)256, (V *)1024);
     $::_break();
 }
 ''')

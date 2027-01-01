@@ -177,8 +177,9 @@ at 2048 and the far-plane mask at 2112. Both programs use the same
 build commands as `add.x`.
 
 The optional execution test accepts `CROSS_RSP_RUNNER`, an executable
-called with IMEM, initial DMEM and output file names. Start at PC zero,
-run to `break` and write all 4096 bytes of DMEM in address order.
+called with IMEM, initial DMEM and output file names. Start at PC zero
+with `$sp` set to 4096, run to `break` and write all 4096 bytes of DMEM
+in address order.
 
 Overlays can share an IMEM address. In a copy of the layout, select the
 resident text explicitly and add these images for sections `.filter`
