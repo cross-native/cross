@@ -42,6 +42,11 @@ text = body("expand_signed", "-fno-tree-loop-vectorize")
 load = {"x86_64": r"\tmovzbl", "aarch64": r"\tldu?rb ", "mips": r"\tlbu\t", "powerpc": r"\tlbzu? "}[arch]
 assert len(re.findall(load, text)) > 2, text
 
+# An unrolled loop over records steps a pointer.
+if arch == "x86_64":
+    text = max(loops(body("fields", "-fno-tree-loop-vectorize")), key=lambda text: text.count("("))
+    assert text.count("(") == 4 and not re.search(r"\tshl|\tlea|\tcmp", text), text
+
 # The counter tests itself for zero.
 if arch in ("x86_64", "aarch64"):
     text = loops(body("expand_signed", "-fno-tree-loop-vectorize", "-fno-unroll-loops"))[-1]

@@ -1614,11 +1614,26 @@ bool reduce_affine_address_inductions(
         if (!gather(gather, id) || (views.empty() && exact.empty())) return false;
         // Where no address scales by the size of the elements, a pointer that
         // steps by it is worth more than the counter.
-        if (exact.empty() && std::ranges::none_of(views, [&](const View& view) {
-                return (costs.indexed_displacement && costs.indexed_displacement(view.bytes, 0)) ||
-                    (costs.indexed_address &&
-                     costs.indexed_address(subtarget, view.bytes, static_cast<unsigned>(view.bytes)) == 0);
-            })) return false;
+        const auto scales = [&](std::uint64_t bytes) {
+            return (costs.indexed_displacement && costs.indexed_displacement(bytes, 0)) ||
+                (costs.indexed_address && costs.indexed_address(subtarget, bytes, static_cast<unsigned>(bytes)) == 0);
+        };
+        // The passes of an unrolled loop add constants to the extension.
+        const auto steps_pointers = [&](auto&& self, ValueId index, bool sums) -> bool {
+            return std::ranges::all_of(users.uses(index), [&](const ValueUse& use) {
+                if (!use.user || use.kind != UseKind::Operand) return false;
+                const auto& user = function.values[use.user->value];
+                if (user.kind == ValueKind::Binary)
+                    return sums && user.binary == BinaryOperation::Add &&
+                        integer_constant(user.operands[1 - use.index]) && self(self, user.id, false);
+                if ((user.kind != ValueKind::IndexedAddress && user.kind != ValueKind::IndexedLoad) || use.index != 1)
+                    return false;
+                const auto element = hir_module.type(function.values[user.operands[0].value].type).pointee;
+                return element && !scales(storage_size(hir_module, *element, target));
+            });
+        };
+        if (std::ranges::none_of(views, [&](const View& view) { return scales(view.bytes); }) &&
+            std::ranges::all_of(exact, [&](ValueId cast) { return steps_pointers(steps_pointers, cast, true); })) return false;
         const auto step = index_induction(loop, id);
         const auto end = integer_constant(limit);
         const bool fixed = single_exit && step && step->step == 1 && integer_constant(*start) == 0 &&
@@ -2616,18 +2631,10 @@ bool reduce_affine_address_inductions(
             // check below credits.
             const auto risc_weight =
                 100U - std::min(options.risc_cisc_balance, 100U);
-            // A narrow index widened for an unencodable element scale
-            // still needs a shift on a base-plus-index machine. Count
-            // it once when a single stream can retire the counter.
-            // Only price a complete scalar access. Record members and
-            // rows can share the scaled address with other fields.
-            const auto explicit_shift = [&](const Group& group) {
-                return groups.size() == 1 && options.optimize_for == OptimizationGoal::Speed &&
-                       indexed_displacement && indexed_displacement(1, 0) &&
-                       index_bits < hir_module.address_bits && group.scale == 1 &&
-                       scalar_type(hir_module, *hir_module.type(group.pointer_type).pointee) &&
-                       std::has_single_bit(group.element_size) &&
-                       !indexed_displacement(group.element_size, 0);
+            // A base-plus-index machine shifts for larger elements than it scales by.
+            const auto shifts = [&](std::uint64_t bytes) {
+                return options.optimize_for == OptimizationGoal::Speed && std::has_single_bit(bytes) &&
+                       indexed_displacement && indexed_displacement(1, 0) && !indexed_displacement(bytes, 0);
             };
             const auto transfer_bytes = [&](const Access& access) {
                 const auto& load = function.values[access.load.value];
@@ -2662,15 +2669,14 @@ bool reduce_affine_address_inductions(
                 const auto byte_scale = options.optimize_for == OptimizationGoal::Speed
                     ? group.element_size * static_cast<std::uint64_t>(std::abs(group.scale))
                     : group.element_size;
-                if (!std::has_single_bit(byte_scale)) {
+                if (shifts(byte_scale) || !std::has_single_bit(byte_scale)) {
                     std::unordered_set<std::uint32_t> addresses;
                     for (const auto& access : group.accesses) {
                         addresses.insert(access.address.value);
                     }
                     weight += addresses.size() * 100U *
-                              multiply_latency(byte_scale);
+                              (shifts(byte_scale) ? 1U : multiply_latency(byte_scale));
                 }
-                if (explicit_shift(group)) weight = std::max<std::uint64_t>(weight, 100U);
                 if (separate_address(group)) weight = std::max<std::uint64_t>(weight, 101U);
                 selected[index] = weight > 100U ||
                     (weight == 100U && !target.cost_model.indexed_address);
@@ -2929,9 +2935,8 @@ bool reduce_affine_address_inductions(
                         if (!bound) return false;
                         writeback = true;
                         extended = true;
-                    } else if (explicit_shift(group)) {
-                        if (!bound) return false;
-                        saving += 100;
+                    } else if (shifts(bytes)) {
+                        saving += static_cast<std::int64_t>(100U * address_count);
                         extended = true;
                     } else if ((price_offsets || separate_address(group)) && std::has_single_bit(group.element_size)) {
                         // A narrow subscript is computed before extension.
