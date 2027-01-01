@@ -348,7 +348,9 @@ with `bx pc`, multiply and return to T16 through r12. No helper or
 stack adjustment is needed for the state change. A CPU without the
 `a32` feature, a fixed r12 or a naked function uses halfword products
 instead. With `-fmachine-combine` the compiler can also use shifts and
-carry chains for products by small constants.
+carry chains for products by small constants. For the high word of
+an unsigned product by one plus a power of two, T16 can add the
+carry from the low word to the shifted high bits.
 
 In A32 and T32, `-fmachine-combine` can accumulate the full product
 of two words with `smlal` or `umlal`. Starting with ARMv6, an unsigned

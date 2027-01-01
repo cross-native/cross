@@ -7,6 +7,7 @@
 [[noinline]] global u64 halfword(u64 x) { return x * 65535u64; }
 [[noinline]] global u64 thousand(u64 x) { return x * 1000u64; }
 [[noinline]] global u64 sparse(u64 x) { return x * 65537u64; }
+[[noinline]] global u32 top(u32 x) { return (u32)(((u64)x * 65537u64) >> 32); }
 [[noinline]] global u64 chain(u32 x, u32 y, u32 z) {
     return ((u64)x * y) ^ ((u64)y * z);
 }
@@ -22,5 +23,6 @@ global i32 test_main() {
     if (halfword(x) != 0xbbbcbbbabbbb4568u64) return 6;
     if (halfword(0xffffffffffffffffu64) != 0xffffffffffff0001u64) return 7;
     if (thousand(x) != 0xe38e3ccb8e38e1c0u64) return 8;
+    if (top(0xffffffffu32) != 65536 || top(65535) != 0 || top(65536) != 1) return 9;
     return 0;
 }

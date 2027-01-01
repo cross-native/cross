@@ -122,7 +122,7 @@ for arch, cpu in (("armv4t", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11
     assert "add r12,pc,#1" in products and "bx r12" in products
     body = lambda name: products.split(name + ":")[1].split(".size")[0]
     assert body("chain").count("bx pc") == 1
-    for name in ("triple", "decimal", "sparse"):
+    for name in ("triple", "decimal", "sparse", "top"):
         assert "mul" not in body(name)
     if objdump := shutil.which("arm-none-eabi-objdump"):
         disasm = subprocess.check_output([objdump, "-d", work / "target.o"], text=True)
