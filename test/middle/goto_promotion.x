@@ -409,6 +409,30 @@ stop:
     return n;
 }
 
+// Test the poll and the out-of-range path after changing both the
+// accumulator and the instruction pointer in the handlers.
+[[noinline, runtime_only]]
+global u32 guarded_switch(const u8 *code, u32 state, u32 poll) {
+    for (;;) {
+        if ($::expect(poll != 0u32, 0)) {
+            state = advance(state);
+            poll = 0u32;
+        }
+        switch (*code++) {
+        case 0: return state;
+        case 1: state += 7u32; break;
+        case 2: state ^= 24u32; break;
+        case 3: state *= 3u32; break;
+        case 4: state -= 4u32; break;
+        case 5: state |= 2u32; break;
+        case 6: state >>= 1; break;
+        case 7: poll = 1u32; break;
+        case 8: state += *code++; break;
+        default: return state + *code;
+        }
+    }
+}
+
 global u32 test_entry() {
     // walk(values, 10) stops at index 4: ((4*3+9)*3+2)*3+7, plus 4.
     if (walk(values, 10u32) != 206u32) return 1u32;
@@ -459,6 +483,10 @@ global u32 test_entry() {
     u32 result[4];
     if (scatter(indices, words, result, 3u32) != 3u32 || result[0] != 19u32 ||
         result[1] != 31u32 || result[2] != 25u32 || result[3] != 22u32) return 26u32;
+    u8 ops[12] = {1, 2, 3, 4, 5, 6, 7, 8, 4, 255, 9, 0};
+    visits = 0u32;
+    if (guarded_switch(ops, 3, 0) != 43u32 || visits != 1u32) return 27u32;
+    if (guarded_switch(ops + 11, 7, 1) != 12u32 || visits != 2u32) return 28u32;
     return 0u32;
 }
 

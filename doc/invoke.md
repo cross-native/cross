@@ -691,7 +691,11 @@ keeps the original layout to avoid an extra IT instruction.
 
 For speed on x86-64 and AArch64, a positive threading limit can also
 give a hot computed goto its own branch site when the tuning CPU predicts
-indirect branches by site.
+indirect branches by site. AArch64 can also give switch handlers in
+a loop separate table jumps. Copies keep the range test and other
+guards on the way to the table. The tuning CPU limits the cost of
+each path and the number of instructions copied per function (see
+[`switch_dispatch_cost` and `switch_dispatch_growth`](models.md)).
 
 ### Loops
 

@@ -7,6 +7,17 @@
 
 namespace cross::aarch64 {
 
+void invert_branch(machine::Instruction& branch) {
+    switch (decode_opcode(branch.opcode)) {
+    case Opcode::BCond: std::get<machine::ImmediateOperand>(branch.operands[0]).value ^= 1U; break;
+    case Opcode::Cbz: branch.opcode = Opcode::Cbnz; break;
+    case Opcode::Cbnz: branch.opcode = Opcode::Cbz; break;
+    case Opcode::Tbz: branch.opcode = Opcode::Tbnz; break;
+    case Opcode::Tbnz: branch.opcode = Opcode::Tbz; break;
+    default: break;
+    }
+}
+
 void relax_branches(machine::Function& function, std::int64_t jump_reach) {
     const native::BranchRelaxation target{
         .jump_reach = jump_reach,
@@ -23,16 +34,7 @@ void relax_branches(machine::Function& function, std::int64_t jump_reach) {
         .target_index = [](machine::TargetOpcodeId opcode) -> std::size_t {
             return opcode == Opcode::Tbz || opcode == Opcode::Tbnz ? 2 : 1;
         },
-        .invert = [](machine::Instruction& branch) {
-            switch (decode_opcode(branch.opcode)) {
-            case Opcode::BCond: std::get<machine::ImmediateOperand>(branch.operands[0]).value ^= 1U; break;
-            case Opcode::Cbz: branch.opcode = Opcode::Cbnz; break;
-            case Opcode::Cbnz: branch.opcode = Opcode::Cbz; break;
-            case Opcode::Tbz: branch.opcode = Opcode::Tbnz; break;
-            case Opcode::Tbnz: branch.opcode = Opcode::Tbz; break;
-            default: break;
-            }
-        },
+        .invert = invert_branch,
     };
     native::relax_branches(function, target_facts(), target);
 }

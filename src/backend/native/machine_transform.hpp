@@ -179,11 +179,14 @@ struct DispatchPolicy {
     machine::TargetOpcodeId indirect;
     unsigned trailing;
     std::function<std::optional<unsigned>(const machine::Instruction&)> prefix_cost;
+    // Targets that can copy guarded switch paths invert a selected test
+    // to put the continuation on its fallthrough.
+    void (*invert)(machine::Instruction&){};
 };
 
 struct DispatchCopy {
     machine::BlockId source;
-    machine::BlockId tail;
+    std::vector<machine::BlockId> path;
 };
 
 // Replace only a final direct jump, after the edge's allocated copies.
@@ -194,7 +197,8 @@ struct DispatchCopy {
 
 // Materialize the sites on targets with a single-word indirect branch
 // and a zero opcode for fallthrough. Run before branch relaxation.
-void duplicate_dispatch_paths(machine::Function& function, std::span<const DispatchCopy> sites);
+void duplicate_dispatch_paths(machine::Function& function, const Subtarget& subtarget,
+                              const CompilerOptions& options, const DispatchPolicy& policy);
 
 // Finish the layout after PHI copies have been planned. Put the latch at
 // the end of a contiguous loop when its back edge and the new fallthrough

@@ -124,6 +124,16 @@ cpu "shared" {
     inherits = "cortex-a57";
     per_site_indirect_prediction = false;
 }
+cpu "one-copy" {
+    architecture = "aarch64";
+    inherits = "cortex-a57";
+    switch_dispatch_growth = 7;
+}
+cpu "no-tables" {
+    architecture = "aarch64";
+    inherits = "cortex-a57";
+    switch_dispatch_cost = 0;
+}
 cpu "cheap-miss" {
     architecture = "aarch64";
     inherits = "cortex-a57";
@@ -208,6 +218,17 @@ endif()
 
 set(arch aarch64)
 # The longer tail has a load with writeback, a mask and table addressing.
+# The poll and range check lead to a shared table. The original
+# dispatch stays reachable from the poll handler and function entry.
+check_jumps(table guarded_switch 9 -mtune=cortex-a57)
+check_jumps(table_debug guarded_switch 9 -mtune=cortex-a57 -g)
+check_jumps(table_one guarded_switch 2 -mtune=one-copy)
+check_jumps(table_off guarded_switch 1 -mtune=no-tables)
+check_jumps(table_shared guarded_switch 1 -mtune=shared)
+check_jumps(table_cheap guarded_switch 1 -mtune=cheap-miss)
+check_jumps(table_limit guarded_switch 1 -fthread-jumps-limit=0)
+check_jumps(table_disabled guarded_switch 1 -fno-thread-jumps)
+
 check_jumps(big interpret 4 -mtune=cortex-a57)
 check_jumps(little interpret 4 -mtune=cortex-a53)
 check_jumps(small_budget interpret 1 -fthread-jumps-limit=3)

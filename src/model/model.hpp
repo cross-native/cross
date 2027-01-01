@@ -372,6 +372,8 @@ struct CpuEntry {
     std::optional<bool> in_order;
     std::optional<bool> per_site_indirect_prediction;
     std::optional<unsigned> indirect_miss_cost;
+    std::optional<unsigned> switch_dispatch_cost;
+    std::optional<unsigned> switch_dispatch_growth;
     // Bytes, a power of two.
     std::optional<unsigned> function_alignment;
     HazardStages hazard_stages;
@@ -418,6 +420,8 @@ struct ResolvedCpu {
     unsigned issue_width{1};
     bool in_order{};
     bool per_site_indirect_prediction{};
+    unsigned switch_dispatch_cost{};
+    unsigned switch_dispatch_growth{};
     std::optional<unsigned> indirect_miss_cost;
     // Unset: the target's choice.
     std::optional<unsigned> function_alignment;

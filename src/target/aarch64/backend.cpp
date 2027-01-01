@@ -49,6 +49,10 @@ void duplicate_dispatch(machine::Function& function, const Subtarget& subtarget,
         const auto cost = [&](InstructionCostId instruction) { return 2 * subtarget.instruction_cost(instruction).issue; };
         switch (decode_opcode(op.opcode)) {
         case Opcode::DebugAnchor: return 0;
+        case Opcode::Cmp: case Opcode::CmpImmediate: return cost(I::Cmp);
+        case Opcode::BCond: return cost(I::BEq);
+        case Opcode::Cbz: case Opcode::Cbnz: return cost(I::Cbz);
+        case Opcode::Tbz: case Opcode::Tbnz: return cost(I::Tbz);
         case Opcode::Mov: return cost(I::Mov);
         case Opcode::Movz: case Opcode::Movn: case Opcode::Movk: return cost(I::Movz);
         case Opcode::And: case Opcode::AndImmediate: return cost(I::And);
@@ -73,8 +77,8 @@ void duplicate_dispatch(machine::Function& function, const Subtarget& subtarget,
         default: return std::nullopt;
         }
     };
-    const native::DispatchPolicy policy{Opcode::B, Opcode::Br, 0, price};
-    native::duplicate_dispatch_paths(function, native::dispatch_copies(function, subtarget, options, policy));
+    const native::DispatchPolicy policy{Opcode::B, Opcode::Br, 0, price, invert_branch};
+    native::duplicate_dispatch_paths(function, subtarget, options, policy);
 }
 
 class Backend final : public native::FunctionBackend {

@@ -193,7 +193,7 @@ private:
     RECORD(InitTableEntry, canonical_name, source, section, priority_section, invert_priority, abi)
     RECORD(CpuEntry, canonical_name, source, architecture, inherits, previous, first_source,
            first_inherits, features, feature_spelling, address_bits, schedule, issue_width, in_order, per_site_indirect_prediction,
-           indirect_miss_cost, function_alignment, hazard_stages, operand_names, instructions, caches, memories)
+           indirect_miss_cost, switch_dispatch_cost, switch_dispatch_growth, function_alignment, hazard_stages, operand_names, instructions, caches, memories)
     RECORD(CpuCache, name, source_line, level, kind, size, line, ways, fully_associative, replacement)
     RECORD(CpuMemory, name, source_line, size, address, code, data)
     RECORD(CpuInstructionEntry, name, line, instruction, latency, issue, available, minimum_latency,

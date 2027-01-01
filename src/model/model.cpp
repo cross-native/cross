@@ -4031,7 +4031,8 @@ private:
         if (!known_properties(properties,
                               {"architecture", "inherits", "features",
                                "feature_spelling", "address_bits", "issue_width", "in_order", "per_site_indirect_prediction",
-                               "indirect_miss_cost", "function_alignment", "hazard_stages", "operand_names", "schedule"})) {
+                               "indirect_miss_cost", "switch_dispatch_cost", "switch_dispatch_growth",
+                               "function_alignment", "hazard_stages", "operand_names", "schedule"})) {
             return std::nullopt;
         }
         CpuEntry result;
@@ -4149,6 +4150,8 @@ private:
         result.issue_width = cost_property(properties, "issue_width", 1);
         result.in_order = bool_property(properties, "in_order");
         result.per_site_indirect_prediction = bool_property(properties, "per_site_indirect_prediction");
+        result.switch_dispatch_cost = cost_property(properties, "switch_dispatch_cost", 0);
+        result.switch_dispatch_growth = cost_property(properties, "switch_dispatch_growth", 0);
         result.indirect_miss_cost = cost_property(properties, "indirect_miss_cost", 1);
         result.function_alignment =
             unsigned_property(properties, "function_alignment");
@@ -5125,6 +5128,8 @@ static ResolvedCpu resolve_cpu_properties(const ModelRegistry& registry, const C
         if (cpu.in_order) result.in_order = *cpu.in_order;
         if (cpu.per_site_indirect_prediction)
             result.per_site_indirect_prediction = *cpu.per_site_indirect_prediction;
+        if (cpu.switch_dispatch_cost) result.switch_dispatch_cost = *cpu.switch_dispatch_cost;
+        if (cpu.switch_dispatch_growth) result.switch_dispatch_growth = *cpu.switch_dispatch_growth;
         if (cpu.indirect_miss_cost) result.indirect_miss_cost = cpu.indirect_miss_cost;
         if (cpu.function_alignment) {
             result.function_alignment = cpu.function_alignment;
@@ -5544,6 +5549,10 @@ bool check_cpus(const ModelRegistry& registry, Diagnostics& diagnostics,
             if (entry.in_order) result.emplace("'in_order'", *entry.in_order);
             if (entry.per_site_indirect_prediction)
                 result.emplace("'per_site_indirect_prediction'", *entry.per_site_indirect_prediction);
+            if (entry.switch_dispatch_cost)
+                result.emplace("'switch_dispatch_cost'", *entry.switch_dispatch_cost);
+            if (entry.switch_dispatch_growth)
+                result.emplace("'switch_dispatch_growth'", *entry.switch_dispatch_growth);
             if (entry.indirect_miss_cost)
                 result.emplace("'indirect_miss_cost'", *entry.indirect_miss_cost);
             if (entry.function_alignment) {

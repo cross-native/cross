@@ -1308,7 +1308,7 @@ void duplicate_dispatch(machine::Function& f, const Subtarget& cpu, const Compil
         }
     };
     const native::DispatchPolicy policy{Op::B, Op::Bx, 0, price};
-    native::duplicate_dispatch_paths(f, native::dispatch_copies(f, cpu, options, policy));
+    native::duplicate_dispatch_paths(f, cpu, options, policy);
 }
 
 // A multiple transfer needs aligned words and

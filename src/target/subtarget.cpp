@@ -1066,6 +1066,8 @@ std::optional<Subtarget> resolve_subtarget(const TargetInfo& target,
     result.issue_width_ = tune_model.issue_width;
     result.in_order_ = tune_model.in_order;
     result.per_site_indirect_prediction_ = tune_model.per_site_indirect_prediction;
+    result.switch_dispatch_cost_ = tune_model.switch_dispatch_cost;
+    result.switch_dispatch_growth_ = tune_model.switch_dispatch_growth;
     result.indirect_miss_cost_ = tune_model.indirect_miss_cost;
     result.function_alignment_ = tune_model.function_alignment;
     result.instruction_costs_ = tune_model.instructions;

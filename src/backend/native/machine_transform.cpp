@@ -3183,33 +3183,81 @@ bool DispatchPaths::ends(machine::BlockId from) const {
     return !cyclic_.empty() && std::ranges::any_of(function_.blocks[from.value].successors, [&](auto to) { return copied(from, to); });
 }
 
+// Work back from tables so that a guard with no probability estimate
+// follows the shorter route. In particular the default may itself loop
+// back to the range test. Never follow the less likely side of a test.
+static std::vector<std::optional<machine::BlockId>> switch_paths(
+    const machine::Function& function, const EdgeCounts& odds) {
+    using Kind = machine::InstructionKind;
+    std::vector<std::optional<machine::BlockId>> next(function.blocks.size());
+    std::vector<machine::BlockId> work;
+    for (const auto& block : function.blocks) {
+        if (block.instructions.empty()) continue;
+        const auto& end = block.instructions.back();
+        if (end.kind == Kind::IndirectBranch && end.exhaustive_targets && block.successors.size() > 1) {
+            next[block.id.value] = block.id;
+            work.push_back(block.id);
+        }
+    }
+    for (std::size_t i = 0; i < work.size(); ++i) {
+        const auto id = work[i];
+        for (const auto pred : function.blocks[id.value].predecessors) {
+            const auto& block = function.blocks[pred.value];
+            if (next[pred.value] || block.instructions.empty()) continue;
+            const auto kind = block.instructions.back().kind;
+            if (kind != Kind::Branch && kind != Kind::ConditionalBranch) continue;
+            if (edge_probability(odds, pred.value, id.value) < branch_certain / 2) continue;
+            next[pred.value] = id;
+            work.push_back(pred);
+        }
+    }
+    return next;
+}
+
 std::vector<DispatchCopy> dispatch_copies(
     const machine::Function& function, const Subtarget& subtarget,
     const CompilerOptions& options, const DispatchPolicy& policy) {
     using Kind = machine::InstructionKind;
     std::vector<DispatchCopy> copies;
     const auto allowance = dispatch_budget(function, subtarget, options);
-    if (!allowance) return copies;
+    const auto table_limit = policy.invert && !function.jump_tables.empty() &&
+        options.optimize_for == OptimizationGoal::Speed && options.thread_jumps &&
+        subtarget.per_site_indirect_prediction() && subtarget.switch_dispatch_growth()
+        ? std::min({subtarget.switch_dispatch_cost(), 2 * options.thread_jumps_limit,
+                    subtarget.indirect_miss_cost().value_or(subtarget.switch_dispatch_cost())}) : 0;
+    if (!allowance && !table_limit) return copies;
 
-    // Bound both code growth and the number of new successor lists.
+    // Layout analyses index the block vector by id. Some targets
+    // only renumber sparse blocks when reordering is enabled.
+    for (std::size_t i = 0; i < function.blocks.size(); ++i)
+        if (function.blocks[i].id.value != i) return {};
+    std::optional<EdgeCounts> odds;
+    std::vector<std::optional<machine::BlockId>> next;
+    if (table_limit) {
+        odds = estimated_edge_probabilities(function);
+        next = switch_paths(function, *odds);
+    }
+
     // Charge the final jump too, even when it replaces a direct jump.
     unsigned remaining = 1024;
-
-    // A target load and its computed jump may be separate joins.
-    // Only follow plain jumps after allocation and charge the whole
-    // path to one copy. Bound even chains of empty blocks.
-    const auto candidate = [&](const machine::Block& tail, unsigned& words) {
-        if (tail.predecessors.size() < 2) return false;
+    unsigned table_remaining = subtarget.switch_dispatch_growth();
+    std::vector<machine::BlockId> path;
+    const auto candidate = [&](const machine::Block& tail, bool table, unsigned& words) {
+        const auto limit = table ? table_limit : allowance;
         const auto* part = &tail;
         std::uint64_t cost = 0;
+        path.clear();
         for (unsigned depth = 0; depth <= options.thread_jumps_limit; ++depth) {
             const auto& code = part->instructions;
             if (part->cold || part->id == function.entry || function.frame.begins_at(part->id) ||
                 function.frame.ends_at(part->id) || !part->probes.empty() || !part->edge_programs.empty() ||
-                code.empty() || code.back().patch || code.back().delay_slot) return false;
-            // A block that falls through has no jump in front of its marker,
-            // or one without an opcode.
-            const bool ends = code.back().kind == Kind::IndirectBranch;
+                code.empty()) return false;
+            path.push_back(part->id);
+            const auto& end = code.back();
+            if (end.patch || end.delay_slot || end.frame_effect || !end.frame_unwind.empty() ||
+                end.local_program || end.call_probe) return false;
+            const bool ends = end.kind == Kind::IndirectBranch;
+            // A fallthrough may have only the target's logical marker.
             if (ends && code.size() <= policy.trailing) return false;
             const bool jumps = ends || !policy.trailing ||
                 (code.size() > policy.trailing && code[code.size() - 1 - policy.trailing].opcode == policy.direct);
@@ -3219,82 +3267,101 @@ std::vector<DispatchCopy> dispatch_copies(
                 const auto price = policy.prefix_cost(op);
                 if (!price) return false;
                 if (*price) ++words;
-                if (words > remaining) return false;
                 cost += *price;
             }
-            if (cost > 2ULL * allowance) return false;
-            if (ends) return part->successors.size() > 1 && !code.back().exhaustive_targets && code[jump].opcode == policy.indirect;
-            if (part->successors.size() != 1 || code.back().kind != Kind::Branch ||
-                (!policy.trailing && code.back().opcode.value != 0 && code.back().opcode != policy.direct) ||
-                code.back().frame_effect || !code.back().frame_unwind.empty() || code.back().local_program ||
-                code.back().call_probe) return false;
-            const auto next = part->successors.front();
-            if (next.value >= function.blocks.size() || function.blocks[next.value].id != next) return false;
-            part = &function.blocks[next.value];
+            if (end.kind == Kind::ConditionalBranch) {
+                if (!table || part->successors.size() != 2 || part->successors[0] == part->successors[1]) return false;
+                // With an explicit B the preceding test was charged above.
+                if (end.opcode != policy.direct) {
+                    const auto price = policy.prefix_cost(end);
+                    if (!price) return false;
+                    ++words;
+                    cost += *price;
+                }
+            } else if (!ends && (part->successors.size() != 1 || end.kind != Kind::Branch ||
+                                 (!policy.trailing && end.opcode.value != 0 && end.opcode != policy.direct))) {
+                return false;
+            }
+            if (cost > 2ULL * limit) return false;
+            if (ends) return part->successors.size() > 1 && end.exhaustive_targets == table &&
+                             code[jump].opcode == policy.indirect;
+            const auto to = table ? *next[part->id.value] : part->successors.front();
+            part = &function.blocks[to.value];
         }
         return false;
     };
 
-    std::optional<EdgeCounts> odds;
     std::vector<bool> cyclic;
     for (const auto& tail : function.blocks) {
-        if (!remaining) break;
+        if (tail.predecessors.size() < 2) continue;
+        const bool table = !next.empty() && next[tail.id.value].has_value();
+        auto& left = table ? table_remaining : remaining;
         unsigned words = 1;
-        if (!candidate(tail, words)) continue;
-        if (!odds) {
-            // Layout analyses index the block vector by id. Some targets
-            // only renumber sparse blocks when reordering is enabled.
-            for (std::size_t i = 0; i < function.blocks.size(); ++i)
-                if (function.blocks[i].id.value != i) return {};
-            odds = estimated_edge_probabilities(function);
-            cyclic = blocks_on_cycles(function);
-        }
+        if (!left || (!table && !allowance) || !candidate(tail, table, words) || words > left) continue;
+        if (!odds) odds = estimated_edge_probabilities(function);
+        if (cyclic.empty()) cyclic = blocks_on_cycles(function);
         for (const auto pred : tail.predecessors) {
             const auto& from = function.blocks[pred.value];
             // Code that runs once takes a copy only in place of its own jump.
             if (from.cold || (!cyclic[pred.value] && words > 1) || from.instructions.size() <= policy.trailing ||
                 edge_probability(*odds, pred.value, tail.id.value) < branch_certain / 2) continue;
             const auto& jump = from.instructions[from.instructions.size() - 1 - policy.trailing];
-            if (jump.opcode != policy.direct || jump.patch || jump.delay_slot) continue;
+            if (jump.opcode != policy.direct || jump.patch || jump.delay_slot || jump.frame_effect ||
+                !jump.frame_unwind.empty() || !from.edge_programs.empty()) continue;
             const auto* id = std::get_if<machine::BlockOperand>(&jump.operands.front());
             if (!id || id->target != tail.id) continue;
-            if (words > remaining) break;
-            remaining -= words;
-            copies.push_back({pred, tail.id});
+            if (words > left) break;
+            left -= words;
+            copies.push_back({pred, path});
         }
     }
     return copies;
 }
 
-void duplicate_dispatch_paths(machine::Function& function, std::span<const DispatchCopy> sites) {
-    if (sites.empty()) return;
+// Keep the other edge of a test pointing to its original destination.
+static void fall_into_copy(machine::Block& block, machine::BlockId old, machine::BlockId next,
+                           const DispatchPolicy& policy) {
     using Kind = machine::InstructionKind;
-    for (const auto site : sites) {
-        auto& from = function.blocks[site.source.value];
-        auto& tail = function.blocks[site.tail.value];
-        if (tail.predecessors.size() <= 1 ||
-            (from.successors.size() == 2 && from.successors[0] == from.successors[1])) continue;
-        auto& code = from.instructions;
-        const machine::BlockId first{static_cast<std::uint32_t>(function.blocks.size())};
-        if (code.back().kind == Kind::ConditionalBranch) {
+    auto& code = block.instructions;
+    if (code.back().kind == Kind::ConditionalBranch) {
+        if (code.back().opcode == policy.direct) {
             // select_condition ended the block with a conditional and B.
-            // The conditional alone now reaches both successors.
             code.pop_back();
             code.back().kind = Kind::ConditionalBranch;
-            code.back().operands.emplace_back(machine::BlockOperand{first});
-            std::swap(from.successors[0], from.successors[1]);
-        } else {
-            code.back().opcode = {};
-            code.back().operands.front() = machine::BlockOperand{first};
+            code.back().operands.emplace_back(machine::BlockOperand{block.successors.front()});
+            std::swap(block.successors[0], block.successors[1]);
         }
-        from.redirect_successor(tail.id, first);
+        if (block.successors.front() == old) {
+            policy.invert(code.back());
+            std::swap(block.successors[0], block.successors[1]);
+            auto& operands = code.back().operands;
+            std::iter_swap(operands.end() - 2, operands.end() - 1);
+        }
+        code.back().operands.back() = machine::BlockOperand{next};
+    } else {
+        code.back().opcode = {};
+        code.back().operands.front() = machine::BlockOperand{next};
+    }
+    block.redirect_successor(old, next);
+}
+
+void duplicate_dispatch_paths(machine::Function& function, const Subtarget& subtarget,
+                              const CompilerOptions& options, const DispatchPolicy& policy) {
+    const auto sites = dispatch_copies(function, subtarget, options, policy);
+    if (sites.empty()) return;
+    // A source may itself be part of another path. Copy the original
+    // instructions and edge order before changing any of the sources.
+    std::vector<std::pair<machine::BlockId, machine::BlockId>> links;
+    for (const auto& site : sites) {
+        const auto& from = function.blocks[site.source.value];
+        auto& tail = function.blocks[site.path.front().value];
+        if (tail.predecessors.size() <= 1 ||
+            (from.successors.size() == 2 && from.successors[0] == from.successors[1])) continue;
+        links.emplace_back(from.id, machine::BlockId{static_cast<std::uint32_t>(function.blocks.size())});
         std::erase(tail.predecessors, from.id);
         auto at = std::ranges::find(function.layout, from.id);
-        // Keep PHI home changes at their original block boundaries.
-        // An earlier copy may already have made a link a fallthrough.
-        auto part = site.tail;
-        for (;;) {
-            auto& original = function.blocks[part.value];
+        for (std::size_t i = 0; i < site.path.size(); ++i) {
+            auto& original = function.blocks[site.path[i].value];
             original.count.reset();
             machine::Block copy;
             copy.id = {static_cast<std::uint32_t>(function.blocks.size())};
@@ -3302,19 +3369,20 @@ void duplicate_dispatch_paths(machine::Function& function, std::span<const Dispa
             copy.instructions = original.instructions;
             copy.successors = original.successors;
             copy.reachable = true;
+            copy.origins = original.origins;
+            copy.prediction = original.prediction;
             copy.debug_phi_homes = original.debug_phi_homes;
-            const bool more = copy.successors.size() == 1;
-            if (more) {
-                part = copy.successors.front();
-                const machine::BlockId next{copy.id.value + 1};
-                copy.instructions.back().opcode = {};
-                copy.instructions.back().operands.front() = machine::BlockOperand{next};
-                copy.successors.front() = next;
-            }
+            copy.debug_phi_copies = original.debug_phi_copies;
+            if (i + 1 < site.path.size())
+                fall_into_copy(copy, site.path[i + 1], {copy.id.value + 1}, policy);
             at = function.layout.insert(at + 1, copy.id);
             function.blocks.push_back(std::move(copy));
-            if (!more) break;
         }
+    }
+    for (const auto& [from, next] : links) {
+        auto& block = function.blocks[from.value];
+        const auto old = std::get<machine::BlockOperand>(block.instructions.back().operands.front()).target;
+        fall_into_copy(block, old, next, policy);
     }
     for (auto& block : function.blocks) block.predecessors.clear();
     for (const auto& block : function.blocks)

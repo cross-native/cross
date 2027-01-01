@@ -1871,7 +1871,7 @@ void AssemblyEmitter::duplicate_dispatch(machine::Function& function) const {
         }
     };
     const native::DispatchPolicy policy{Opcode::LayoutJump, Opcode::LayoutJumpIndirect, 1, price};
-    for (const auto site : native::dispatch_copies(function, processor(), options_, policy)) {
+    for (const auto& site : native::dispatch_copies(function, processor(), options_, policy)) {
         auto& code = function.blocks[site.source.value].instructions;
         code[code.size() - 2].opcode = Opcode::LayoutDispatch;
     }

@@ -2651,6 +2651,8 @@ cpu "vr4300" {
 | `schedule` | list of target settings | `[]` | no |
 | `per_site_indirect_prediction` | bool | `false` | no |
 | `indirect_miss_cost` | integer | none | no |
+| `switch_dispatch_cost` | integer | `0` | no |
+| `switch_dispatch_growth` | integer | `0` | no |
 | `function_alignment` | integer | the target's | no |
 
 `architecture` names a compiled-in architecture as `cc --print-targets`
@@ -2675,7 +2677,17 @@ With this property enabled, `indirect_miss_cost` (1 to 65535 cycles)
 estimates the penalty of a wrong indirect target. At speed goals the
 compiler limits the cost of copying instructions leading to a computed
 jump to this estimate and `-fthread-jumps-limit`, whichever is lower.
-Omitting the estimate leaves the option as the only per-path limit.
+Omitting the estimate leaves the option as the only per-path limit for
+computed gotos.
+
+On AArch64, `switch_dispatch_cost` limits the issue cost of the path
+leading to a switch table jump, including any conditional branches.
+The cost must also fit twice `-fthread-jumps-limit` and, if set,
+`indirect_miss_cost`. Each copy reserves its instruction count, including
+the jump, against `switch_dispatch_growth` for the function. Both
+properties take values from 0 to 65535. Zero for either disables these
+copies. They require `per_site_indirect_prediction` and a speed goal.
+
 `function_alignment`, a power of two from 1 to 65536, is the alignment
 in bytes that functions compiled for speed get when the entry is the
 `-mtune` CPU; `-falign-functions` overrides it, and size goals keep the

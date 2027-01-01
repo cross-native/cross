@@ -2405,6 +2405,8 @@ cpu "cortex-a53" {
     in_order = true;
     # Estimate recovery with the branch penalty of LLVM's A53 model.
     indirect_miss_cost = 9;
+    switch_dispatch_cost = 7;
+    switch_dispatch_growth = 1024;
     inherits = ["armv8-a", "ext-cortex-a53", "pipeline-cortex-a53", "cost-cortex-a53", "cost-integer-a53",
                 "cost-cross-a53"];
 }
@@ -2458,6 +2460,8 @@ cpu "cortex-a57" {
     architecture = "aarch64";
     # Estimate recovery with the branch penalty of LLVM's A57 model.
     indirect_miss_cost = 14;
+    switch_dispatch_cost = 10;
+    switch_dispatch_growth = 1536;
     inherits = ["armv8-a", "ext-cortex-a57", "pipeline-cortex-a57", "cost-cortex-a57",
                 "cost-cross-a57"];
     # Arm UAN0015, table 4-5.
@@ -3184,6 +3188,8 @@ cpu "generic" {
     instruction "stp/d" { issue = 2; }
     instruction "stp/q" { issue = 3; }
     per_site_indirect_prediction = true;
+    switch_dispatch_cost = 10;
+    switch_dispatch_growth = 1536;
 }
 cpu "generic-armv8-a" {
     architecture = "aarch64";

@@ -194,6 +194,8 @@ public:
     [[nodiscard]] std::optional<unsigned> indirect_miss_cost() const {
         return indirect_miss_cost_;
     }
+    [[nodiscard]] unsigned switch_dispatch_cost() const { return switch_dispatch_cost_; }
+    [[nodiscard]] unsigned switch_dispatch_growth() const { return switch_dispatch_growth_; }
     // The -mtune CPU's function alignment in bytes, if it sets one.
     [[nodiscard]] std::optional<unsigned> function_alignment() const {
         return function_alignment_;
@@ -234,6 +236,8 @@ private:
     bool in_order_{};
     bool per_site_indirect_prediction_{};
     std::optional<unsigned> indirect_miss_cost_;
+    unsigned switch_dispatch_cost_{};
+    unsigned switch_dispatch_growth_{};
     std::optional<unsigned> function_alignment_;
 };
 
