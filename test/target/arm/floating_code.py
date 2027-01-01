@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 cc, assembler, ld, directory = sys.argv[1:]
+startup = Path(__file__).resolve().parents[2] / "backend/native/linux_start.x"
 work = Path(directory)
 work.mkdir(exist_ok=True, parents=True)
 source = Path(__file__).with_suffix(".x")
@@ -38,7 +39,7 @@ for target, cpu, options in (
         ("armv7", "cortex-a9", ("-mabi=aapcs_vfp", "-mthumb")),
         ("armv7", "cortex-a9", ("-mabi=aapcs", "-mtune=cortex-a53"))):
     flags = ("-target", target + "-none-eabi", *options)
-    subprocess.run([assembler, "-target", target + "-none-eabi", source.with_name("start.s"), "-o", work / "start.o"], check=True)
+    subprocess.run([cc, "-target", target + "-none-eabi", "-O2", "-c", startup, "-o", work / "start.o"], check=True)
     for level in ("-O0", "-O1", "-O2", "-O3", "-Os", "-Oz"):
         program = work / "program"
         subprocess.run([cc, *flags, level, "-fcheck-machine-writes", "-c", source, "-o", program.with_suffix(".o")], check=True)

@@ -10,9 +10,9 @@ import subprocess
 import sys
 
 cc, assembler, ld, directory = sys.argv[1:]
+startup = Path(__file__).resolve().parents[2] / "backend/native/linux_start.x"
 work = Path(directory)
 work.mkdir(exist_ok=True, parents=True)
-start = Path(__file__).with_name("start.s")
 qemu = shutil.which("qemu-arm") or shutil.which("qemu-arm-static")
 if not qemu:
     sys.exit(77)
@@ -74,7 +74,7 @@ for arch, cpu, options, floating in (
         ("armv5te", "arm926", (), False), ("armv4t", "arm926", ("-mthumb",), False),
         ("armv7", "cortex-a9", ("-mthumb", "-mabi=aapcs_vfp", "-ffp-contract=off"), True)):
     target = ("-target", arch + "-none-eabi", "-fno-jump-tables")
-    subprocess.run([assembler, *target[:2], start, "-o", work / "start.o"], check=True)
+    subprocess.run([cc, *target[:2], "-O2", "-c", startup, "-o", work / "start.o"], check=True)
     body, calls = steps(floating)
     source = work / f"{arch}.x"
     source.write_text("global volatile u32 seed = 5, sum;\nglobal u32 weights[8] = {1, 2, 3, 5, 7, 11, 13, 17};\n" + SMALL + body +
@@ -107,7 +107,7 @@ for count in range(240, 265, 5):
                       "    default: return x;\n    }\n}\n"
                       f"global i32 test_main() {{ return choose(7) != {result * 17 % (1 << 32)}u32; }}\n")
     target = ("-target", "armv5te-none-eabi")
-    subprocess.run([assembler, *target, start, "-o", work / "start.o"], check=True)
+    subprocess.run([cc, *target, "-O2", "-c", startup, "-o", work / "start.o"], check=True)
     subprocess.run([cc, *target, "-O2", "-fcheck-machine-writes", "-c", source, "-o", work / "table.o"], check=True)
     subprocess.run([ld, work / "start.o", work / "table.o", "-o", work / "app"], check=True)
     subprocess.run([qemu, "-cpu", "arm926", work / "app"], check=True, timeout=60)

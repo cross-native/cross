@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 cc, assembler, ld, directory = sys.argv[1:]
+startup = Path(__file__).resolve().parents[2] / "backend/native/linux_start.x"
 work = Path(directory)
 work.mkdir(exist_ok=True, parents=True)
 qemu = shutil.which("qemu-arm") or shutil.which("qemu-arm-static")
@@ -172,7 +173,7 @@ for target, cpu, arch, abi, fp in [
     (work / "peer.c").write_text("typedef unsigned u32; typedef unsigned long long u64;\n"
                                  "typedef float f32; typedef double f64;\n" + peer_c)
     (work / "peer.x").write_text(peer_x)
-    run(assembler, *opts[:2], Path(__file__).with_name("start.s"), "-o", work / "start.o")
+    run(cc, *opts[:2], "-O2", "-c", startup, "-o", work / "start.o")
     for compiler in compilers:
         clang = ["--target=arm-none-eabi"] if compiler == "clang" else []
         # Clang uses the core-register convention for vector arguments
@@ -194,8 +195,7 @@ for target, cpu, arch, abi, fp in [
 # Hard-float calling conventions still use d registers for doubles on
 # FPv4-SP. The integer comes first to catch a hidden result pointer.
 opts = ["-target", "thumbv7em-none-eabihf"]
-(work / "start.s").write_text(".thumb\n.global _start\n.thumb_func\n_start: bl check\nmovs r7,#1\nsvc #0\n")
-run(assembler, *opts, work / "start.s", "-o", work / "start.o")
+run(cc, *opts, "-O2", "-DTEST_MAIN=check", "-c", startup, "-o", work / "start.o")
 shared = """
 struct Quad { f32 x, y, z, w; };
 """
@@ -224,8 +224,7 @@ for compiler in compilers:
 
 for target, cpu in (("thumbv7m-none-eabi", "cortex-m3"), ("thumbv7em-none-eabihf", "cortex-m4")):
     opts = ["-target", target]
-    (work / "start.s").write_text(".thumb\n.global _start\n.thumb_func\n_start: bl test_main\nmovs r7,#1\nsvc #0\n")
-    run(assembler, *opts, work / "start.s", "-o", work / "start.o")
+    run(cc, *opts, "-O2", "-c", startup, "-o", work / "start.o")
     for level in ("-O2", "-Os"):
         run(cc, *opts, level, "-fcheck-machine-writes", "-c", Path(__file__).with_name("m_dispatch.x"),
             "-o", work / "x.o")

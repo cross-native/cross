@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 cc, assembler, ld, directory = sys.argv[1:]
+startup = Path(__file__).resolve().parents[2] / "backend/native/linux_start.x"
 work = Path(directory)
 work.mkdir(exist_ok=True, parents=True)
 source = Path(__file__).parent
@@ -22,11 +23,7 @@ def run(*args):
 
 def check(arch, cpu, thumb, flags, enabled):
     target = ("-target", arch + "-none-eabi")
-    start = source / "start.s"
-    if arch.startswith("thumb"):
-        start = work / "start.s"
-        start.write_text(".thumb\n.global _start\n.thumb_func\n_start: bl test_main\nmovs r7,#1\nsvc #0\n")
-    run(assembler, *target, start, "-o", work / "start.o")
+    run(cc, *target, "-O2", "-c", startup, "-o", work / "start.o")
     obj = work / "test.o"
     run(cc, *target, *thumb, *flags, "-O2", "-fcheck-machine-writes", "-save-temps",
         "-c", source / "unaligned.x", "-o", obj)

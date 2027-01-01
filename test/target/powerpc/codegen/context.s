@@ -2,13 +2,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
         .text
-        .globl _start
-_start:
-        stwu %r1,-16(%r1)
-        bl test
-        li %r0,1
-        sc
-
 # Integer-only setjmp for the scheduling test. Save the caller's stack,
 # link and nonvolatile GPRs so the second return takes the same path.
         .globl save_context

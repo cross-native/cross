@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 cc, assembler, ld, directory = sys.argv[1:]
+startup = Path(__file__).resolve().parents[2] / "backend/native/linux_start.x"
 work = Path(directory)
 work.mkdir(exist_ok=True, parents=True)
 source = Path(__file__).parent
@@ -23,7 +24,7 @@ def run(*args):
 
 def check(target, cpu, path, level, extra=()):
     opts = ("-target", target + "-none-eabi")
-    run(assembler, *opts, source / "start.s", "-o", work / "start.o")
+    run(cc, *opts, "-O2", "-c", startup, "-o", work / "start.o")
     for debug in (False, True):
         stem = work / ("debug" if debug else "plain")
         run(cc, *opts, level, "-fcheck-machine-writes", *extra, *(["-g"] if debug else []),

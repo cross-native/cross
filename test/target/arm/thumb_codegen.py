@@ -10,6 +10,7 @@ import subprocess
 import sys
 
 cc, assembler, ld, directory = sys.argv[1:]
+startup = Path(__file__).resolve().parents[2] / "backend/native/linux_start.x"
 work = Path(directory)
 work.mkdir(exist_ok=True, parents=True)
 source = Path(__file__).parent
@@ -24,7 +25,7 @@ def run(*args):
 
 target = ("-target", "armv7-none-eabi")
 start = work / "start.o"
-run(assembler, *target, source / "start.s", "-o", start)
+run(cc, *target, "-O2", "-c", startup, "-o", start)
 
 
 def execute(obj):

@@ -10,6 +10,7 @@ import subprocess
 import sys
 
 cc, assembler, ld, directory = sys.argv[1:]
+startup = Path(__file__).resolve().parents[2] / "backend/native/linux_start.x"
 work = Path(directory)
 work.mkdir(exist_ok=True, parents=True)
 source = Path(__file__).parent
@@ -83,7 +84,7 @@ large.write_text("global volatile u32 sum; [[noinline]] global void far(u32 coun
                  f"return sum != {2 * sum(numbers) % (1 << 32)}u32; }}\n")
 for arch, cpu in (("armv4t", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11mpcore")):
     target = ("-target", arch + "-none-eabi")
-    run(assembler, *target, source / "start.s", "-o", work / "start.o")
+    run(cc, *target, "-O2", "-c", startup, "-o", work / "start.o")
     for level in ("-O0", "-O2", "-Os"):
         for name in ("thumb1", "integer", "division", "products", "thumb_narrow"):
             check(source / (name + ".x"), level, "-ffunction-sections")
@@ -161,8 +162,7 @@ for arch, cpu in (("armv4t", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11
 # extrema of the signed upper halves and carry from both cross products.
 arch, cpu = "armv6-m", "cortex-m0"
 target = ("-target", "thumbv6m-none-eabi")
-(work / "start.s").write_text(".thumb\n.global _start\n.thumb_func\n_start: bl test_main\nmovs r7,#1\nsvc #0\n")
-run(assembler, *target, work / "start.s", "-o", work / "start.o")
+run(cc, *target, "-O2", "-c", startup, "-o", work / "start.o")
 indexed()
 streams()
 values = [-2147483648, -2147418113, -65537, -1, 0, 65535, 65536, 2147483647]

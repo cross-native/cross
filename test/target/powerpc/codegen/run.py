@@ -34,7 +34,20 @@ if dump := shutil.which("llvm-dwarfdump"):
         offsets = re.findall(r"DW_OP_fbreg (-?\d+)", die)
         assert offsets and all(int(offset) % 4 == low for offset in offsets), (name, offsets)
 
-run(assembler, *target, root / "start.s", "-o", work / "start.o")
+startup = root.parents[2] / "backend/native/linux_start.x"
+run(cc, *target, f"-mabi={abi}", "-O2", "-DTEST_MAIN=test", "-c", startup, "-o", work / "start.o")
+run(assembler, *target, root / "context.s", "-o", work / "context.o")
+
+# A few cases need an independent assembly caller to check register contents.
+start = """.text
+.globl _start
+_start:
+    stwu 1,-16(1)
+    bl test
+    li 0,1
+    sc
+"""
+
 for cpu, tune in (("espresso", "750"), ("broadway", "espresso")):
     for level in ("O0", "O2"):
         text = subprocess.check_output([cc, *target, f"-mabi={abi}", f"-march={cpu}", f"-mtune={tune}",
@@ -151,11 +164,9 @@ if abi == "x":
         assert 0 <= strict[name].find("mffs ") < strict[name].find("mtfsb0 ") < strict[name].find("mtfsf ")
 
     tests = root.parents[2]
-    start = (root / "start.s").read_text()
     for name, entry, expected in (("int128_shifts", "int128_shifts_entry", 1),
                                   ("conversion/int128_float", "int128_float_entry", 180)):
-        (work / "wide.s").write_text(start.replace("bl test", f"bl {entry}"))
-        run(assembler, *target, work / "wide.s", "-o", work / "wide-start.o")
+        run(cc, *target, "-mabi=x", "-O2", "-DTEST_MAIN=" + entry, "-c", startup, "-o", work / "wide-start.o")
         for level in ("O0", "O2", "Os"):
             run(cc, *target, "-mabi=x", f"-{level}", "-fcheck-machine-writes", "-c",
                 tests / "backend/native" / f"{name}.x", "-o", work / "wide.o")
@@ -182,7 +193,6 @@ if abi == "x":
 else:
     # Independent caller. r3 points to the result, r4 and r5 to the
     # copies. A carry into the third word also checks memory order.
-    start = (root / "start.s").read_text()
     (work / "wide.s").write_text(start.replace("bl test", """stwu 1,-80(1)
         addi 3,1,16
         addi 4,1,32
@@ -253,7 +263,8 @@ for source in sorted(root.glob("*.x")):
         unit = program.with_suffix(".o")
         run(cc, *target, f"-mabi={abi}", f"-{level}", "-fcheck-machine-writes", "-g",
             *(f"-ffixed-r{n}" for n in fixed), "-c", source, "-o", unit)
-        run(ld, work / "start.o", unit, "-o", program)
+        helpers = [work / "context.o"] if source.name == "scheduling.x" else []
+        run(ld, work / "start.o", *helpers, unit, "-o", program)
         if qemu:
             status = subprocess.run([qemu, "-cpu", "750", program], timeout=15).returncode
             if status:
