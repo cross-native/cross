@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Word 24 is the number of eight-sample blocks (1 to 16).
+#ifndef RESAMPLE
 #define BUILTINS
+#endif
 #define BLOCKS
 #include "rsp_sound.x"
 
@@ -19,16 +21,22 @@ global void run() {
         DOT(x2,y2,z2) DOT(x3,y3,z3)
     }
     // Drain the previous four dots under the next two pairs of loads.
-    if (--n) do {
-        V x0,x1,x2,x3,y0,y1,y2,y3;
-        GET(x0,y0) GET(x1,y1)
-        PUT(0,z0) PUT(2,z1)
-        DOT(x0,y0,z0)
-        GET(x2,y2) GET(x3,y3)
-        PUT(4,z2) PUT(6,z3)
-        DOT(x1,y1,z1) DOT(x2,y2,z2) DOT(x3,y3,z3)
-        dst+=8;
-    } while (--n);
+    // Test the number of later iterations before decrementing it.
+    if (n>1) {
+        n-=2;
+        do {
+            V x0,x1,x2,x3,y0,y1,y2,y3;
+            GET(x0,y0) GET(x1,y1)
+            PUT(0,z0) PUT(2,z1)
+            DOT(x0,y0,z0)
+            GET(x2,y2) GET(x3,y3)
+            PUT(4,z2) PUT(6,z3)
+            DOT(x1,y1,z1) DOT(x2,y2,z2) DOT(x3,y3,z3)
+            dst+=8;
+            if (n==0) break;
+            --n;
+        } while (1);
+    }
     PUT(0,z0) PUT(2,z1) PUT(4,z2) PUT(6,z3)
     control[0]=pos;
     $::_break();
@@ -73,9 +81,9 @@ global void run() {
         n=(n-1)>>1;
         if (n) {
             V next=*src++;
+            --n;
             do {
-                // The last lookahead reads one unused vector in DMEM.
-                V odd=src[0], even=src[1];
+                V odd=src[0];
                 $::_vadd(history,prediction,residual,0);
                 residual=next;
                 PREDICT_ONE
@@ -84,9 +92,12 @@ global void run() {
                 residual=odd;
                 PREDICT_ONE
                 *dst++=history;
-                next=even;
+                // The last lookahead reads one unused vector in DMEM.
+                next=src[1];
                 src+=2;
-            } while (--n);
+                if (n==0) break;
+                --n;
+            } while (1);
         }
         $::_vadd(history,prediction,residual,0);
         *dst=history;
@@ -115,15 +126,21 @@ global void run() {
     // Carry the scaled contributions across the branch. The next
     // bus loads can issue during the current saturating adds.
     MUL
-    if (--n) do {
-        x=*src++;
-        ADD
-        V e=dst[4], f=dst[5], g=dst[6], h=dst[7];
-        SAVE_BUS
-        MUL
-        a=e; b=f; c=g; d=h;
-        dst+=4;
-    } while (--n);
+    if (n>1) {
+        // The write pointer counts blocks up to the penultimate one.
+        V *end=dst+4*(n-2);
+        do {
+            x=*src++;
+            ADD
+            V e=dst[4], f=dst[5], g=dst[6], h=dst[7];
+            SAVE_BUS
+            MUL
+            a=e; b=f; c=g; d=h;
+            if (dst==end) break;
+            dst+=4;
+        } while (1);
+        dst=end+4;
+    }
     ADD
     SAVE_BUS
     *(V *)272=gain;

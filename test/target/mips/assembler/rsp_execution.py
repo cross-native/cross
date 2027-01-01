@@ -30,7 +30,7 @@ def build(source, allow_frame=False, defines=(), data_limit=0):
     assert images[0] == images[1], source
     assert 0 < len(images[0][0]) <= 4096 and len(images[0][1]) <= data_limit
     if defines:
-        run(cc, *flags, '-S', source, '-o', 'sound.s')
+        run(cc, *flags, '-S', '-fasm-clocks', source, '-o', 'sound.s')
         return Path('sound.s').read_text()
 
 
@@ -322,6 +322,11 @@ if mode == 'execute':
 for kernel in ('RESAMPLE', 'PREDICT', 'MIX'):
     asm = build(here / 'rsp_blocks.x', defines=['-D' + kernel], data_limit=16)
     assert '\tmfc2\t' not in asm and '\tmtc2\t' not in asm
+    # The first issue after a taken branch waits only for the branch.
+    # Count down by one iteration or up by the size of the four buses.
+    assert re.search(r'# clock 2 (?:pair 1 )?wait 1 branch$', asm, re.M), kernel
+    step = '64' if kernel == 'MIX' else '-1'
+    assert re.search(r'\tbne\t(\$\w+),.*\n\taddiu\t\1,\1,' + step + r'\s', asm), kernel
     if mode == 'execute':
         rng = random.Random(0x6405)
         pool = Path('dmem').read_bytes()
