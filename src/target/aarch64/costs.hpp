@@ -91,7 +91,7 @@ inline std::vector<InstructionCostId> integer_operation_instructions(
     case CostedIntegerOperation::Divide: {
         // Some tunes refine the mnemonic price by register width.
         const auto divide = query.is_signed ? I::Sdiv : I::Udiv;
-        if (query.native_only || !subtarget.has_instruction(divide)) return {divide};
+        if (!subtarget.has_instruction(divide)) return {divide};
         const auto name = query.is_signed ? (query.bits == 32 ? "sdiv/w" : "sdiv/x")
                                           : (query.bits == 32 ? "udiv/w" : "udiv/x");
         const auto form = find_instruction_cost(subtarget.target(), name);

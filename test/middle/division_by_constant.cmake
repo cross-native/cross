@@ -42,6 +42,19 @@ function(expect mode function terminator pattern present)
     endif()
 endfunction()
 
+if(TEST_ARCH STREQUAL "arm")
+    # Without a divide instruction the alternative is a loop over the bits.
+    foreach(cpu "armv7-unknown-linux-gnueabihf;-march=cortex-a8" "armv6k-none-eabi" "armv4t-none-eabi;-mthumb"
+                "thumbv6m-none-eabi")
+        compile("${cpu}" -target ${cpu} -O2)
+        foreach(function quotient_508 quotient_609 remainder_613)
+            expect("${cpu}" ${function} ".size" "\t([su]mull|muls) " TRUE)
+            expect("${cpu}" ${function} ".size" "\tb(cc|cs|ne|eq|hi|ls|ge|lt) " FALSE)
+        endforeach()
+    endforeach()
+    return()
+endif()
+
 if(TEST_ARCH STREQUAL "mips")
     set(r3000 -target mips-unknown-elf -march=r3000 -mabi=o32)
     compile(r3000-O2 ${r3000} -O2)

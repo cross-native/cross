@@ -1078,7 +1078,7 @@ bool fold_divisibility(ManagedFunction& function, const hir::Module& module,
     const auto price = (*mul + *rotate + (bias != 0)) * 100U +
         (materialize(inverse) + (bias ? materialize(bias) : 0) + materialize(limit)) * weight;
     const IntegerOperationCostQuery query{bits, sign};
-    if (const auto divide = subtarget.integer_operation_cost(O::Divide, query);
+    if (const auto divide = subtarget.integer_operation_cost(O::Divide, {bits, sign, {}, true});
         divide && price >= *divide * 100U + materialize(divisor) * weight) return false;
     const auto high = subtarget.integer_operation_cost(O::MultiplyHigh, query);
     const ConstantDivision division{x, UInt128{divisor}, bits,
@@ -1155,8 +1155,8 @@ bool profitable_division_sequence(const DivisionSequence& sequence,
     }
     const IntegerOperationCostQuery query{division.bits, division.is_signed};
     // A width without a divide instruction is a software loop.
-    const auto divide =
-        subtarget.integer_operation_cost(CostedIntegerOperation::Divide, query);
+    const auto divide = subtarget.integer_operation_cost(
+        CostedIntegerOperation::Divide, {division.bits, division.is_signed, {}, true});
     if (!divide) return true;
     const auto multiply = subtarget.integer_operation_cost(
         CostedIntegerOperation::MultiplyHigh, query);

@@ -12580,7 +12580,7 @@ if(BUILD_TESTING)
     set_tests_properties(cross_optimization_flags PROPERTIES
         LABELS "check.compile;arch.x86_64;middle;feature.optimization")
     cross_target_tests(cross_division_by_constant_codegen "${CMAKE_SOURCE_DIR}/test/middle/division_by_constant.cmake"
-        ARCHS x86_64 mips
+        ARCHS x86_64 mips arm
         LABELS check.compile middle backend.native feature.optimization
         ARGS -DCC=$<TARGET_FILE:cross_cc> -DSOURCE=${CMAKE_SOURCE_DIR}/test/middle/division_by_constant.x)
     foreach(division_mode O0 O2 O3 Os O0-enabled O2-disabled)
