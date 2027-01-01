@@ -125,8 +125,12 @@ def profile(name, *counts):
 
 
 assert profile("capture", inputs / "probe_map.pcs") == replay(rows, fingerprints=True)
-link("stripped", "--strip-all", object_name="capture")
-assert dump("stripped") == rows
+assert ".debug_info" in sections("capture")
+for name, option in [("stripped", "--strip-all"), ("no-debug", "--strip-debug")]:
+    link(name, option, object_name="capture")
+    assert dump(name) == rows
+    assert ".debug_info" not in sections(name)
+    assert (".symtab" in sections(name)) == (option == "--strip-debug")
 
 run(ld, "-m", "elf32btsmip", "-r", "capture.o", "-o", "partial.o")
 link("partial")

@@ -1497,8 +1497,8 @@ absolute symbols unless named as entry or required by `-u` or `EXTERN`.
 | `--gc-keep-exported` | Keep the sections that define global symbols of default or protected visibility. |
 | `--print-gc-sections` | List sections removed by garbage collection. |
 | `--eh-frame-hdr`, `--no-eh-frame-hdr` | Write, or do not write (the default), an `.eh_frame_hdr` search table and its `PT_GNU_EH_FRAME` header. |
-| `-s`, `--strip-all` | Omit the final symbol table and debug sections. |
-| `-S`, `--strip-debug` | Omit debug sections and keep symbols. |
+| `-s`, `--strip-all` | Omit the final symbol table and debug sections. Keep sample probe maps. |
+| `-S`, `--strip-debug` | Omit debug sections and keep symbols and sample probe maps. |
 | `-z dead-reloc-in-nonalloc=GLOB=VALUE` | Replace [removed addresses](#debugging-data-of-removed-code) in matching nonallocated inputs with the low bytes of a nonnegative integer. Last match wins. |
 | `-z max-page-size=SIZE` | The alignment of loadable segments in the file: by default 4 KiB on x86-64 and ARM, 64 KiB on AArch64 and PowerPC, and on MIPS 64 KiB for ELF64, the `ts` emulations and `trad` formats, otherwise 4 KiB. |
 
