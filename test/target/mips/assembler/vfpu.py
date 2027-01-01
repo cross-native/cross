@@ -4,6 +4,7 @@
 from pathlib import Path
 import re
 import shutil
+import struct
 
 from units import assemble, compile_unit, run, words
 
@@ -16,6 +17,27 @@ actual = assemble(fixture, *flags)
 assert len(actual) == len(cases)
 for (instruction, _), want, got in zip(cases, expected, actual):
     assert want == got, (instruction, hex(want), hex(got))
+
+# PSPDEV gas 2.37 lacks vc2i.s and puts the seed of vrnds.s in VS.
+# Armips and the PSP interpreter use VD for the seed.
+other = ('vrnds.s', 'vc2i.s')
+if gnu := shutil.which('psp-as'):
+    reference = re.sub(r'^(vcst\.\w \w+),9', r'\1,VFPU_PI', fixture, flags=re.M)
+    reference = reference.replace('vuc2i.s ', 'vuc2ifs.s ')
+    for op in other:
+        reference = re.sub('^' + re.escape(op) + ' .*', 'nop', reference, flags=re.M)
+    Path('psp.s').write_text(reference)
+    run(gnu, '-march=allegrex', '-EL', '-32', 'psp.s', '-o', 'psp.o')
+    ref = words('psp.o')
+    for i, (instruction, _) in enumerate(cases):
+        if not instruction.startswith(other):
+            assert actual[i] == ref[i], (instruction, hex(actual[i]), hex(ref[i]))
+if armips := shutil.which('armips'):
+    rest = [(insn, actual[i]) for i, (insn, _) in enumerate(cases) if insn.startswith(other)]
+    Path('rest.psp').write_text('.psp\n.create "rest.bin",0\n' +
+                                ''.join(insn + '\n' for insn, _ in rest) + '.close\n')
+    run(armips, 'rest.psp')
+    assert Path('rest.bin').read_bytes() == b''.join(struct.pack('<I', w) for _, w in rest)
 
 # Exercise all the non-branch forms in one managed function.
 calls = []
@@ -71,6 +93,7 @@ assert assemble('vrot.q C000,S000,[s,s,c,s]', *flags) == (0xf3aa8080,)
 assert assemble('vadd.q C000,C010,C020', profile, reject=True)
 assert compile_unit('global void f() { $::_vnop(); }', profile, reject=True)
 for bad in ('vadd.q C001,C010,C020', 'vadd.p C001,C010,C020', 'vone.t R320',
+            'vhtfm4.q R001,M200,R412', 'vhtfm2.p C012,M200,S413',
             'vone.s S800', 'vone.q S000', 'vmidt.q M010', 'lv.q C000,4($4)',
             'sv.s S000,2($4)', 'vcmp.s BAD,S000', 'vpfxs [q,y,z,w]',
             'vrot.q C000,S000,[s,c,s,0]', 'vrot.q C000,S000,[s,-s,c,s]'):

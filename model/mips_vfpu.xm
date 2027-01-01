@@ -2819,7 +2819,7 @@ instruction "vtfm2.p" {
 instruction "vhtfm2.p" {
     architecture = "mips";
     features = ["vfpu"];
-    operands = ["d:vp", "s:vmp", "t:vs"];
+    operands = ["d:vp", "s:vmp", "t:vp"];
     encoding = "111100001 t:7 0 s:7 0 d:7";
     reads = ["vfpu"];
     writes = ["vfpu"];
@@ -2915,7 +2915,7 @@ instruction "vtfm3.t" {
 instruction "vhtfm3.t" {
     architecture = "mips";
     features = ["vfpu"];
-    operands = ["d:vt", "s:vmt", "t:vp"];
+    operands = ["d:vt", "s:vmt", "t:vt"];
     encoding = "111100010 t:7 0 s:7 1 d:7";
     reads = ["vfpu"];
     writes = ["vfpu"];
@@ -3011,7 +3011,7 @@ instruction "vtfm4.q" {
 instruction "vhtfm4.q" {
     architecture = "mips";
     features = ["vfpu"];
-    operands = ["d:vq", "s:vmq", "t:vt"];
+    operands = ["d:vq", "s:vmq", "t:vq"];
     encoding = "111100011 t:7 1 s:7 0 d:7";
     reads = ["vfpu"];
     writes = ["vfpu"];

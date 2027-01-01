@@ -254,7 +254,7 @@ vmidt.p M000                       # f3830080
 vmzero.p M000                      # f3860080
 vmone.p M000                       # f3870080
 vtfm2.p C012,M200,C412             # f0d108c1
-vhtfm2.p C012,M200,S413            # f0f10841
+vhtfm2.p C012,M200,R421            # f0f10841
 vmmul.t M000,M200,E400             # f030a800
 vmscl.t M000,M200,S413             # f2718800
 vmmov.t M000,M200                  # f3808800
@@ -262,7 +262,7 @@ vmidt.t M000                       # f3838000
 vmzero.t M000                      # f3868000
 vmone.t M000                       # f3878000
 vtfm3.t R012,M200,R412             # f1728862
-vhtfm3.t R012,M200,C412            # f15108e2
+vhtfm3.t R012,M200,C411            # f15108e2
 vmmul.q M000,M200,E400             # f030a880
 vmscl.q M000,M200,S413             # f2718880
 vmmov.q M000,M200                  # f3808880
@@ -270,7 +270,7 @@ vmidt.q M000                       # f3838080
 vmzero.q M000                      # f3868080
 vmone.q M000                       # f3878080
 vtfm4.q R001,M200,R401             # f1b188a1
-vhtfm4.q R001,M200,R412            # f1f28821
+vhtfm4.q R001,M200,R402            # f1b28821
 vpfxs [x,-y,z,1]                   # dc028064
 vpfxt [x,-y,z,1]                   # dd028064
 vpfxd [m,0:1,m,-1:1]               # de0005c4

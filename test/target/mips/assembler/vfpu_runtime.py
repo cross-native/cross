@@ -76,4 +76,6 @@ for ext in ('prx', 'pbp'):
                             capture_output=True, timeout=20)
     log = (result.stdout + result.stderr).decode(errors='replace')
     Path(ext + '.log').write_text(log)
-    assert result.returncode == 0 and re.search(r'sceKernel\]?: ([^ \n]+ )?sceKernelExitGame', log), log[-1500:]
+    # PPSSPPHeadless may print only the severity and message.
+    exit_call = r'(?:^I |sceKernel\]?: (?:[^ \n]+ )?)sceKernelExitGame\b'
+    assert result.returncode == 0 and re.search(exit_call, log, re.M), log[-1500:]

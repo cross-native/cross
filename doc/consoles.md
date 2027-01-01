@@ -305,6 +305,9 @@ matrix x, column y, row z. `C` runs down a column and `R` along a row.
 at 0 or 2, a triple at 0 or 1, a quad at 0. For example, `C010` and
 `R000` share `S010`. Keep destinations disjoint from inputs of
 transforms, matrix multiplication, cross products and quaternion products.
+For a homogeneous transform name the full input vector. For example,
+`vhtfm4.q C000,M100,C200` uses the first three lanes of the quad
+`C200` and supplies 1 for the last lane.
 
 ```text
 lv.q    C000,0($4)
