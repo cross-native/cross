@@ -6,6 +6,7 @@
 
 namespace cross::riscv {
 
+inline constexpr unsigned em_riscv = 243;
 inline constexpr unsigned attributes_type = 0x70000003;
 enum Reloc : std::uint32_t {
     None, Abs32, Abs64, Relative, Copy, JumpSlot, DtpMod32, DtpMod64,

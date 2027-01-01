@@ -55,7 +55,7 @@ public:
             auto& bytes = input.data;
             Offset start = 0, out = 0;
             auto copy = [&](Offset end) {
-                if (start != out) std::move(bytes.begin()+start, bytes.begin()+end, bytes.begin()+out);
+                if (start != out) std::move(bytes.data() + start, bytes.data() + end, bytes.data() + out);
                 out += end - start;
             };
             for (auto& cut : next.cuts) {
@@ -129,7 +129,7 @@ public:
             }
         }
         for (auto& [source, index, dest, addend] : references)
-            source->relocations[index].addend = dest->previous.at(addend);
+            source->relocations[index].addend = static_cast<std::int64_t>(dest->previous.at(addend));
         return changed;
     }
 private:

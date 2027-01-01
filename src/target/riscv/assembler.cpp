@@ -192,7 +192,7 @@ public:
         for (auto& token : prefix->feature_spelling) add(token);
     }
 
-    ObjectInfo object() const override { return {wide, false, 243, true}; }
+    ObjectInfo object() const override { return {wide, false, em_riscv, true}; }
     std::uint32_t elf_flags() const override { return flags; }
     FrameFacts frame_facts() const override {
         FrameFacts facts;
@@ -231,7 +231,7 @@ public:
         if (k == fixup::cfa6) return {Set6, Sub6};
         if (k.value > 8 || !std::has_single_bit(k.value)) return {};
         const auto shift = std::countr_zero(k.value);
-        return {unsigned(Add8 + shift), unsigned(Sub8 + shift)};
+        return {Add8 + static_cast<unsigned>(shift), Sub8 + static_cast<unsigned>(shift)};
     }
     FixupInfo fixup_info(FixupKind k) const override {
         const auto t = k.value - FixupKind::target_base;
@@ -559,7 +559,7 @@ std::optional<Encoding> RiscV::encode(Assembler& as, const ModelInstruction& for
             const auto size = ((list - 3 + (list == 15)) * (wide ? 8 : 4) + 15) & ~15;
             const auto amount = form.mnemonic == "cm.push" ? -std::uint64_t(*adjust) : std::uint64_t(*adjust);
             if (amount % 16 || amount < std::uint64_t(size) || amount > std::uint64_t(size + 48)) return {};
-            a.value = (amount - size) / 16;
+            a.value = static_cast<std::int64_t>((amount - static_cast<std::uint64_t>(size)) / 16);
         } else if (!operand(as, form.mnemonic, spec, args[i], a)) return {};
         if (a.relocation) {
             result.relocation = a.relocation;
@@ -682,7 +682,7 @@ void RiscV::emit(Assembler& as, Encoding e) {
 void RiscV::li(Assembler& as, const std::string& rd, std::int64_t value) {
     if (!wide) value = std::int32_t(value);
     const auto low = ((value & 4095) ^ 2048) - 2048;
-    const auto rest = std::uint64_t(value) - low;
+    const auto rest = std::uint64_t(value) - static_cast<std::uint64_t>(low);
     if (fits(value,32)) {
         if (rest) assemble_line(as,"lui",{rd,std::to_string((rest >> 12) & 0xfffff)});
         if (low || !rest)

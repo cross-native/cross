@@ -2264,6 +2264,8 @@ void print_as_help() {
   -target TRIPLE        select a compiled-in target
   -mprofile=NAME        select a model profile
   -march=CPU, -mipsN    select the CPU or ISA level
+  -m[no-]relax          mark RISC-V sequences that the linker may shorten
+                        (the default)
   -mabi=NAME            select a registered target ABI (32, 64, eabi, ...)
   -g, --gdwarf-2        generate DWARF line information for assembly source
   --traditional-format  use the native embedded MIPS ELF32 layout

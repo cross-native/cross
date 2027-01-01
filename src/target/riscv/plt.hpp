@@ -34,7 +34,7 @@ inline bool plt(std::span<std::uint8_t> code, std::uint64_t pc, std::uint64_t sl
         emit(0xfd430313);                                // addi t1,t1,-44
         emit(lo | 0x38293);                              // addi t0,t2,lo
         emit(wide ? 0x135313 : 0x235313);                // srli t1,t1,1/2
-        emit(load | (5 << 15) | (5 << 7) | ((wide ? 8 : 4) << 20));
+        emit(load | (5 << 15) | (5 << 7) | ((wide ? 8U : 4U) << 20));
         emit(0xe0067);                                   // jr t3
     } else {
         emit(hi | 0xe17);                                // auipc t3

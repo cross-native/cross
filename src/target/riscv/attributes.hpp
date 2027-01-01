@@ -71,7 +71,7 @@ struct Attributes {
                 const auto end = std::ranges::find(bytes, 0);
                 if (end == bytes.end()) return false;
                 strings[tag].assign(bytes.begin(), end);
-                bytes = bytes.subspan(end - bytes.begin() + 1);
+                bytes = bytes.subspan(static_cast<std::size_t>(end - bytes.begin()) + 1);
             } else if (!leb(integers[tag])) return false;
         }
         return true;

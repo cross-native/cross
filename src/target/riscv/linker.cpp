@@ -39,7 +39,8 @@ bool got_type(unsigned r) {
 
 std::uint64_t value_of(const RelocationContext& c, const Rel& rel) {
     const auto s = c.symbol(rel.symbol.value);
-    return s.merge ? c.merged(*s.merge, rel.addend) : s.value + rel.addend;
+    const auto addend = static_cast<std::uint64_t>(rel.addend);
+    return s.merge ? c.merged(*s.merge, addend) : s.value + addend;
 }
 
 class RiscVLinker final : public Target {
@@ -80,7 +81,7 @@ class RiscVLinker final : public Target {
             c.error(rel.offset,"missing RISC-V GOT entry");
             return 0;
         }
-        return got->output->address + got->offset + slot->second.offset + rel.addend;
+        return got->output->address + got->offset + slot->second.offset + static_cast<std::uint64_t>(rel.addend);
     }
 public:
     explicit RiscVLinker(bool elf64) : wide(elf64), width(wide ? 8 : 4) {}
@@ -144,7 +145,7 @@ public:
                 const auto rd = (read(s->data,r.offset) >> 7) & 31;
                 if (rd != 1 && (r.type == Jal || rd != 6)) continue;
                 const auto v = c->symbol(r.symbol.value);
-                if (v.undefined || v.removed || reachable(r.type,std::int64_t(v.value+r.addend-c->place(r.offset))))
+                if (v.undefined || v.removed || reachable(r.type,std::int64_t(v.value + static_cast<std::uint64_t>(r.addend) - c->place(r.offset))))
                     continue;
                 const auto offset = unsigned(stub->veneers.size()) * (wide ? 24 : 8);
                 stub->veneers.try_emplace(destination(*s,r),Stub::Entry{s,r,offset});
@@ -346,7 +347,7 @@ bool RiscVLinker::relax_sections(std::span<OutputSection* const> outputs,
             const auto s = c.symbol(r.symbol.value);
             if (s.undefined || s.removed || s.unplaced || s.merge ||
                 state.interior_entry(off, r.type == TpHi ? 12 : 8)) continue;
-            const auto value = s.value + r.addend;
+            const auto value = s.value + static_cast<std::uint64_t>(r.addend);
             const auto high = read(bytes,off);
             if (r.type == Call || r.type == CallPlt) {
                 const auto delta = std::int64_t(value - c.place(state.previous.at(off)));
@@ -394,7 +395,7 @@ bool RiscVLinker::relax_sections(std::span<OutputSection* const> outputs,
                     read(bytes,off+4) != (0x400033 | (rd<<15) | (rd<<7))) continue;
                 add.type = None;
             }
-            put(bytes,low.offset,(word & ~(31U<<15)) | ((zero ? 0 : tp ? 4 : 3) << 15));
+            put(bytes,low.offset,(word & ~(31U<<15)) | ((zero ? 0U : tp ? 4U : 3U) << 15));
             low.type = zero ? LoI : tp ? TpI : GpI;
             low.symbol = r.symbol;
             low.addend = r.addend;
@@ -486,7 +487,7 @@ void RiscVLinker::relocate(const RelocationContext& c, Bytes bytes) const {
                 put(bytes,off,0x13);
                 continue;
             }
-            value = target(c,*anchor->second) - symbol.value + r.addend;
+            value = target(c,*anchor->second) - symbol.value + static_cast<std::uint64_t>(r.addend);
         } else if ((t >= Branch && t <= PcHi) || t == CBranch || t == CJump || t == GotPc32 || t == Pc32 || t == Plt32 || t == DescHi) {
             c.pc_relative(off);
             value -= pc;

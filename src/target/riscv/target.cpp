@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "target/riscv/target.hpp"
+#include "target/riscv/elf.hpp"
 
 #include "target/riscv/assembler.hpp"
 #include "target/riscv/linker.hpp"
@@ -119,7 +120,7 @@ TargetInfo make_target() {
     t.data_base_registers = {"x3"};
     t.integrated_assembler = &riscv::assemble;
     t.linker = &riscv::make_linker_target;
-    t.elf_machine = 243;
+    t.elf_machine = riscv::em_riscv;
     return t;
 }
 
