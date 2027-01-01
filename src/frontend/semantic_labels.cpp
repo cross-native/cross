@@ -10,6 +10,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -55,8 +56,8 @@ std::shared_ptr<const LabelAddressConstant> resolve_label_constant(
     std::string* error, const std::function<bool(SourceLocation)>& work) {
     const Expr* value = &source;
     while (value->kind == Expr::Kind::Parenthesized && value->left) value = value->left.get();
-    const auto reject = [&](std::string message) -> std::shared_ptr<const LabelAddressConstant> {
-        if (error) *error = std::move(message);
+    const auto reject = [&](std::string_view message) -> std::shared_ptr<const LabelAddressConstant> {
+        if (error) *error = message;
         return {};
     };
     if (value->kind != Expr::Kind::Name)

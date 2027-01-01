@@ -11,6 +11,7 @@
 namespace cross {
 
 ValueBinding::~ValueBinding() {
+    if (!placement && !declaration_source && !enumeration) return;
     detail::OwnerRelease::run([&](detail::OwnerRelease& release) {
         release.take(placement);
         release.take(declaration_source);
@@ -19,6 +20,7 @@ ValueBinding::~ValueBinding() {
 }
 
 ValuePlacementIdentity::~ValuePlacementIdentity() {
+    if (!source_binding) return;
     detail::OwnerRelease::run([&](detail::OwnerRelease&) { source_binding.reset(); });
 }
 
