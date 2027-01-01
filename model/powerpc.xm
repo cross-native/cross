@@ -432,7 +432,7 @@ abi "eabi_ppc" {
 }
 
 # The 6xx and 7xx families. The instruction table states the costs of the
-# 750 from IBM's manuals. Every core here has a floating-point unit.
+# generic core. Every core here has a floating-point unit.
 cpu "generic" { architecture = "powerpc"; features = ["hard-float"]; }
 cpu "601" { architecture = "powerpc"; inherits = "generic"; }
 cpu "603" { architecture = "powerpc"; inherits = "generic"; features = ["fp-graphics"]; issue_width = 2; }
@@ -445,15 +445,84 @@ cpu "750" {
     inherits = "generic";
     features = ["fp-graphics"];
     issue_width = 2;
-    # The completion queue of six entries holds about one iteration.
     in_order = true;
-    # Gekko manual, chapter 6. Only IU1 multiplies and divides; the
-    # double multiply occupies two FPU issue slots.
+    # Broadway timings. The second completion slot takes an integer
+    # operation or a load. Floating results forward before retirement.
     schedule = ["integer-units=2", "alu=1", "load=2", "store=2",
-                "multiply=5", "multiply-high-unsigned=6", "multiply-immediate=3", "divide=19",
-                "float=3", "double-multiply=4", "double-interval=2",
-                "float-divide=17", "double-divide=31", "special=1", "to-counter=2",
-                "branch-lookahead=5"];
+                "multiply=5", "multiply-high-unsigned=5", "multiply-immediate=2", "divide=20",
+                "float=3", "double-multiply=4", "double-interval=2", "convert-interval=2",
+                "float-divide=18", "double-divide=32", "special=2", "carry=2", "to-counter=2",
+                "completion-entries=6", "completion-width=2", "float-completion=2",
+                "second.integer=1", "second.load=1", "branch-lookahead=5"];
+    instruction "adde" { latency = 2; issue = 2; }
+    instruction "adde." { latency = 2; issue = 2; }
+    instruction "addeo" { latency = 2; issue = 2; }
+    instruction "addeo." { latency = 2; issue = 2; }
+    instruction "addme" { latency = 2; issue = 2; }
+    instruction "addme." { latency = 2; issue = 2; }
+    instruction "addmeo" { latency = 2; issue = 2; }
+    instruction "addmeo." { latency = 2; issue = 2; }
+    instruction "addze" { latency = 2; issue = 2; }
+    instruction "addze." { latency = 2; issue = 2; }
+    instruction "addzeo" { latency = 2; issue = 2; }
+    instruction "addzeo." { latency = 2; issue = 2; }
+    instruction "subfe" { latency = 2; issue = 2; }
+    instruction "subfe." { latency = 2; issue = 2; }
+    instruction "subfeo" { latency = 2; issue = 2; }
+    instruction "subfeo." { latency = 2; issue = 2; }
+    instruction "subfme" { latency = 2; issue = 2; }
+    instruction "subfme." { latency = 2; issue = 2; }
+    instruction "subfmeo" { latency = 2; issue = 2; }
+    instruction "subfmeo." { latency = 2; issue = 2; }
+    instruction "subfze" { latency = 2; issue = 2; }
+    instruction "subfze." { latency = 2; issue = 2; }
+    instruction "subfzeo" { latency = 2; issue = 2; }
+    instruction "subfzeo." { latency = 2; issue = 2; }
+    instruction "mullw" { latency = 5; issue = 5; minimum_latency = 2; minimum_issue = 2; }
+    instruction "mullw." { latency = 5; issue = 5; minimum_latency = 2; minimum_issue = 2; }
+    instruction "mullwo" { latency = 5; issue = 5; minimum_latency = 2; minimum_issue = 2; }
+    instruction "mullwo." { latency = 5; issue = 5; minimum_latency = 2; minimum_issue = 2; }
+    instruction "divw" { latency = 20; issue = 20; }
+    instruction "divw." { latency = 20; issue = 20; }
+    instruction "divwo" { latency = 20; issue = 20; }
+    instruction "divwo." { latency = 20; issue = 20; }
+    instruction "divwu" { latency = 20; issue = 20; }
+    instruction "divwu." { latency = 20; issue = 20; }
+    instruction "divwuo" { latency = 20; issue = 20; }
+    instruction "divwuo." { latency = 20; issue = 20; }
+    instruction "mulhw" { latency = 5; issue = 5; minimum_latency = 2; minimum_issue = 2; }
+    instruction "mulhw." { latency = 5; issue = 5; minimum_latency = 2; minimum_issue = 2; }
+    instruction "mulhwu" { latency = 5; issue = 5; minimum_latency = 2; minimum_issue = 2; }
+    instruction "mulhwu." { latency = 5; issue = 5; minimum_latency = 2; minimum_issue = 2; }
+    instruction "fdiv" { latency = 32; issue = 32; }
+    instruction "fdiv." { latency = 32; issue = 32; }
+    instruction "fdivs" { latency = 18; issue = 18; }
+    instruction "fdivs." { latency = 18; issue = 18; }
+    instruction "fctiwz" { issue = 2; }
+    instruction "fctiwz." { issue = 2; }
+    instruction "fcmpu" { issue = 2; }
+    instruction "fcmpo" { issue = 2; }
+    instruction "ps_div" { latency = 18; issue = 18; }
+    instruction "ps_div." { latency = 18; issue = 18; }
+    instruction "crand" { latency = 2; issue = 2; }
+    instruction "crandc" { latency = 2; issue = 2; }
+    instruction "creqv" { latency = 2; issue = 2; }
+    instruction "crnand" { latency = 2; issue = 2; }
+    instruction "crnor" { latency = 2; issue = 2; }
+    instruction "cror" { latency = 2; issue = 2; }
+    instruction "crorc" { latency = 2; issue = 2; }
+    instruction "crxor" { latency = 2; issue = 2; }
+    instruction "crset" { latency = 2; issue = 2; }
+    instruction "crclr" { latency = 2; issue = 2; }
+    instruction "crmove" { latency = 2; issue = 2; }
+    instruction "crnot" { latency = 2; issue = 2; }
+    instruction "mcrf" { latency = 2; issue = 2; }
+    instruction "mfcr" { latency = 2; issue = 2; }
+    instruction "mtcrf" { latency = 2; issue = 2; }
+    instruction "mflr" { latency = 2; issue = 2; }
+    instruction "mtlr" { latency = 2; issue = 2; }
+    instruction "mfctr" { latency = 2; issue = 2; }
+    instruction "mtctr" { latency = 2; issue = 2; }
     cache "l1i" { level = 1; kind = "instruction"; size = 32768; line = 32; ways = 8; replacement = "pseudo-lru"; }
     cache "l1d" { level = 1; kind = "data"; size = 32768; line = 32; ways = 8; replacement = "pseudo-lru"; }
 }

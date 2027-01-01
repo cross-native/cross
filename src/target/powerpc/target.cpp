@@ -75,7 +75,7 @@ const SubtargetTable subtargets{
         {"dcbst-before-stwcx", false, false, {}, {}},
     },
     {
-#define X(id, name, minimum, maximum) {name, minimum, maximum},
+#define X(id, name, ...) {name, __VA_ARGS__},
 #include "target/powerpc/schedule.def"
 #undef X
     },

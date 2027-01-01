@@ -2757,6 +2757,23 @@ otherwise.
   integer multiply and any divide keep their unit busy for the whole latency.
 * `double-interval` is the number of cycles before the floating-point unit
   accepts another instruction after a double-precision multiply.
+* Optional `carry` gives the latency of instructions that read the carry,
+  with `alu` as the default. They wait for earlier instructions to finish,
+  as do condition register operations and transfers to special registers.
+  Optional `convert-interval` gives the issue interval after a floating
+  comparison or conversion to integer. It defaults to 1.
+* Optional `completion-entries` (1 to 64) limits the number of dispatched
+  instructions waiting to complete. Instructions can wait for operands in
+  their execution units. They complete in order at up to `completion-width`
+  (1 to 64, default 1) per cycle. The first slot accepts any instruction.
+  For later slots, enable the corresponding `second.integer`, `second.load`,
+  `second.store`, `second.float` or `second.system` setting (0 or 1, default
+  0). Integer operations include multiplies and divides. System operations
+  include condition register logic and moves to and from special registers.
+  Without a queue, the scheduler waits for inputs before issuing an
+  instruction and imposes no completion limit.
+* Optional `float-completion` (0 to 255, default 0) adds cycles between
+  forwarding a floating-point result and completing the instruction.
 * `branch-lookahead` is the number of cycles that the condition or the
   counter of a branch must be ready before the end of the block, so that the
   processor continues past the branch without waiting.

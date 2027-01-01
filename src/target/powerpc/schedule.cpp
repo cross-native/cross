@@ -23,7 +23,7 @@ using Graph = native::ScheduleGraph;
 using Costs = std::span<const unsigned>;
 
 enum Parameter {
-#define X(id, name, minimum, maximum) id,
+#define X(id, ...) id,
 #include "target/powerpc/schedule.def"
 #undef X
 };
@@ -43,7 +43,10 @@ Op describe(const Word& i, Costs costs) {
     const auto op = decode_opcode(i.opcode);
     if (memory(op) || reversed_memory(op)) return {Memory, costs[i.may_store ? Store : Load], 1, false, i.may_store};
     if (op == Opcode::Mtctr) return {System, costs[ToCounter], 1, true};
-    if (op == Opcode::Mfcr || op == Opcode::Cror) return {System, costs[Special], 1, true};
+    if (op == Opcode::Mfcr || op == Opcode::Cror || op == Opcode::Creqv || op == Opcode::Crxor ||
+        op == Opcode::Mflr || op == Opcode::Mtlr) return {System, costs[Special], 1, true};
+    if (op == Opcode::Fcmpu || op == Opcode::Fcmpo || op == Opcode::Fctiwz)
+        return {Floating, costs[Float], std::max(1U, costs[ConvertInterval])};
     if (op == Opcode::Cmpwi || op == Opcode::Cmplwi || op == Opcode::Cmpw || op == Opcode::Cmplw)
         return {Integer, costs[Alu]};
     if (op >= Opcode::Fmr && op <= Opcode::Fcmpo) {
@@ -65,39 +68,70 @@ Op describe(const Word& i, Costs costs) {
         return {Complex, n, n};
     }
     case Opcode::Adde: case Opcode::Addme: case Opcode::Addze: case Opcode::Subfe: case Opcode::Subfze:
-        return {Integer, costs[Alu], 1, true};
+        return {Integer, costs[Carry] ? costs[Carry] : costs[Alu], 1, true};
     default: return {Integer, costs[Alu]};
     }
 }
 
 struct Pipeline {
     unsigned cycle{}, slots{}, complete{}, branch{};
-    std::array<unsigned, Stop> busy{};
+    unsigned head{}, retired{};
+    std::array<unsigned, Graph::capacity> queue{};
+    std::array<unsigned, Stop> busy{}, station{};
     std::array<unsigned, 64> ready{};
 
-    unsigned start(const Op& op, unsigned width) const {
-        const auto available = op.unit == Integer ? std::min(busy[Integer], busy[Complex]) : busy[op.unit];
-        auto time = std::max(cycle + (slots == width), available);
+    struct Start {
+        Unit unit;
+        unsigned dispatch, execute;
+    };
+
+    Start start(const Op& op, unsigned width, Costs costs) const {
+        auto dispatch = std::max(cycle + (slots == width), queue[head]);
+        auto unit = op.unit;
+        if (unit == Integer && costs[IntegerUnits] > 1 &&
+            std::max(dispatch, busy[Complex]) < std::max(dispatch, busy[Integer])) unit = Complex;
+        // A dispatched operation can wait for its inputs in the unit's
+        // reservation station. Other units can pass it in the meantime.
+        dispatch = std::max(dispatch, station[unit]);
+        auto time = std::max(dispatch, busy[unit]);
         for (auto m = op.reads; m; m &= m - 1)
             time = std::max(time, ready[static_cast<unsigned>(std::countr_zero(m))]);
-        return op.serial ? std::max(time, complete) : time;
+        if (op.serial) time = std::max(time, complete);
+        return {unit, costs[QueueSize] ? dispatch : time, time};
     }
 
     void issue(const Op& op, unsigned width, Costs costs, Mask control) {
-        const auto time = start(op, width);
-        if (time != cycle) slots = 0;
-        cycle = time;
+        const auto [unit, dispatch, time] = start(op, width, costs);
+        if (dispatch != cycle) slots = 0;
+        cycle = dispatch;
         ++slots;
-        // Leave the complex unit free for a multiply or divide.
-        const auto unit = op.unit == Integer && busy[Integer] > time ? Complex : op.unit;
+        station[unit] = std::max(dispatch + 1, time);
         busy[unit] = time + op.interval;
-        if (costs[IntegerUnits] == 1 && (unit == Integer || unit == Complex))
-            busy[Integer] = busy[Complex] = time + op.interval;
+        if (costs[IntegerUnits] == 1 && (unit == Integer || unit == Complex)) {
+            busy[Integer] = busy[Complex] = busy[unit];
+            station[Integer] = station[Complex] = station[unit];
+        }
         const auto done = time + op.latency;
         for (auto m = op.writes; m; m &= m - 1)
             ready[static_cast<unsigned>(std::countr_zero(m))] = done;
-        complete = std::max(complete, done);
         if (op.writes & control) branch = done + costs[BranchLookahead];
+
+        // Entries leave in program order. Only the first completion
+        // slot accepts every kind of instruction.
+        const auto finish = done + (unit == Floating ? costs[FloatCompletion] : 0);
+        if (!costs[QueueSize]) {
+            complete = std::max(complete, finish);
+            return;
+        }
+        const auto second = unit == Memory ? (op.store ? SecondStore : SecondLoad) :
+                            unit == Floating ? SecondFloat : unit == System ? SecondSystem : SecondInteger;
+        if (finish > complete || retired >= costs[CompletionWidth] || !costs[second]) {
+            complete = std::max(finish, complete + 1);
+            retired = 0;
+        }
+        ++retired;
+        queue[head] = complete;
+        if (++head == costs[QueueSize]) head = 0;
     }
 
     unsigned score() const { return std::max(complete, branch); }
@@ -145,7 +179,7 @@ bool reorder(std::span<Op> ops, At word_at, const Subtarget& cpu, const Word* en
     Pipeline next;
     unsigned at = 0;
     const auto priority = [&](unsigned n) {
-        return std::pair{next.start(ops[n], width), !(ops[n].writes & control)};
+        return std::pair{next.start(ops[n], width, costs).execute, !(ops[n].writes & control)};
     };
     const auto issue = [&](unsigned n) {
         next.issue(ops[n], width, costs, control);

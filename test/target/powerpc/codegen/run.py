@@ -83,6 +83,16 @@ branch = text.split("\nbefore_branch:\n")[1].split(".size")[0]
 assert 0 <= branch.find("\tfcmp") < branch.find("\tstw "), branch
 
 if abi == "x":
+    def timings(cpu):
+        costs = subprocess.check_output([cc, *target, "-march=603", f"-mtune={cpu}", "--print-costs"], text=True)
+        return {op: (latency, issue) for op, latency, issue in
+                re.findall(r"^(\S+)  latency: ([0-9-]+)  issue: ([0-9-]+)", costs, re.M)}
+
+    costs = timings("broadway")
+    assert costs["mulhwu"] == ("2-5", "2-5") and costs["adde"] == ("2", "2")
+    assert costs["fdivs"] == ("18", "18") and costs["fcmpu"] == ("3", "2")
+    assert timings("603")["adde"] == ("1", "1")
+
     # Starting the load before the independent add can hide a cycle
     # when the first dispatch group has just one slot available.
     for flag in ("-fschedule-insns2", "-fno-schedule-insns2"):
