@@ -49,6 +49,7 @@ struct CounterProduct {
     std::optional<ValueId> origin;
     std::optional<ValueId> bias;
     std::optional<ValueId> scale;
+    bool scale_bias{};
     bool reverse{};
     bool shift{};
     CastOperation view{CastOperation::Reinterpret};
@@ -167,7 +168,11 @@ ValueId carry_counter_product(ManagedFunction& function, const hir::Module& modu
     }
     if (!previous) {
         start = apply(start);
-        if (product.bias) start = combine(B::Add, start, convert(*product.bias));
+        if (product.bias) {
+            auto bias = convert(*product.bias);
+            if (product.scale_bias) bias = combine(B::Multiply, bias, *scale);
+            start = combine(B::Add, start, bias);
+        }
     }
     const auto step = product.stride ? index.step : index.step / static_cast<std::int64_t>(product.lanes.size());
     const auto delta = apply(constant(static_cast<std::uint64_t>(std::abs(step))));
@@ -363,10 +368,14 @@ std::optional<CounterProduct> match_counter_product(
         id = user;
         return other;
     };
-    if (options.tree_reassoc && !plan.shift &&
-        function.values[plan.factor.value].kind != ValueKind::ConstantInteger)
-        plan.scale = absorb(B::Multiply);
+    const bool chain = options.tree_reassoc && !plan.shift &&
+        function.values[plan.factor.value].kind != ValueKind::ConstantInteger;
+    if (chain) plan.scale = absorb(B::Multiply);
     plan.bias = absorb(B::Add);
+    if (chain && plan.bias && !plan.scale) {
+        plan.scale = absorb(B::Multiply);
+        plan.scale_bias = plan.scale.has_value();
+    }
     plan.lanes.push_back(id);
     return plan;
 }
@@ -1356,6 +1365,7 @@ bool reduce_affine_address_inductions(
                         auto& lane = products[j];
                         if (lane.lanes.empty() || lane.counter != counter || lane.factor != product.factor ||
                             lane.bias != product.bias || lane.scale != product.scale ||
+                            lane.scale_bias != product.scale_bias ||
                             lane.reverse != product.reverse ||
                             lane.view != product.view || lane.shift != product.shift || !lane.origin ||
                             integer_constant(*lane.origin) != static_cast<std::int64_t>(product.lanes.size()))

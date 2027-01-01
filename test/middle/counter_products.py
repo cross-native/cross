@@ -49,5 +49,7 @@ for unroll in (False, True):
 
         assert inner(grid, r"\s+(?:xor|eor)") == 0, grid
         if arch == "x86_64":
+            biased = re.search(r"^biased:\n(.*?)^\.size biased\b", text, re.M | re.S)[1]
+            assert inner(biased, r"\s+xor") == 0, biased
             plane = re.search(r"^plane:\n(.*?)^\.size plane\b", text, re.M | re.S)[1]
             assert inner(plane, r"\s+imull") == 1, plane

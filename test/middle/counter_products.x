@@ -106,6 +106,14 @@ struct Rows { struct Entry *p; struct Entry *other; };
     return sum;
 }
 
+// Both the step and the initial coordinate have to change units.
+[[noinline, runtime_only]] global u64 biased(u32 n, u32 step, u32 size, u32 origin) {
+    u64 sum = 0;
+    for (u32 i = 0; i < n; ++i)
+        sum = (sum << 3) ^ (u64)((i * step + origin) * size);
+    return sum;
+}
+
 // The two factors have a product outside i32. With only one
 // iteration the source never evaluates it.
 [[noinline, runtime_only]] global i32 signed_grid(i32 n, i32 step, i32 size) {
@@ -176,6 +184,8 @@ global i32 test_main() {
     if (plane(cells, cells, 0x80000003u32, 1, 3, 3) != 672) return 18;
     if (cells[0] != 5 || cells[1] != 7 || cells[2] != 11) return 19;
     if (plane(cells, cells, 9, 3, 4, 0) != 10) return 20;
+    if (biased(8, 0x80000003u32, 0x8000000bu32, 0xfffffff5u32) != 0xe39248e5a3f06u64) return 21;
+    if (biased(0, 7, 4, 0) || biased(11, 0, 3, 2) != 0x1b6db6db6u64) return 22;
     return 0;
 }
 
