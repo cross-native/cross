@@ -32,7 +32,23 @@
 global u32 data[8] = {2, 3, 4, 5, 6, 7, 8, 9};
 global u64 pair[3];
 
+[[noinline]] global void predict(u8 *dst, const u8 *raw, const u8 *top, i32 step, i32 n) {
+    for (i32 i = step; i < n; ++i) {
+        i32 a = dst[i-step], b = top[i], c = top[i-step];
+        i32 t = 3*c - (a+b);
+        i32 low = a < b ? a : b;
+        i32 high = a < b ? b : a;
+        i32 x = high <= t ? low : c;
+        dst[i] = (u8)(raw[i] + (t <= low ? high : x));
+    }
+}
+
 global i32 test_main() {
+    u8 dst[6] = {2, 4};
+    u8 raw[6] = {0, 0, 1, 2, 9, 8};
+    u8 top[6] = {9, 1, 5, 7, 2, 3};
+    predict(dst, raw, top, 2, 6);
+    if (dst[2] != 3 || dst[3] != 9 || dst[4] != 11 || dst[5] != 11) return 5;
     put(11, 12, 13, data);
     if (get(0, 0, 0, data) != 238) return 1;
     write(0x21436587abcdef01u64, pair);

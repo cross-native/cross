@@ -1066,7 +1066,12 @@ void fold_updates(machine::Function& f, Encoding encoding) {
                         update = {};
                         return true;
                     }
-                    if (!straight_line(i) || mentions(i.defs, base)) break;
+                    // Private reloads and spills do not observe the
+                    // updated cursor unless they explicitly name it.
+                    if (mentions(i.defs, base)) break;
+                    if (i.spill_value && !mentions(i.uses, base) && !i.frame_effect && !i.patch &&
+                        i.clobbers.empty() && (op == Op::Ldr || op == Op::Str)) continue;
+                    if (!straight_line(i)) break;
                     if (!mentions(i.uses, base)) continue;
                     const auto b = i.may_store ? 1U : 0U;
                     if (op < Op::Ldr || op > Op::Strh || i.operands.size() != b + 2 ||

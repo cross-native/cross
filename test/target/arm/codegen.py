@@ -237,6 +237,10 @@ for target, cpu in [("arm", "arm926"), ("armv5te", "arm926"), ("armv6k", "arm11m
             assert ("r15}" in body_of("visit")) == (target != "arm")
             assert ("bx r14" in body_of("visit")) == (target == "arm")
             assert "],#8" in body_of("stride")
+            if level == "-O2" and target == "armv7":
+                check(target, cpu, source / "bursts.x", level, ("-ffixed-r4", "-ffixed-r5"))
+                text = (work / "plain.s").read_text()
+                assert body_of("predict").count("],#1") == 5
             check(target, cpu, source / "transfers.x", level)
             text = (work / "plain.s").read_text()
             pair = target != "arm" or level == "-Os"
