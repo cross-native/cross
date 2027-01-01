@@ -2246,7 +2246,12 @@ cpu "r5900" {
     inherits = "isa-mips3";
     features = ["mips3", "soft-float", "branch-likely", "cond-move",
                 "load-interlocks", "fpu-transfer-interlocks",
-                "fpu-compare-interlocks", "hilo-interlocks", "fix-r5900", "r5900-mult", "mmi", "mmi-vectors", "ee-fpu"];
+                "fpu-compare-interlocks", "hilo-interlocks", "fix-r5900", "r5900-mult", "mmi", "mmi-vectors", "ee-fpu", "vu0"];
+    instruction "bc2f" { latency = 2; issue = 2; }
+    instruction "bc2t" { latency = 2; issue = 2; }
+    instruction "bc2fl" { latency = 2; issue = 2; }
+    instruction "bc2tl" { latency = 2; issue = 2; }
+    instruction "vnop" { latency = 4; }
     instruction "sqrt.s" { latency = 8; }
     instruction "div.s" { latency = 8; }
     instruction "rsqrt.s" { latency = 14; }

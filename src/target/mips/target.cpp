@@ -657,6 +657,7 @@ const SubtargetTable subtargets{
         {"ee-fpu", false, false, {"mips3"}, {}},
         {"non-ieee-float", false, true, {"hard-float", "fp32", "odd-spreg", "single-float"},
          {}, {{"ee-fpu"}}, {}, {"hard-float"}},
+        {"vu0", false, false, {"mmi"}, {}},
         {"mmi-vectors", false, true, {}, {}, {{"mmi"}}},
     },
 };
@@ -818,6 +819,13 @@ std::optional<OperandType> operand_type(std::string_view name) {
         result.exposable = true;
         return result;
     };
+    if (name == "vf" || name == "vi" || name == "vic") {
+        auto result = vector(Id::Immediate, name == "vi" ? 15 : 31);
+        result.immediate_prefix = name == "vf" ? "$vf" : "$vi";
+        return result;
+    }
+    if (name == "vudest") return vector(Id::Immediate, 15);
+    if (name == "vlane") return vector(Id::Immediate, 3);
     if (name == "vcontrol") return vector(Id::VectorControl, 127);
     if (name == "vpfx") return vector(Id::VectorPrefix, 0xffffff);
     if (name == "vpfxd") return vector(Id::VectorMask, 0xffffff);

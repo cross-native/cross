@@ -524,7 +524,7 @@ bool packed_vector_unit(const Subtarget& target) {
 }
 
 bool vector_unit_instruction(const InstructionEntry& form) {
-    return form.feature == "mmi";
+    return form.feature == "mmi" || form.feature == "vu0";
 }
 
 std::unique_ptr<VectorUnit> mmi_unit(VectorEmitter& emitter, const ManagedFunction& function,

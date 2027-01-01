@@ -153,6 +153,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
              "${CMAKE_CURRENT_SOURCE_DIR}/model/mips_instructions.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/mips_vfpu.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/mips_mmi.xm"
+             "${CMAKE_CURRENT_SOURCE_DIR}/model/mips_vu0.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/arm.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/arm_instructions.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/arm_neon.xm"
@@ -189,6 +190,7 @@ cross_model_text(CROSS_MIPS_INSTRUCTIONS_MODEL
                  "${CMAKE_CURRENT_SOURCE_DIR}/model/mips_instructions.xm")
 cross_model_text(CROSS_MIPS_VFPU_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/mips_vfpu.xm")
 cross_model_text(CROSS_MIPS_MMI_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/mips_mmi.xm")
+cross_model_text(CROSS_MIPS_VU0_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/mips_vu0.xm")
 cross_model_text(CROSS_ARM_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/arm.xm")
 cross_model_text(CROSS_ARM_NEON_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/arm_neon.xm")
 cross_model_text(CROSS_ARM_THUMB_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/arm_thumb.xm")
@@ -773,6 +775,10 @@ if(BUILD_TESTING)
             ARCHS mips
             LABELS feature.vectors feature.calls feature.frame feature.codegen isa.r5900 check.runtime
             SKIP_RETURN_CODE 77
+            ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as>)
+        cross_target_tests(cross_vu0 "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/vu0.py"
+            ARCHS mips
+            LABELS feature.assembler feature.codegen feature.model feature.vectors isa.r5900 check.compile
             ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as>)
         cross_target_tests(cross_mmi "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/mmi.py"
             ARCHS mips

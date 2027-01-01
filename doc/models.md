@@ -1749,7 +1749,7 @@ the machine instruction built-in (`$::_NAME`,
 an architecture form its instruction table, which the assembler, the
 built-ins, `cpu` entries, `cc --print-instructions`, and `cc --print-costs`
 share. The shipped MIPS, AArch64, ARM, PowerPC, and x86-64 tables are
-`model/mips_instructions.xm`, `model/mips_mmi.xm` and `model/mips_vfpu.xm`,
+`model/mips_instructions.xm`, `model/mips_mmi.xm`, `model/mips_vu0.xm` and `model/mips_vfpu.xm`,
 `model/aarch64_instructions.xm`,
 `model/arm_instructions.xm` and `model/arm_thumb.xm`,
 `model/powerpc_instructions.xm`, and
@@ -2232,6 +2232,9 @@ Standard MIPS instructions have 32 bits. The operand types:
 | `fcc` | `$fcc0` to `$fcc7`. | Its number. | An integer constant from 0 to 7. It needs `hard-float`. |
 | `cp2`, `cp2c` | A data or control register `$0` through `$31`, or a name from the architecture CPU. | Its number. | An integer constant from 0 to 31. |
 | `cp0`, `hwr`, `fcr` | A coprocessor 0 register `$0` to `$31`; a hardware register of `rdhwr` `$0` to `$31`; an FPU control register `$0` to `$31` or `$f0` to `$f31`. | Its number. | A constant written in register syntax; `fcr` needs `hard-float`. |
+| `vf`, `vi`, `vic` | VU0 floating, integer or control register. | Register number. | Constant from 0 to 31, or 0 to 15 for `vi`. |
+| `vudest` | Destination suffix on a VU0 mnemonic. | Four bits from X (high) to W (low). | First operand, a constant from 0 to 15. |
+| `vlane` | A single component after a `vf` register. | Two bits. | Following operand, a constant from 0 (X) to 3 (W). |
 | `vs`, `vp`, `vt`, `vq` | VFPU scalar, pair, triple, quad. | Encoded register number. | Integer constant, 0–63 for quads and 0–127 otherwise. |
 | `vmp`, `vmt`, `vmq` | VFPU matrix of order 2, 3 or 4. Replace `m` with `e` for a transposed source field. | As for vectors, with bit 5 inverted for a transposed field. | Encoded number, including that inversion. |
 | `vcond`, `vconstant`, `vcontrol` | VFPU condition, constant, control register. | Four, five, seven bits. Control numbers 128–255 also spell 0–127 in assembly. | Integer constant of the field width. |
@@ -2258,7 +2261,7 @@ of `branch21`, `branch26`, `pcrel19s2`, and `pcrel18s3` their low bits.
 A condition `fcc-true` or `fcc-false` reads one condition resource, named
 in `reads`. An immediate selects the condition code, or code zero if
 omitted. For COP1 use `fcsr` and an `fcc` operand, for the VFPU use
-`vcc` and a three-bit selector.
+`vcc` and a three-bit selector. VU0 uses `vu-condition` without a selector.
 `fpr-bit-zero` and `fpr-bit-nonzero` test bit zero of a floating register.
 `overflow` and `no-overflow` test the signed addition of the two integer
 register operands for overflow. A likely branch annuls its delay slot

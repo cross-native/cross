@@ -434,6 +434,7 @@ Architecture with_level(const SubtargetTable& table, const Architecture& archite
     auto features = architecture.features & ~level_features;
     if (!extensions) {
         constexpr auto cpu_extensions = bit(Feature::Allegrex) | bit(Feature::Vfpu) | bit(Feature::Gte) |
+            bit(Feature::Vu0) | bit(Feature::Mmi) |
             bit(Feature::Octeon) | bit(Feature::OcteonPlus) | bit(Feature::Octeon2) |
             bit(Feature::Dsp) | bit(Feature::DspR2) | bit(Feature::Dsp64) | bit(Feature::Mt) |
             bit(Feature::Mcu) | bit(Feature::Crc) | bit(Feature::Ginv) |
@@ -1113,6 +1114,8 @@ private:
     std::optional<const Form*> fitting_form(Assembler& as, const Cursor& cursor,
                                             const std::vector<const Form*>& candidates,
                                             const std::vector<std::string_view>& operands);
+    std::optional<std::vector<OperandValue>> vu_operands(
+        Assembler& as, Cursor& cursor, const ModelInstruction& entry, std::string_view suffix);
     // Parses the form's operands; nullopt after a diagnostic.
     std::optional<std::vector<OperandValue>> parse_operands(Assembler& as, Cursor& cursor,
                                                             const ModelInstruction& entry,
@@ -2540,6 +2543,95 @@ bool MipsTarget::parse_operand(Assembler& as, Cursor& cursor, const ModelInstruc
     return false;
 }
 
+// In assembly the mask is part of the mnemonic, a lane is part of
+// its register, and the implicit ACC, Q, I and R operands are named.
+std::optional<std::vector<OperandValue>> MipsTarget::vu_operands(
+    Assembler& as, Cursor& cursor, const ModelInstruction& entry, std::string_view suffix) {
+    std::vector<OperandValue> values(entry.operands.size());
+    const auto& op = entry.mnemonic;
+    const auto fields = split_operands(cursor.rest());
+    std::size_t pos = 0;
+    auto take = [&]() { return pos < fields.size() ? lower(fields[pos++]) : std::string{}; };
+    const auto invalid = [&]() -> std::optional<std::vector<OperandValue>> {
+        as.error(cursor.location(), "invalid VU0 operands or mask for '" + op + "'");
+        return {};
+    };
+    const auto writes = [&](std::string_view resource) {
+        return std::ranges::any_of(entry.writes, [&](const auto& e) { return e.name == resource; });
+    };
+    const bool masked = !entry.operands.empty() && entry.operands.front().type_name == "vudest";
+    const bool xyz = op == "vopmula" || op == "vopmsub" || op == "vclipw";
+    if (!masked && !suffix.empty() && !(xyz && suffix == "xyz")) return invalid();
+    if (suffix.empty()) suffix = xyz ? "xyz" : "xyzw";
+    constexpr std::string_view lanes = "xyzw";
+    if (masked) {
+        unsigned bits = 0;
+        std::size_t next = 0;
+        for (char c : suffix) {
+            const auto lane = lanes.find(c, next);
+            if (lane == lanes.npos) return invalid();
+            bits |= 8U >> lane;
+            next = lane + 1;
+        }
+        values.front().value = bits;
+    }
+    if ((masked || xyz) && writes("vu-acc")) {
+        const auto acc = take();
+        if (acc != "$acc" && acc != "$acc" + std::string(suffix)) return invalid();
+    }
+    if ((op == "vdiv" || op == "vsqrt" || op == "vrsqrt") && take() != "$q") return invalid();
+    if ((op == "vrinit" || op == "vrxor") && take() != "$r") return invalid();
+    for (unsigned i = masked; i < values.size(); ++i) {
+        if (pos == fields.size()) return invalid();
+        auto& value = values[i];
+        const auto text = fields[pos++];
+        Cursor part(text, cursor.location(), false);
+        const auto& type = entry.operands[i].type_name;
+        if (type == "vf" || type == "vi" || type == "vic" || op == "vcallmsr") {
+            const auto storage = lower(text);
+            auto reg = std::string_view(storage);
+            if (type == "vi" && i == 1 && (op.starts_with("vilwr.") || op.starts_with("viswr."))) {
+                if (!reg.starts_with('(') || !reg.ends_with(')')) return invalid();
+                reg = reg.substr(1, reg.size() - 2);
+            } else if (type == "vi" && (op == "vlqi" || op == "vsqi" || op == "vlqd" || op == "vsqd")) {
+                const bool post = op.back() == 'i';
+                if (!reg.starts_with(post ? "(" : "(--") || !reg.ends_with(post ? "++)" : ")") ||
+                    reg.size() < 5) return invalid();
+                reg = reg.substr(post ? 1 : 3, reg.size() - 4);
+            }
+            if (reg.starts_with('$')) reg.remove_prefix(1);
+            if (reg.starts_with(type == "vf" ? "vf" : "vi")) reg.remove_prefix(2);
+            else if (type != "vic") return invalid();
+            unsigned number{};
+            const auto parsed = std::from_chars(reg.data(), reg.data() + reg.size(), number);
+            if (parsed.ec != std::errc{} || number < entry.operands[i].type.minimum ||
+                number > entry.operands[i].type.maximum) return invalid();
+            value.value = number;
+            reg.remove_prefix(parsed.ptr - reg.data());
+            if (i + 1 < values.size() && entry.operands[i + 1].type_name == "vlane") {
+                if (reg.size() != 1 || lanes.find(reg) == lanes.npos) return invalid();
+                values[++i].value = lanes.find(reg);
+            } else if (!reg.empty()) {
+                const auto expected = i + 1 == values.size() && lanes.find(op.back()) != lanes.npos
+                    ? std::string_view(op).substr(op.size() - 1) : suffix;
+                if (type != "vf" || !(masked || xyz) || reg != expected) return invalid();
+            }
+        } else if (op == "vcallms") {
+            const auto address = absolute(as, part, 0, 262143, "VU address");
+            if (!address || (*address & 7) || !part.at_end()) return invalid();
+            value.value = *address >> 3;
+        } else if (!parse_operand(as, part, entry, i, op, value) || !part.at_end()) return invalid();
+    }
+    if (masked) for (const auto& e : entry.reads) {
+        if (e.name == "vu-i" && take() != "$i") return invalid();
+        if (e.name == "vu-q" && take() != "$q") return invalid();
+        if (e.name == "vu-r" && take() != "$r") return invalid();
+    }
+    if (pos != fields.size()) return invalid();
+    cursor.set_position(cursor.text().size());
+    return values;
+}
+
 std::optional<std::vector<OperandValue>> MipsTarget::parse_operands(
     Assembler& as, Cursor& cursor, const ModelInstruction& entry, std::string_view mnemonic) {
     std::vector<OperandValue> values(entry.operands.size());
@@ -3767,7 +3859,16 @@ void MipsTarget::instruction(Assembler& as, Statement& statement) {
     }
     const auto& spelling = pair ? (name == "ld" ? "lw" : "sw") : name;
     load_forms(spelling);
-    const auto found = forms_.find(spelling);
+    auto found = forms_.find(spelling);
+    std::string_view suffix;
+    if (found == forms_.end() && name.starts_with('v') && !name.ends_with('.')) {
+        if (const auto dot = name.find('.'); dot != name.npos) {
+            const auto stem = std::string_view(name).substr(0, dot);
+            load_forms(stem);
+            found = forms_.find(stem);
+            suffix = std::string_view(name).substr(dot + 1);
+        }
+    }
     if (found == forms_.end()) {
         as.error(location, "unknown instruction '" + std::string(statement.name) + "'");
         return;
@@ -3788,7 +3889,7 @@ void MipsTarget::instruction(Assembler& as, Statement& statement) {
     std::vector<const Form*> candidates;
     const Form* unavailable = nullptr;
     for (const auto& form : forms) {
-        if (!shape_matches(*form.entry, operands)) continue;
+        if (form.features != bit(Feature::Vu0) && !shape_matches(*form.entry, operands)) continue;
         if (available(form)) {
             candidates.push_back(&form);
         } else if (!unavailable) {
@@ -3825,7 +3926,12 @@ void MipsTarget::instruction(Assembler& as, Statement& statement) {
         return;
     }
     const auto& entry = *chosen->entry;
-    auto values = parse_operands(as, cursor, entry, name);
+    const bool vu = chosen->features == bit(Feature::Vu0);
+    if (!vu && !suffix.empty()) {
+        as.error(location, "unexpected instruction suffix");
+        return;
+    }
+    auto values = vu ? vu_operands(as, cursor, entry, suffix) : parse_operands(as, cursor, entry, name);
     if (!values) return;
     if (pair || (values->size() == 2 && (*values)[1].address_macro &&
                  entry.operands[1].type.relocated_bits == 16)) {

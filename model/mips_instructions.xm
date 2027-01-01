@@ -2008,6 +2008,7 @@ instruction "cache" {
 
 instruction "mfc2" {
     architecture = "mips";
+    excludes = ["vu0"];
     operands = ["rt:gpr32", "rd:cp2"];
     encoding = "010010 00000 rt:5 rd:5 00000000 000";
     writes = ["rt"];
@@ -2028,6 +2029,7 @@ instruction "mfc2/select" {
 
 instruction "mtc2" {
     architecture = "mips";
+    excludes = ["vu0"];
     operands = ["rt:gpr32", "rd:cp2"];
     encoding = "010010 00100 rt:5 rd:5 00000000 000";
     reads = ["rt"];
@@ -2049,6 +2051,7 @@ instruction "mtc2/select" {
 
 instruction "cfc2" {
     architecture = "mips";
+    excludes = ["vu0"];
     operands = ["rt:gpr32", "rd:cp2c"];
     encoding = "010010 00010 rt:5 rd:5 00000000 000";
     writes = ["rt"];
@@ -2059,6 +2062,7 @@ instruction "cfc2" {
 
 instruction "ctc2" {
     architecture = "mips";
+    excludes = ["vu0"];
     operands = ["rt:gpr32", "rd:cp2c"];
     encoding = "010010 00110 rt:5 rd:5 00000000 000";
     reads = ["rt"];
@@ -2070,6 +2074,7 @@ instruction "ctc2" {
 
 instruction "dmfc2" {
     architecture = "mips";
+    excludes = ["vu0"];
     operands = ["rt:gpr64", "rd:cp2"];
     encoding = "010010 00001 rt:5 rd:5 00000000 000";
     features = ["mips3"];
@@ -2089,6 +2094,7 @@ instruction "dmfc2/select" {
 
 instruction "dmtc2" {
     architecture = "mips";
+    excludes = ["vu0"];
     operands = ["rt:gpr64", "rd:cp2"];
     encoding = "010010 00101 rt:5 rd:5 00000000 000";
     features = ["mips3"];
@@ -2110,7 +2116,7 @@ instruction "lwc2" {
     architecture = "mips";
     operands = ["rt:cp2", "address:mem32"];
     encoding = "110010 address.base:5 rt:5 address.offset:16";
-    excludes = ["mips32r6", "mips64r6", "octeon"];
+    excludes = ["vu0", "mips32r6", "mips64r6", "octeon"];
     reads = ["memory"];
     hazards = ["load", "coprocessor-load", "coprocessor"];
     hazard_writes = ["cp2-input@cp2-write:1"];
@@ -2132,7 +2138,7 @@ instruction "swc2" {
     architecture = "mips";
     operands = ["rt:cp2", "address:mem32"];
     encoding = "111010 address.base:5 rt:5 address.offset:16";
-    excludes = ["mips32r6", "mips64r6", "octeon"];
+    excludes = ["vu0", "mips32r6", "mips64r6", "octeon"];
     writes = ["memory"];
     hazards = ["coprocessor"];
     reads = ["cp2"];
@@ -2154,7 +2160,7 @@ instruction "ldc2" {
     operands = ["rt:cp2", "address:mem64"];
     encoding = "110110 address.base:5 rt:5 address.offset:16";
     features = ["mips2"];
-    excludes = ["mips32r6", "mips64r6", "octeon"];
+    excludes = ["vu0", "mips32r6", "mips64r6", "octeon"];
     reads = ["memory"];
     hazards = ["load", "coprocessor-load", "coprocessor"];
 }
@@ -2174,7 +2180,7 @@ instruction "sdc2" {
     operands = ["rt:cp2", "address:mem64"];
     encoding = "111110 address.base:5 rt:5 address.offset:16";
     features = ["mips2"];
-    excludes = ["mips32r6", "mips64r6", "octeon"];
+    excludes = ["vu0", "mips32r6", "mips64r6", "octeon"];
     writes = ["memory"];
     hazards = ["coprocessor"];
 }
@@ -2193,7 +2199,7 @@ instruction "bc2f" {
     architecture = "mips";
     operands = ["target:branch"];
     encoding = "010010 01000 000 00 target:16";
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["vu0", "mips32r6", "mips64r6"];
     hazards = ["coprocessor", "condition-read"];
     control = "branch";
     delay_slot = true;
@@ -2216,7 +2222,7 @@ instruction "bc2fl" {
     operands = ["target:branch"];
     encoding = "010010 01000 000 10 target:16";
     features = ["mips2"];
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["vu0", "mips32r6", "mips64r6"];
     hazards = ["coprocessor", "condition-read"];
     control = "branch";
     delay_slot = true;
@@ -2240,7 +2246,7 @@ instruction "bc2t" {
     architecture = "mips";
     operands = ["target:branch"];
     encoding = "010010 01000 000 01 target:16";
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["vu0", "mips32r6", "mips64r6"];
     hazards = ["coprocessor", "condition-read"];
     control = "branch";
     delay_slot = true;
@@ -2263,7 +2269,7 @@ instruction "bc2tl" {
     operands = ["target:branch"];
     encoding = "010010 01000 000 11 target:16";
     features = ["mips2"];
-    excludes = ["mips32r6", "mips64r6"];
+    excludes = ["vu0", "mips32r6", "mips64r6"];
     hazards = ["coprocessor", "condition-read"];
     control = "branch";
     delay_slot = true;

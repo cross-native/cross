@@ -461,6 +461,50 @@ a function, with no intervening calls. For minimum and maximum use
 `$::_min_s` and `$::_max_s`. The EE form of `rsqrt.s` divides the first
 source by the square root of the second. `sqrt.s` reads the `ft` field.
 
+### VU0 macro mode
+
+The R5900 assembler and instruction built-ins expose the vector unit
+as coprocessor 2. Enable COP2 and arrange exclusive use before issuing
+these instructions. This interface does not assemble microprograms.
+
+```text
+    lqc2       $vf1,0($4)
+    lqc2       $vf2,0($5)
+    vmulax     $ACC,$vf1,$vf2
+    vmaddy.xyz $vf1,$vf1,$vf2
+    sqc2       $vf1,0($6)
+```
+
+The destination suffix selects the lanes to replace. Omit it for
+`.xyzw`. In this example the final multiply-add retains the old W
+of `$vf1`. Use aligned 16-byte addresses for both transfers. VU0 has
+32 four-word registers and 16 integer registers. Reads of `$vf0` give
+(0, 0, 0, 1) in floating point and reads of `$vi0` give zero.
+
+Instruction built-ins take constant register numbers. A variable
+destination mask comes first, with X, Y, Z and W worth 8, 4, 2 and 1.
+Omit implicit ACC, I, Q and R. A scalar component follows its VF
+number as 0 through 3. The body above can be written as follows.
+
+```text
+    $::_lqc2(1, *a);
+    $::_lqc2(2, *b);
+    $::_vmulax(15, 1, 2);
+    $::_vmaddy(14, 1, 1, 2);
+    $::_sqc2(1, *outp);
+```
+
+Use `$::_vdiv(1, 0, 2, 3)` to divide X of VF1 by W of VF2. After
+`vdiv`, `vsqrt` or `vrsqrt`, issue `$::_vwaitq();` before using Q.
+`qmfc2` and `qmtc2` transfer a 16-byte vector through a GPR.
+`cfc2` and `ctc2` transfer a word through a GPR. Control numbers
+0–15 name the integer registers, 16–18 the status, MAC and clip
+flags and 20–22 R, I and Q. The transfer suffix `.i` requests the
+microprogram interlock. The default and `.ni` omit it. Use `_i` or
+`_ni` on built-in names. The `vcallms` assembly address is in bytes,
+the built-in operand in eight-byte instructions. See
+`model/mips_vu0.xm` for the forms, effects and timings.
+
 ## Nintendo Switch
 
 Use `-mprofile=switch` for position-independent AArch64 code. Save the

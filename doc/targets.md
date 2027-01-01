@@ -1178,7 +1178,8 @@ doubleword multiply or divide. It includes the `mmi` feature for the
 128-bit multimedia instructions, shift amount register and quadword
 loads and stores. The compiler expands doubleword arithmetic
 that needs those instructions into inline word operations. It uses software
-floating point by default. On this CPU `-mnon-ieee-float` accepts the
+floating point by default. The R5900 also supports [VU0 macro instructions](consoles.md#vu0-macro-mode)
+in assembly and instruction built-ins. On this CPU `-mnon-ieee-float` accepts the
 [Emotion Engine's arithmetic](consoles.md#playstation-2) and selects its
 single-precision FPU. `-mhard-float` on its own does not grant that permission. MIPS-3D, MSA, MDMX,
 paired single, and SmartMIPS are not modeled. Release 3 and 5 CPUs

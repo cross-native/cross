@@ -1714,8 +1714,9 @@ void add_builtin_forms(const TargetInfo& target, std::string_view name,
                     auto& constraints = uses_register ? form.register_constraints : form.constraints;
                     constraints.push_back(std::move(relation));
                 }
-                if (entry.branch_condition == InstructionBranchCondition::FccTrue ||
-                    entry.branch_condition == InstructionBranchCondition::FccFalse)
+                if ((entry.branch_condition == InstructionBranchCondition::FccTrue ||
+                     entry.branch_condition == InstructionBranchCondition::FccFalse) &&
+                    names_resource(entry.reads, "fcsr"))
                     required_features.push_back("hard-float");
                 std::vector<std::string_view> unique;
                 for (const auto feature : required_features) {
