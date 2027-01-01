@@ -208,14 +208,19 @@ static void print_word(std::ostream& out, const IssuedInstruction& word, bool nu
 
 void print_function_code(std::ostream& output, std::string_view directives,
                          std::span<const PlannedCode> code, bool numeric_gprs,
-                         const machine::Function& function, native::EndingRecorder& endings) {
+                         const machine::Function& function, native::EndingRecorder& endings,
+                         std::span<std::size_t> positions) {
     bool delay = false, returning = false;
     std::optional<machine::BlockId> block;
     std::size_t printed = 0;
     for (const auto& record : code) {
         const auto* word = std::get_if<IssuedInstruction>(&record);
         const auto* label = std::get_if<PlannedLabel>(&record);
+        const auto mark = [&] {
+            if (!positions.empty()) positions[&record - code.data()] = static_cast<std::size_t>(output.tellp());
+        };
         if (!word && !label) {
+            mark();
             endings.barrier();
             continue;
         }
@@ -252,6 +257,7 @@ void print_function_code(std::ostream& output, std::string_view directives,
             endings.barrier();
             output << label->name << ":\n";
         }
+        mark();
         printed = offset;
     }
     output << directives.substr(printed);

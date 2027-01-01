@@ -64,6 +64,7 @@ Use `-emit-gimple=rtl` for optimized GIMPLE input to GCC's RTL passes.
 
 | Option | Default | Effect |
 | --- | --- | --- |
+| `-fasm-clocks` | off | With `-S`, show [issue clocks](#issue-clocks) for a MIPS tuning CPU with a two-pipe schedule. |
 | `-fstack-usage` | off | With `-S` or `-c` write a GCC-style stack report beside the output with suffix `.su`. |
 
 `-fstack-usage` writes one line per emitted function, in output order:
@@ -2761,6 +2762,27 @@ An instruction form gives `MNEMONIC OPERANDS [FEATURES]`, an optional
 `alias of NAME` or `macro`, the built-in or `no built-in (REASON)`
 and `source: FILE:LINE`. One listed feature suffices. `!NAME` excludes a
 feature.
+
+### Issue clocks
+
+```sh
+cc -S -O2 -mprofile=n64-rsp -fasm-clocks filter.x
+```
+
+Each instruction has its estimated issue clock, numbered from one in
+each block. A multiword instruction has one clock per word. Two instructions
+marked `pair 1` and `pair 2` issue together. For example, `# clock 7 pair 1
+wait 3 vector` means that a vector input held the pair for three clocks
+before it issued in clock seven. Other waits name the scalar bank, a
+coprocessor, a busy pipe, the memory port or a taken branch. A pair
+that occupies the pipes for an extra clock ends with `hold 1 pipe`.
+
+A `# block 1 total 13 clocks` comment ends the block. Direct targets
+begin new blocks. A transfer ends its block after its delay slot. The
+estimate starts with ready inputs except at a straight loop that jumps
+back to its own start. There it includes the previous iteration's results
+and the cost of taking the branch back. The schedule of the tuning CPU
+supplies the costs. The estimate omits cache misses and DMA.
 
 ### Machine IR
 

@@ -102,6 +102,13 @@ global V start(in V x, in V y, in u32 n) {
     if initial:
         Path('timing.xm').write_text(model.replace('taken.pair-align=3', 'taken.pair-align=0'))
         assert body(align, option)[1].startswith('vxor')
+        listed = body(align, '-fasm-clocks')
+        assert '# block 1 total 2 clocks' in listed
+        assert '# block 2 total 4 clocks' in listed
+        assert listed[3].endswith('# clock 2 pair 1 wait 1 branch'), listed
+        assert listed[4].endswith('# clock 2 pair 2')
+        assert listed[6].startswith('nop') and listed[6].endswith('# clock 4')
+        assert listed == body(align, '-g', '-fasm-clocks')
 
 if runner := os.getenv('CROSS_RSP_RUNNER'):
     ld, layout = sys.argv[3:5]
@@ -118,3 +125,59 @@ if runner := os.getenv('CROSS_RSP_RUNNER'):
             b, = struct.unpack_from('>h', data, 32 + 2*(i % 8))
             struct.pack_into('>h', expected, 1024 + 2*i, min(32767, (a*b + 16384) // 32768))
         assert Path('output').read_bytes() == expected, n
+
+
+# Coprocessor moves use the load and store ports. The third move
+# encounters both reservations, two cycles behind the first two.
+bus = Path('bus.x')
+bus.write_text('''
+global void run() {
+    $::_ctc2(0,0);
+    $::_ctc2(0,1);
+    $::_ctc2(0,2);
+    $::_break();
+}
+''')
+listed = body(bus, '-fasm-clocks')
+assert listed[2].endswith('# clock 5 wait 2 memory'), listed
+assert listed[4] == '# block 1 total 6 clocks'
+assert listed[-1] == '# block 2 total 2 clocks'
+
+# While a vector input is pending the older word can itself be
+# blocked by a load from two cycles before.
+bus.write_text('''
+typedef i16 V [[ext_vector_type(8)]];
+global void run() {
+    V x = *(V *)256, t;
+    $::_ctc2(0,1);
+    $::_vmulf(t,x,x,0);
+    $::_break();
+}
+''')
+listed = body(bus, '-fasm-clocks')
+assert listed[2].endswith('# clock 6 pair 1 wait 1 vector wait 1 memory wait 1 vector'), listed
+assert listed[3].endswith('# clock 6 pair 2')
+
+# Identical suffixes at different clocks must still share code. The
+# jump and its filled slot are inserted after local scheduling.
+tails = Path('tails.x')
+tails.write_text('''
+[[noinline]] global u32 a(u32 x) {
+    x = (x ^ 13) + 11;
+    x = x ^ 99;
+    return (x >> 4) + x;
+}
+[[noinline]] global u32 b(u32 x) {
+    x = (x ^ 37) + 4;
+    x = (x ^ 13) + 11;
+    x = x ^ 99;
+    return (x >> 4) + x;
+}
+''')
+plain = body(tails, '-Os')
+assert plain[0].startswith('beq') and '.Lcross.tail.' in plain[0]
+listed = body(tails, '-Os', '-fasm-clocks')
+assert [w.split('\t# clock ')[0] for w in listed if '# clock ' in w] == plain, listed
+assert listed[0].endswith('# clock 1') and listed[1].endswith('# clock 2')
+assert listed[2] == '# block 1 total 2 clocks'
+assert listed[-1] == '# block 2 total 5 clocks'

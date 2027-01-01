@@ -5,6 +5,7 @@
 
 #include "backend/native/function_jobs.hpp"
 #include "backend/native/list_schedule.hpp"
+#include "backend/native/issue_listing.hpp"
 #include "backend/native/machine_transform.hpp"
 #include "middle/mir_analysis.hpp"
 #include "middle/shrink_wrap.hpp"
@@ -57,6 +58,16 @@ bool FunctionPlanner::requires_branch_base(const machine::Function& original, co
 }
 
 namespace {
+
+struct ClockListing final : mir::AssemblyListing {
+    explicit ClockListing(const Subtarget& target) : cpu(target) {}
+    const Subtarget& cpu;
+    std::vector<PlannedCode> code;
+    std::vector<std::size_t> positions;
+
+    void edit(unsigned start, unsigned length, unsigned added, unsigned jump, bool filled) override;
+    void annotate(std::string& text) override;
+};
 
 // A branch reaches from PC+4 to any signed 16-bit word displacement.
 constexpr std::uint64_t pic_reach = 1U << 17;
@@ -449,8 +460,16 @@ std::optional<mir::FunctionAssembly> FunctionPlanner::emit_function(
     else if (!may_end_short_loop(function))
         endings.begin(function, entity, options_, plan_.entry_alignment, 1U << 17, 8,
                       "\tbeq\t$0,$0,", "\tnop\n");
+    std::shared_ptr<ClockListing> listing;
+    std::span<std::size_t> positions;
+    if (resolved_bool(options_, "f.asm-clocks") && pair_schedule(subtarget_)) {
+        listing = std::make_shared<ClockListing>(subtarget_);
+        listing->positions.resize(plan_.hazards.code().size());
+        positions = listing->positions;
+    }
     print_function_code(out, std::move(plan_.directives).str(), plan_.hazards.code(), numeric_gprs_,
-                        function, endings);
+                        function, endings, positions);
+    if (listing) listing->code = plan_.hazards.take_code();
     plan_.directives.str({});
     emit_literal_pools(function, out);
     emit_jump_tables(function, out);
@@ -466,7 +485,7 @@ std::optional<mir::FunctionAssembly> FunctionPlanner::emit_function(
         for (auto& exit : recorded.exits)
             for (auto& word : exit.words) word.slot = false;
     return mir::FunctionAssembly{function.source, std::move(out).str(), plan_.stack_usage,
-                                 plan_.used_shared_literals, std::move(recorded)};
+                                 plan_.used_shared_literals, std::move(recorded), std::move(listing)};
 }
 
 // The assembler temporary is outside allocation. A source or ABI can
@@ -958,10 +977,16 @@ class PairClock {
 public:
     explicit PairClock(const Subtarget& cpu) : pipes_(cpu) {}
 
-    IssueTime probe(const IssuedOp& op) const {
+    IssueTime probe(const IssuedOp& op, native::IssueLine* line = nullptr) const {
         unsigned ready = 0;
-        for (std::size_t i = 0; i < ready_.size(); ++i)
-            if (op.itself.reads.test(i)) ready = std::max(ready, ready_[i]);
+        for (std::size_t i = 0; i < ready_.size(); ++i) {
+            if (!op.itself.reads.test(i)) continue;
+            ready = std::max(ready, ready_[i]);
+            if (line) {
+                auto& until = i < fpr_physical_base ? line->scalar : line->coprocessor;
+                until = std::max(until, ready_[i]);
+            }
+        }
         const bool conflict = (previous_ & (op.itself.reads | op.itself.writes)).any() ||
             (flags_ & (op.flag_reads | op.flag_writes));
         return pipes_.start(op.kind, ready, conflict, op.bus_store);
@@ -969,8 +994,13 @@ public:
 
     unsigned start(const IssuedOp& op) const { return probe(op).at; }
 
-    IssueTime issue(const IssuedOp& op) {
-        const auto time = probe(op);
+    IssueTime issue(const IssuedOp& op, native::IssueLine* line = nullptr) {
+        if (line) {
+            line->before = cycle();
+            line->blocked = pipes_.store_blocks();
+            line->store = op.bus_store;
+        }
+        const auto time = probe(op, line);
         const auto shift = time.paired ? time.at + 1 - cycle() : 0;
         pipes_.issue(op.kind, time, op.issue - op.width + 1, op.bus_load, op.bus_store);
         // A two-word LI builds its result in place.
@@ -1092,6 +1122,118 @@ struct IssueLayout {
 bool has_slot(WordFlow flow) {
     return flow == WordFlow::Conditional || flow == WordFlow::Annulled ||
            flow == WordFlow::Jump || flow == WordFlow::Call;
+}
+
+// Mirror text edits on the issued words, including a moved delay
+// slot. No assembly parsing and no annotations in instruction identity.
+void ClockListing::edit(unsigned start, unsigned length, unsigned added, unsigned jump, bool filled) {
+    const auto first = std::ranges::upper_bound(positions, start);
+    const auto last = std::ranges::upper_bound(positions, start + length);
+    const auto i = first - positions.begin();
+    auto at = code.begin() + i;
+    PlannedCode slot;
+    if (filled && jump) slot = std::move(*at);
+    at = code.erase(at, code.begin() + (last - positions.begin()));
+    positions.erase(first, last);
+    for (auto j = static_cast<std::size_t>(i); j < positions.size(); ++j)
+        positions[j] = positions[j] - length + added;
+    if (!added) return;
+    if (!jump) {
+        code.insert(at, PlannedLabel{{}, true});
+        positions.insert(positions.begin() + i, start + added);
+        return;
+    }
+    if (jump < added) {
+        if (!filled) std::get<IssuedInstruction>(slot).opcode = Instruction::Nop;
+        at = code.insert(at, std::move(slot));
+        positions.insert(positions.begin() + i, start + added);
+    }
+    IssuedInstruction branch;
+    branch.opcode = Instruction::Beq;
+    branch.flow = jump < added ? WordFlow::Jump : WordFlow::Exit;
+    code.insert(at, std::move(branch));
+    positions.insert(positions.begin() + i, start + jump);
+}
+
+// Label-only fallthroughs are part of the same issue stream. Direct
+// targets and transfers (including the slot) bound the listed blocks.
+void ClockListing::annotate(std::string& text) {
+    const IssueLayout layout(code);
+    std::vector<std::string> notes(code.size());
+    std::vector<bool> target(code.size());
+    for (const auto& record : code) {
+        if (const auto* word = std::get_if<IssuedInstruction>(&record))
+            if (auto dest = layout.target(*word)) target[*dest] = true;
+    }
+
+    unsigned block = 0;
+    std::vector<std::size_t> words;
+    const auto flush = [&] {
+        if (words.empty()) return;
+        const auto word = [&](std::size_t i) -> const IssuedInstruction& {
+            return std::get<IssuedInstruction>(code[words[i]]);
+        };
+        PairClock clock(cpu);
+        if (words.size() >= 2) {
+            const auto& last = word(words.size() - 2);
+            const auto to = layout.target(last);
+            if (has_slot(last.flow) && to && layout.pc[*to] == layout.pc[words[0]])
+                for (auto index : words)
+                    clock.issue(issued_op<true>(cpu, std::get<IssuedInstruction>(code[index]), false));
+        }
+        const auto base = clock.cycle();
+        if (base) clock.taken(layout.pc[words[0]]);
+        std::vector<native::IssueLine> lines;
+        lines.reserve(words.size());
+        for (std::size_t i = 0; i < words.size(); ++i) {
+            auto op = issued_op<true>(cpu, word(i), false);
+            // Either end of a two-word LI can have a different partner.
+            const auto width = op.width;
+            op.issue -= width - 1;
+            op.latency -= width - 1;
+            op.width = 1;
+            for (unsigned part = 0; part < width; ++part) {
+                auto& line = lines.emplace_back();
+                line.record = words[i];
+                const auto time = clock.issue(op, &line);
+                line.start = time.at;
+                line.hold = clock.cycle() - time.at - 1;
+                line.second = time.paired;
+                if (time.paired) lines[lines.size() - 2].start = time.at;
+            }
+        }
+        const auto bank = cpu.has_feature(Feature::Rsp) ? "vector" : "coprocessor";
+        for (std::size_t i = 0; i < lines.size(); ++i) {
+            auto* next = i + 1 < lines.size() && lines[i + 1].second ? &lines[i + 1] : nullptr;
+            notes[lines[i].record] += lines[i].comment(base, i == 0, bank, next);
+        }
+        notes[words.back()] += "\n\t# block " + std::to_string(++block) + " total " +
+            std::to_string(clock.cycle() - base) + " clocks";
+        words.clear();
+    };
+    bool slot = false;
+    for (std::size_t i = 0; i < code.size(); ++i) {
+        if (const auto* label = std::get_if<PlannedLabel>(&code[i])) {
+            if (!slot && (target[i] || label->external_entry)) flush();
+        } else if (const auto* word = std::get_if<IssuedInstruction>(&code[i])) {
+            words.push_back(i);
+            if (slot || word->mnemonic == "break" ||
+                (word->flow != WordFlow::Next && !has_slot(word->flow))) flush();
+            slot = has_slot(word->flow);
+        } else flush();
+    }
+    flush();
+    std::string result;
+    std::size_t copied = 0;
+    for (std::size_t i = 0; i < code.size(); ++i) {
+        if (notes[i].empty()) continue;
+        const auto end = positions[i] - 1;
+        result.append(text, copied, end - copied);
+        result += notes[i];
+        copied = end;
+    }
+    result.append(text, copied);
+    text = std::move(result);
 }
 
 // A pair at the head need not shorten the loop. It can displace

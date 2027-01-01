@@ -25,7 +25,7 @@ inline bool pair_schedule(const Subtarget& cpu) {
 }
 
 struct IssueTime {
-    unsigned at{}, memory_wait{};
+    unsigned at{};
     bool paired{};
 };
 
@@ -47,7 +47,7 @@ public:
                 const auto blocked = paired ? blocked_ : blocked_ | load_;
                 while (at - last_ < 32 && (blocked & (1U << (at - last_)))) ++at;
             }
-            return IssueTime{at, at - start, paired};
+            return IssueTime{at, paired};
         };
         if (join) {
             const auto together = probe(true);
@@ -57,7 +57,7 @@ public:
     }
 
     void issue(IssueClass kind, IssueTime time, unsigned interval, bool load, bool store) {
-        const auto [at, wait, paired] = time;
+        const auto [at, paired] = time;
         if (paired && interval_ > 1) available_[index(first_)] = at + interval_;
         if (interval > 1) available_[index(kind)] = at + interval;
         if (const auto distance = cost(IssueClass::LoadDistance)) {
@@ -85,6 +85,10 @@ public:
     }
 
     unsigned cycle() const { return next_; }
+
+    unsigned store_blocks() const {
+        return next_ - last_ < 32 ? (blocked_ | load_) >> (next_ - last_) : 0;
+    }
 
     unsigned pair(IssueClass a, IssueClass b) const {
         if ((cost(a) | cost(b)) != 3) return 0;

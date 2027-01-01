@@ -1849,6 +1849,12 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
     const auto* target = target_for_triple(options.target);
     auto subtarget = resolve_subtarget(*target, options, diagnostics);
     if (!subtarget) return 1;
+    if (resolved_bool(options, "f.asm-clocks") &&
+        (options.emit != EmitKind::Assembly || target->architecture != "mips" ||
+         subtarget->schedule().empty() || subtarget->issue_width() != 2)) {
+        diagnostics.command_error("-fasm-clocks requires -S and a MIPS tuning CPU with a two-pipe schedule");
+        return 1;
+    }
     if (options.profile_sample_capture &&
         (subtarget->object_format() != ObjectFormat::Elf || serializer(options.emit) ||
          !target->supports_sample_capture)) {
@@ -2597,9 +2603,11 @@ int run_cc(int argc, char** argv, Diagnostics& diagnostics, CompilerOptions& opt
             managed_mir, hir_module, *subtarget, group_options, debug, messages);
         auto functions = std::move(managed.functions);
         native::share_endings(functions, hir_module, group_options, subtarget->object_format(), debug);
-        for (auto& body : functions)
+        for (auto& body : functions) {
+            if (body.listing) body.listing->annotate(body.text);
             if (const auto* cpu = hir_module.function(body.function).target_override)
                 backend->function_directives(body.text, *cpu);
+        }
         if (group_options.print_inlining) {
             std::unordered_map<std::uint32_t, std::pair<std::uint64_t, std::uint64_t>> estimates;
             for (const auto& f : managed_mir.functions)

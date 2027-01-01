@@ -111,6 +111,8 @@ struct Exit {
 struct Edit {
     unsigned start, length;
     std::string replacement;
+    unsigned jump{};
+    bool filled{};
 };
 using Edits = std::map<mir::FunctionAssembly*, std::vector<Edit>>;
 std::string_view spelling(const Exit& exit, const mir::EndWord& word) {
@@ -221,20 +223,27 @@ void share_endings(std::vector<mir::FunctionAssembly>& functions, const hir::Mod
                            std::to_string(next_label++);
         labels.push_back({kept[index].begin, 0, label + ":\n"});
         std::string jump = plan.jump + label + "\n";
+        const bool filled = plan.delay && start && words[start - 1].slot;
+        const auto transfer = static_cast<unsigned>(jump.size());
         if (plan.delay) {
-            if (start && words[start - 1].slot) jump += spelling(exit, words[--start]);
+            if (filled) jump += spelling(exit, words[--start]);
             else jump += plan.delay;
         }
         for (std::size_t i = start; i < words.size(); ++i) {
             const auto& word = words[i];
-            edits[exit.body].push_back({word.begin, word.end - word.begin, std::move(jump)});
+            edits[exit.body].push_back({word.begin, word.end - word.begin, std::move(jump),
+                                        i == start ? transfer : 0U, filled});
             jump.clear();
         }
     }
     for (auto& [body, changes] : edits) {
         std::stable_sort(changes.begin(), changes.end(), [](auto& a, auto& b) { return a.start > b.start; });
-        for (const auto& change : changes)
+        for (const auto& change : changes) {
+            if (body->listing)
+                body->listing->edit(change.start, change.length, static_cast<unsigned>(change.replacement.size()),
+                                    change.jump, change.filled);
             body->text.replace(change.start, change.length, change.replacement);
+        }
     }
 }
 

@@ -522,7 +522,8 @@ IssuedRegisters issued_registers(const Subtarget& subtarget, const IssuedInstruc
 void schedule_issued_words(HazardPass& hazards, const Subtarget& subtarget, bool ordered_traps);
 void print_function_code(std::ostream& output, std::string_view directives,
                          std::span<const PlannedCode> code, bool numeric_gprs,
-                         const machine::Function& function, native::EndingRecorder& endings);
+                         const machine::Function& function, native::EndingRecorder& endings,
+                         std::span<std::size_t> positions);
 
 struct ActiveSignature {
     const AbiEntry* abi{};

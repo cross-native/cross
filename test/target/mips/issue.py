@@ -64,6 +64,14 @@ tune = '-mtune=r5900'
 scheduled = body(tune)
 assert [s.split()[0] for s in scheduled] == ['sll', 'sll', 'xori', 'ori', 'jr', 'addu'], scheduled
 assert body(tune, '-g') == scheduled
+listed = body(tune, '-fasm-clocks')
+assert [word.split('\t# clock ')[0] for word in listed[:-1]] == scheduled
+assert [word.split('# clock ')[1] for word in listed[:-1]] == [
+    f'{cycle} pair {slot}' for cycle in range(1, 4) for slot in (1, 2)]
+assert listed[-1] == '# block 1 total 3 clocks'
+assert body(tune, '-fasm-clocks', '-fno-asm-clocks') == scheduled
+assert 'requires -S' in run(*target, tune, '-c', '-fasm-clocks', source, reject=True)
+assert 'two-pipe schedule' in run(*target, option, '-mtune=plain', '-S', '-fasm-clocks', source, reject=True)
 original = body(tune, '-fno-schedule-insns2')
 assert sorted(original) == sorted(scheduled) and original != scheduled
 assert body(option, '-mtune=plain') == original
