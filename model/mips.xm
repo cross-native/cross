@@ -1880,6 +1880,33 @@ cpu "r3000" {
     instruction "c.un.d" { latency = 2; }
 }
 
+cpu "ps1" {
+    architecture = "mips";
+    inherits = "r3000";
+    features = ["mips1", "soft-float", "load-merge-forwarding", "gte"];
+    hazard_stages = ["cp2-write=4"];
+    operand_names = [
+        "cp2.vxy0=0", "cp2.vz0=1", "cp2.vxy1=2", "cp2.vz1=3",
+        "cp2.vxy2=4", "cp2.vz2=5", "cp2.rgbc=6", "cp2.otz=7",
+        "cp2.ir0=8", "cp2.ir1=9", "cp2.ir2=10", "cp2.ir3=11",
+        "cp2.sxy0=12", "cp2.sxy1=13", "cp2.sxy2=14", "cp2.sxyp=15",
+        "cp2.sz0=16", "cp2.sz1=17", "cp2.sz2=18", "cp2.sz3=19",
+        "cp2.rgb0=20", "cp2.rgb1=21", "cp2.rgb2=22", "cp2.res1=23",
+        "cp2.mac0=24", "cp2.mac1=25", "cp2.mac2=26", "cp2.mac3=27",
+        "cp2.irgb=28", "cp2.orgb=29", "cp2.lzcs=30", "cp2.lzcr=31",
+        "cp2c.rt11rt12=0", "cp2c.rt13rt21=1", "cp2c.rt22rt23=2", "cp2c.rt31rt32=3",
+        "cp2c.rt33=4", "cp2c.trx=5", "cp2c.try=6", "cp2c.trz=7",
+        "cp2c.l11l12=8", "cp2c.l13l21=9", "cp2c.l22l23=10", "cp2c.l31l32=11",
+        "cp2c.l33=12", "cp2c.rbk=13", "cp2c.gbk=14", "cp2c.bbk=15",
+        "cp2c.lr1lr2=16", "cp2c.lr3lg1=17", "cp2c.lg2lg3=18", "cp2c.lb1lb2=19",
+        "cp2c.lb3=20", "cp2c.rfc=21", "cp2c.gfc=22", "cp2c.bfc=23",
+        "cp2c.ofx=24", "cp2c.ofy=25", "cp2c.h=26", "cp2c.dqa=27",
+        "cp2c.dqb=28", "cp2c.zsf3=29", "cp2c.zsf4=30", "cp2c.flag=31"
+    ];
+    instruction "mfc2" { latency = 2; }
+    instruction "cfc2" { latency = 2; }
+}
+
 cpu "r2000" {
     architecture = "mips";
     inherits = "r3000";
@@ -2965,8 +2992,8 @@ profile "ps1" {
     inherits = "mipsel-elf";
     minimum_protection_unit = 4096;
     default_for = [];
-    m.arch = "r3000";
-    m.tune = "r3000";
+    m.arch = "ps1";
+    m.tune = "ps1";
     m.soft-float = true;
 }
 

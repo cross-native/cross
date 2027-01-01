@@ -1087,7 +1087,7 @@ Native MIPS by-value record interfaces support records through 8,191 bytes.
 | Profile | Triple | CPU | ABI |
 | --- | --- | --- | --- |
 | `mips-elf`, `mipsel-elf` | `mips-unknown-elf`, `mipsel-unknown-elf` | `generic` | `x32` |
-| `ps1` | `mipsel-unknown-elf` | `r3000` (MIPS I), `-msoft-float` | `x32` |
+| `ps1` | `mipsel-unknown-elf` | `ps1` (R3000 with GTE), `-msoft-float` | `x32` |
 | `r3000-o32` | `mips-unknown-elf` | `r3000` (MIPS I) | `o32` |
 | `r6000-eabi` | `mips-unknown-elf` | `r6000` (MIPS II) | `eabi32` |
 | `vr4300-o32` | `mips-unknown-elf` | `vr4300` (MIPS III) | `o32` |

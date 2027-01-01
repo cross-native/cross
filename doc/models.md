@@ -2211,6 +2211,7 @@ Standard MIPS instructions have 32 bits. The operand types:
 | `fpr32`, `fpr64` | `$f0` to `$f31`. An odd register holds a 32-bit value only where odd single-precision registers exist, and a 64-bit value only with 64-bit FPRs. | Its number. | A floating register of 32 or 64 bits; needs `hard-float`, and for 64 bits not `single-float`. |
 | `cpr`, `cpr64` | As `fpr32` and `fpr64`, or a coprocessor register `$0` to `$31`, which counts in no register mask and no hazard. | Its number. | As `fpr32` and `fpr64`. |
 | `fcc` | `$fcc0` to `$fcc7`. | Its number. | An integer constant from 0 to 7. It needs `hard-float`. |
+| `cp2`, `cp2c` | A data or control register `$0` through `$31`, or a name from the architecture CPU. | Its number. | An integer constant from 0 to 31. |
 | `cp0`, `hwr`, `fcr` | A coprocessor 0 register `$0` to `$31`; a hardware register of `rdhwr` `$0` to `$31`; an FPU control register `$0` to `$31` or `$f0` to `$f31`. | Its number. | A constant written in register syntax; `fcr` needs `hard-float`. |
 | `dspacc` | `$ac0` to `$ac3`. | Its number. | An integer constant from 0 to 3. |
 | `uimmN`, `simmN` | An unsigned or signed integer of `N` bits, from 1 to 32. | The value. | A constant of `N` bits. |
@@ -2237,7 +2238,21 @@ by the form's `fcc` operand, or FCC0 when the form has no such operand.
 register operands for overflow. A likely branch annuls its delay slot
 when the branch is untaken.
 
-The hazard classes are those of GNU as's reordering in `.set reorder` code.
+To describe a coprocessor, define a CPU derived from the host CPU.
+For example, `operand_names = ["cp2.vertex=4", "cp2c.scale=4"]` names
+data register 4 and control register 4. MIPS looks up an immediate
+operand by type and lower-case spelling. A CP2 name may have a leading
+`$`. Give each operation an instruction entry with a fixed opcode and
+fields for the variable operands. Use `reads` and `writes` to name the
+same state resource on the operations and transfers, `volatile` for
+observable effects, and `latency` for the result cost. A transfer with
+`hazard_writes = ["input@4"]` and a command with
+`hazard_uses = ["input@1"]` require two intervening instructions in
+compiler output. An interlocked result needs only its latency.
+
+In `.set reorder` code `coprocessor-command` requires two instructions
+after an uninterlocked coprocessor move or load. Other hazard classes
+follow GNU as.
 `load`: a load's register is ready one instruction late without
 `load-interlocks`. `coprocessor-load`: so is a loaded coprocessor register.
 `from-coprocessor` and `to-coprocessor`: so is the destination of a transfer
@@ -2560,6 +2575,7 @@ cpu "vr4300" {
 | `architecture` | text | none | yes |
 | `inherits` | text or list | none | no |
 | `features` | list | `[]` | no |
+| `operand_names` | list of distinct `TYPE.name=0..255` settings, inherited by key | `[]` | no |
 | `hazard_stages` | list of distinct `NAME=0..255` settings | `[]` | no |
 | `issue_width` | integer | `1` | no |
 | `in_order` | bool | `false` | no |

@@ -674,6 +674,10 @@ if(BUILD_TESTING)
             ARCHS x86_64
             LABELS feature.attributes feature.abi feature.frame check.runtime check.diagnostic
             ARGS $<TARGET_FILE:cross_cc>)
+        cross_target_tests(cross_gte "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/gte.py"
+            ARCHS mips
+            LABELS feature.assembler feature.codegen feature.model feature.hazards check.compile
+            ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> "${CMAKE_SOURCE_DIR}/doc/consoles.md")
         cross_target_tests(cross_function_target "${CMAKE_SOURCE_DIR}/test/backend/native/function_target.py"
             ARCHS x86_64 arm aarch64 powerpc mips
             LABELS feature.attributes feature.codegen feature.assembler feature.inlining check.compile check.diagnostic

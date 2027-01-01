@@ -432,7 +432,7 @@ Architecture with_level(const SubtargetTable& table, const Architecture& archite
                         std::string_view level, bool extensions) {
     auto features = architecture.features & ~level_features;
     if (!extensions) {
-        constexpr auto cpu_extensions = bit(Feature::Allegrex) |
+        constexpr auto cpu_extensions = bit(Feature::Allegrex) | bit(Feature::Gte) |
             bit(Feature::Octeon) | bit(Feature::OcteonPlus) | bit(Feature::Octeon2) |
             bit(Feature::Dsp) | bit(Feature::DspR2) | bit(Feature::Dsp64) | bit(Feature::Mt) |
             bit(Feature::Mcu) | bit(Feature::Crc) | bit(Feature::Ginv) |
@@ -657,6 +657,7 @@ inline constexpr std::uint32_t cp0 = 1U << 15;
 // conditional compact branch of Release 6.
 inline constexpr std::uint32_t transfer = 1U << 16;
 inline constexpr std::uint32_t forbidden_slot = 1U << 17;
+inline constexpr std::uint32_t command = 1U << 18;
 inline constexpr std::uint32_t any = ~0U;
 } // namespace effect
 
@@ -748,6 +749,7 @@ EffectPlan effect_plan(const ModelInstruction& entry) {
                       : hazard == "from-coprocessor" ? load_coprocessor
                       : hazard == "to-coprocessor"   ? coprocessor_move
                       : hazard == "coprocessor"      ? coprocessor
+                      : hazard == "coprocessor-command" ? command
                       : hazard == "condition-read"   ? read_condition
                       : hazard == "condition-write"  ? write_condition
                                                      : no_delay_slot;
@@ -1500,6 +1502,8 @@ int MipsTarget::insns_between(const Effects& first, const Effects* second) const
         if ((earlier & read_lo) != 0 && (later & write_lo) != 0) return 2;
         if ((earlier & read_hi) != 0 && (later & write_hi) != 0) return 2;
     }
+    if ((earlier & (coprocessor_move | coprocessor_load)) && (later & command) &&
+        !lock.transfer && (second || subtarget_.hazard_stages().contains("cp2-write"))) return 2;
     // Coprocessor 0 moves have a load's delay; FPU moves their own.
     const bool move_locked = (earlier & cp0) != 0 ? lock.load : lock.transfer;
     if ((!lock.load && (earlier & load_memory) != 0) ||
@@ -2027,6 +2031,8 @@ bool MipsTarget::shape_matches(const ModelInstruction& entry,
             continue;
         }
         switch (type_id(operand)) {
+        case OperandTypeId::Cp2:
+            break;
         case OperandTypeId::Immediate:
         case OperandTypeId::Expression:
             if (text.starts_with('$')) return false;
@@ -2127,6 +2133,20 @@ bool MipsTarget::parse_operand(Assembler& as, Cursor& cursor, const ModelInstruc
         return true;
     }
     const auto id = type_id(operand);
+    if (operand.type.kind == OperandKind::Immediate && !subtarget_.operand_names().empty()) {
+        auto probe = cursor;
+        probe.consume("$");
+        if (const auto name = probe.identifier()) {
+            const auto& names = subtarget_.operand_names();
+            const auto found = names.find(operand.type_name + "." + lower(*name));
+            if (found != names.end() && found->second <= operand.type.maximum &&
+                found->second >= operand.type.minimum) {
+                cursor.set_position(probe.position());
+                value.value = found->second;
+                return true;
+            }
+        }
+    }
     switch (id) {
     case OperandTypeId::Gpr: {
         const auto number = gpr(as, cursor);

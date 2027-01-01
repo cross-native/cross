@@ -4023,7 +4023,7 @@ private:
         if (!known_properties(properties,
                               {"architecture", "inherits", "features",
                                "issue_width", "in_order", "per_site_indirect_prediction",
-                               "indirect_miss_cost", "function_alignment", "hazard_stages", "schedule"})) {
+                               "indirect_miss_cost", "function_alignment", "hazard_stages", "operand_names", "schedule"})) {
             return std::nullopt;
         }
         CpuEntry result;
@@ -4046,8 +4046,12 @@ private:
             }
             result.features = std::move(*features);
         }
-        if (auto stages = list_property(properties, "hazard_stages")) {
-            for (const auto& text : *stages) {
+        for (const std::string property : {"hazard_stages", "operand_names"}) {
+            auto values = list_property(properties, property);
+            if (!values) continue;
+            const bool names = property == "operand_names";
+            auto& settings = names ? result.operand_names : result.hazard_stages;
+            for (const auto& text : *values) {
                 const auto eq = text.find('=');
                 const auto key = text.substr(0, eq);
                 unsigned stage{};
@@ -4058,9 +4062,9 @@ private:
                     !std::ranges::all_of(key, [](unsigned char c) {
                         return std::isalnum(c) || c == '_' || c == '-' || c == '.';
                     }) || error != std::errc{} || last != end || stage > 255 ||
-                    !result.hazard_stages.emplace(key, stage).second) {
-                    fail(properties.at("hazard_stages").line,
-                         "expected a distinct hazard stage 'NAME=0..255', got '" + text + "'");
+                    !settings.emplace(key, stage).second) {
+                    fail(properties.at(property).line, std::string("expected a distinct ") +
+                         (names ? "operand name" : "hazard stage") + " 'NAME=0..255', got '" + text + "'");
                     return std::nullopt;
                 }
             }
@@ -5074,6 +5078,7 @@ static ResolvedCpu resolve_cpu_properties(const ModelRegistry& registry, const C
     // rejected nearest entries that disagree, so deeper entries apply first.
     for (auto item = graph.rbegin(); item != graph.rend(); ++item) {
         const auto& cpu = *item->first;
+        for (const auto& [name, number] : cpu.operand_names) result.operand_names[name] = number;
         for (const auto& [name, stage] : cpu.hazard_stages) result.hazard_stages[name] = stage;
         if (cpu.schedule) result.schedule = *cpu.schedule;
         if (cpu.issue_width) result.issue_width = *cpu.issue_width;
@@ -5491,6 +5496,8 @@ bool check_cpus(const ModelRegistry& registry, Diagnostics& diagnostics,
         const auto graph = inheritance_graph(cpu, cpu_base);
         auto problem = inheritance_conflict(graph, [](const CpuEntry& entry) {
             std::map<std::string, unsigned> result;
+            for (const auto& [name, number] : entry.operand_names)
+                result.emplace("operand name '" + name + "'", number);
             for (const auto& [name, stage] : entry.hazard_stages)
                 result.emplace("hazard stage '" + name + "'", stage);
             if (entry.issue_width) result.emplace("'issue_width'", *entry.issue_width);

@@ -391,12 +391,15 @@ void FunctionPlanner::emit_machine_form(const machine::Function& function,
         word = encode_entry(entry, values, entry_bases);
     }
     instruction(value, form.assembly_mnemonic, operands, false, word, &form, immediates);
-    // A load without load interlocks: the next instruction must not read
-    // the register (ordinary and merge loads follow this already).
-    if (output && !subtarget_.has_feature(Feature::LoadInterlocks) &&
-        !hazard_load(form.assembly_mnemonic) &&
-        std::find(entry.hazards.begin(), entry.hazards.end(), "load") !=
-            entry.hazards.end()) {
+    // Immediate coprocessor register numbers have no allocation unit.
+    // The transfer delay applies to the allocated result.
+    const auto hazard = [&](std::string_view name) {
+        return std::ranges::find(entry.hazards, name) != entry.hazards.end();
+    };
+    if (output && ((!subtarget_.has_feature(Feature::LoadInterlocks) &&
+                    !hazard_load(form.assembly_mnemonic) && hazard("load")) ||
+                   (!subtarget_.has_feature(Feature::FpuTransferInterlocks) &&
+                    hazard("from-coprocessor")))) {
         mark_delayed_result(*output);
     }
 }
@@ -834,12 +837,15 @@ void FunctionPlanner::instruction(const machine::Instruction& selected, std::str
             word.effects.forwarded_merge_input = word.effects.delayed_result;
     }
     if (form) {
-        if (word.form && !subtarget_.has_feature(Feature::FpuCompareInterlocks)) {
+        if (word.form) {
             const auto hazard = [&](std::string_view name) {
                 return std::ranges::find(word.form->hazards, name) != word.form->hazards.end();
             };
-            word.effects.reads_fcc |= hazard("condition-read");
-            word.effects.writes_fcc |= hazard("condition-write");
+            if (hazard("coprocessor")) word.effects.events.set(static_cast<unsigned>(HazardEvent::Coprocessor));
+            if (!subtarget_.has_feature(Feature::FpuCompareInterlocks)) {
+                word.effects.reads_fcc |= hazard("condition-read");
+                word.effects.writes_fcc |= hazard("condition-write");
+            }
         }
         resolve_form_accesses(word.effects, *form, immediates);
         const auto implicit = [](const auto& resources, auto& units) {

@@ -472,6 +472,7 @@ const SubtargetTable subtargets{
         {"cond-move", false, true, {"mips1"}, {"mips32r6", "mips64r6"}},
         {"rotate", false, true, {"mips1"}, {}},
         {"vfpu", false, true, {"allegrex"}, {}},
+        {"gte", false, false, {"mips1"}, {}},
         // Pipeline interlocks are CPU facts rather than user-visible ISA
         // extensions.  The printer uses their absence to insert the exact
         // architectural separation required by older implementations.
@@ -651,8 +652,10 @@ std::optional<OperandType> operand_type(std::string_view name) {
         result.immediate_prefix = "$ac";
         return result;
     }
-    if (name == "cp0" || name == "cp2" || name == "hwr" || name == "fcr") {
-        auto result = number(name == "cp0" ? Id::Cp0 : name == "cp2" ? Id::Cp2 : name == "hwr" ? Id::Hwr : Id::Fcr, 31);
+    if (name == "cp0" || name == "cp2" || name == "cp2c" || name == "hwr" || name == "fcr") {
+        const auto type = name == "cp0" ? Id::Cp0 : name == "hwr" ? Id::Hwr
+                        : name == "fcr" ? Id::Fcr : Id::Cp2;
+        auto result = number(type, 31);
         result.exposable = true;
         result.immediate_prefix = "$";
         if (name == "fcr") result.required_features = {"hard-float"};
@@ -772,7 +775,7 @@ const InstructionModel instruction_model{
     operand_type,
     register_number,
     {"load", "coprocessor-load", "from-coprocessor", "to-coprocessor", "coprocessor",
-     "condition-read", "condition-write", "no-delay-slot"},
+     "condition-read", "condition-write", "no-delay-slot", "coprocessor-command"},
     {{"li", {OperandKind::Register, OperandKind::Expression},
       {"addiu", "ori", "lui", "dsll", "dsrl32"}},
      {"dli", {OperandKind::Register, OperandKind::Expression},

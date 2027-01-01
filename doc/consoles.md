@@ -108,9 +108,8 @@ jumps to EPC with `rfe` in the delay slot. Leave k0 and k1 free.
 Use an ordinary function for a callback invoked by the BIOS.
 
 Use `-mprofile=ps1` for little-endian R3000 code with software floating
-point and the `x32` ABI. The registry includes generic COP2 transfers.
-There are no named Geometry Transformation Engine (GTE) registers or
-geometry commands such as RTPS and NCLIP.
+point and the `x32` ABI. The `ps1` CPU adds the Geometry Transformation
+Engine (GTE) to the R3000.
 
 Save this as `start.s`. A PS-X EXE loader sets the stack and global
 pointer and can clear the zero range from the header. This entry also
@@ -155,6 +154,48 @@ room for the stack below `0x801fff00`. When changing the layout, keep
 `__stack_top` and `_gp` in agreement with the format's `stack` and
 `gp` parameters. The file is for an executable loader. It contains
 no disc file system.
+
+### Transforming a triangle with the GTE
+
+Enable COP2 in the status register (bit 30) and set up the rotation,
+translation, projection distance and screen offsets before calling
+this routine. Each input vertex occupies two words. Pack signed X and Y
+in the low and high halfwords of the first and put Z in the low halfword
+of the second. The three output words contain packed screen X and Y.
+
+```text
+global void project(in u32 *vertices, in u32 *screen) {
+    $::_lwc2(0, vertices[0]);
+    $::_lwc2(1, vertices[1]);
+    $::_lwc2(2, vertices[2]);
+    $::_lwc2(3, vertices[3]);
+    $::_lwc2(4, vertices[4]);
+    $::_lwc2(5, vertices[5]);
+    $::_rtpt();
+    $::_swc2(12, screen[0]);
+    $::_swc2(13, screen[1]);
+    $::_swc2(14, screen[2]);
+}
+```
+
+Use register numbers in built-ins. In assembly, `lwc2 VXY0,0($4)`,
+`ctc2 $6,$H`, `mfc2 $2,SXY2` and `cfc2 $3,FLAG` use the names in
+the `ps1` CPU entry of `model/mips.xm`. Data and control registers
+are separate banks. Both accept `$0` through `$31`.
+
+Commands accept optional `sf,lm` bits. Omit them for the usual encoding.
+`sf=1` shifts by twelve and `lm=1` clamps negative IR values to zero.
+For `mvmva sf,mx,v,cv,lm`, matrix 0–3 selects rotation, light, color
+or reserved, vector 0–3 selects V0, V1, V2 or IR, and translation 0–3
+selects TR, BK, FC or zero. For example, `$::_mvmva(1,0,2,0,0)`
+transforms V2 with the rotation matrix and translation.
+
+The processor waits for a preceding command when reading results or
+issuing another command. Leave two instructions after an input write
+(`mtc2`, `ctc2`, `lwc2`) before issuing a command, and one after `mfc2`
+or `cfc2` before using the general register. The compiler handles both
+distances for built-ins. In `.set noreorder` assembly supply the spacing
+yourself and keep GTE commands out of branch delay slots.
 
 ## PlayStation Portable
 

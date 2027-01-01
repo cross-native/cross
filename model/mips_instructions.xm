@@ -2008,6 +2008,8 @@ instruction "mfc2" {
     encoding = "010010 00000 rt:5 rd:5 00000000 000";
     writes = ["rt"];
     hazards = ["from-coprocessor", "coprocessor"];
+    reads = ["cp2"];
+    volatile = true;
 }
 
 instruction "mfc2/select" {
@@ -2026,6 +2028,9 @@ instruction "mtc2" {
     encoding = "010010 00100 rt:5 rd:5 00000000 000";
     reads = ["rt"];
     hazards = ["to-coprocessor", "coprocessor", "condition-write"];
+    hazard_writes = ["cp2-input@cp2-write:1"];
+    writes = ["cp2"];
+    volatile = true;
 }
 
 instruction "mtc2/select" {
@@ -2040,18 +2045,23 @@ instruction "mtc2/select" {
 
 instruction "cfc2" {
     architecture = "mips";
-    operands = ["rt:gpr32", "rd:cp2"];
+    operands = ["rt:gpr32", "rd:cp2c"];
     encoding = "010010 00010 rt:5 rd:5 00000000 000";
     writes = ["rt"];
     hazards = ["from-coprocessor", "coprocessor"];
+    reads = ["cp2"];
+    volatile = true;
 }
 
 instruction "ctc2" {
     architecture = "mips";
-    operands = ["rt:gpr32", "rd:cp2"];
+    operands = ["rt:gpr32", "rd:cp2c"];
     encoding = "010010 00110 rt:5 rd:5 00000000 000";
     reads = ["rt"];
     hazards = ["to-coprocessor", "coprocessor", "condition-write"];
+    hazard_writes = ["cp2-input@cp2-write:1"];
+    writes = ["cp2"];
+    volatile = true;
 }
 
 instruction "dmfc2" {
@@ -2099,6 +2109,9 @@ instruction "lwc2" {
     excludes = ["mips32r6", "mips64r6", "octeon"];
     reads = ["memory"];
     hazards = ["load", "coprocessor-load", "coprocessor"];
+    hazard_writes = ["cp2-input@cp2-write:1"];
+    writes = ["cp2"];
+    volatile = true;
 }
 
 instruction "lwc2/r6" {
@@ -2118,6 +2131,8 @@ instruction "swc2" {
     excludes = ["mips32r6", "mips64r6", "octeon"];
     writes = ["memory"];
     hazards = ["coprocessor"];
+    reads = ["cp2"];
+    volatile = true;
 }
 
 instruction "swc2/r6" {
@@ -2264,12 +2279,302 @@ instruction "bc2tl/cc" {
     likely = true;
 }
 
+# Geometry commands. Keep the conventional ignored command bits.
+instruction "rtps" {
+    architecture = "mips";
+    features = ["gte"];
+    operands = ["sf:uimm1=1", "lm:uimm1=0"];
+    encoding = "0100101 00001 sf:1 000000 00 lm:1 0000 000001";
+    reads = ["cp2"];
+    writes = ["cp2"];
+    volatile = true;
+    hazards = ["coprocessor", "coprocessor-command", "no-delay-slot"];
+    hazard_uses = ["cp2-input@1"];
+    latency = 15;
+}
+
+instruction "rtpt" {
+    architecture = "mips";
+    features = ["gte"];
+    operands = ["sf:uimm1=1", "lm:uimm1=0"];
+    encoding = "0100101 00010 sf:1 000000 00 lm:1 0000 110000";
+    reads = ["cp2"];
+    writes = ["cp2"];
+    volatile = true;
+    hazards = ["coprocessor", "coprocessor-command", "no-delay-slot"];
+    hazard_uses = ["cp2-input@1"];
+    latency = 23;
+}
+
+instruction "mvmva" {
+    architecture = "mips";
+    features = ["gte"];
+    operands = ["sf:uimm1=0", "mx:uimm2=0", "v:uimm2=0", "cv:uimm2=0", "lm:uimm1=0"];
+    encoding = "0100101 00100 sf:1 mx:2 v:2 cv:2 00 lm:1 0000 010010";
+    reads = ["cp2"];
+    writes = ["cp2"];
+    volatile = true;
+    hazards = ["coprocessor", "coprocessor-command", "no-delay-slot"];
+    hazard_uses = ["cp2-input@1"];
+    latency = 8;
+}
+
+instruction "nclip" {
+    architecture = "mips";
+    features = ["gte"];
+    operands = ["sf:uimm1=0", "lm:uimm1=0"];
+    encoding = "0100101 10100 sf:1 000000 00 lm:1 0000 000110";
+    reads = ["cp2"];
+    writes = ["cp2"];
+    volatile = true;
+    hazards = ["coprocessor", "coprocessor-command", "no-delay-slot"];
+    hazard_uses = ["cp2-input@1"];
+    latency = 8;
+}
+
+instruction "avsz3" {
+    architecture = "mips";
+    features = ["gte"];
+    operands = ["sf:uimm1=1", "lm:uimm1=0"];
+    encoding = "0100101 10101 sf:1 000000 00 lm:1 0000 101101";
+    reads = ["cp2"];
+    writes = ["cp2"];
+    volatile = true;
+    hazards = ["coprocessor", "coprocessor-command", "no-delay-slot"];
+    hazard_uses = ["cp2-input@1"];
+    latency = 5;
+}
+
+instruction "avsz4" {
+    architecture = "mips";
+    features = ["gte"];
+    operands = ["sf:uimm1=1", "lm:uimm1=0"];
+    encoding = "0100101 10110 sf:1 000000 00 lm:1 0000 101110";
+    reads = ["cp2"];
+    writes = ["cp2"];
+    volatile = true;
+    hazards = ["coprocessor", "coprocessor-command", "no-delay-slot"];
+    hazard_uses = ["cp2-input@1"];
+    latency = 6;
+}
+
+instruction "sqr" {
+    architecture = "mips";
+    features = ["gte"];
+    operands = ["sf:uimm1=0", "lm:uimm1=1"];
+    encoding = "0100101 01010 sf:1 000000 00 lm:1 0000 101000";
+    reads = ["cp2"];
+    writes = ["cp2"];
+    volatile = true;
+    hazards = ["coprocessor", "coprocessor-command", "no-delay-slot"];
+    hazard_uses = ["cp2-input@1"];
+    latency = 5;
+}
+
+instruction "op" {
+    architecture = "mips";
+    features = ["gte"];
+    operands = ["sf:uimm1=0", "lm:uimm1=0"];
+    encoding = "0100101 10111 sf:1 000000 00 lm:1 0000 001100";
+    reads = ["cp2"];
+    writes = ["cp2"];
+    volatile = true;
+    hazards = ["coprocessor", "coprocessor-command", "no-delay-slot"];
+    hazard_uses = ["cp2-input@1"];
+    latency = 6;
+}
+
+instruction "gpf" {
+    architecture = "mips";
+    features = ["gte"];
+    operands = ["sf:uimm1=0", "lm:uimm1=0"];
+    encoding = "0100101 11001 sf:1 000000 00 lm:1 0000 111101";
+    reads = ["cp2"];
+    writes = ["cp2"];
+    volatile = true;
+    hazards = ["coprocessor", "coprocessor-command", "no-delay-slot"];
+    hazard_uses = ["cp2-input@1"];
+    latency = 5;
+}
+
+instruction "gpl" {
+    architecture = "mips";
+    features = ["gte"];
+    operands = ["sf:uimm1=0", "lm:uimm1=0"];
+    encoding = "0100101 11010 sf:1 000000 00 lm:1 0000 111110";
+    reads = ["cp2"];
+    writes = ["cp2"];
+    volatile = true;
+    hazards = ["coprocessor", "coprocessor-command", "no-delay-slot"];
+    hazard_uses = ["cp2-input@1"];
+    latency = 5;
+}
+
+instruction "dcpl" {
+    architecture = "mips";
+    features = ["gte"];
+    operands = ["sf:uimm1=1", "lm:uimm1=0"];
+    encoding = "0100101 00110 sf:1 000000 00 lm:1 0000 101001";
+    reads = ["cp2"];
+    writes = ["cp2"];
+    volatile = true;
+    hazards = ["coprocessor", "coprocessor-command", "no-delay-slot"];
+    hazard_uses = ["cp2-input@1"];
+    latency = 8;
+}
+
+instruction "dpcs" {
+    architecture = "mips";
+    features = ["gte"];
+    operands = ["sf:uimm1=1", "lm:uimm1=0"];
+    encoding = "0100101 00111 sf:1 000000 00 lm:1 0000 010000";
+    reads = ["cp2"];
+    writes = ["cp2"];
+    volatile = true;
+    hazards = ["coprocessor", "coprocessor-command", "no-delay-slot"];
+    hazard_uses = ["cp2-input@1"];
+    latency = 8;
+}
+
+instruction "dpct" {
+    architecture = "mips";
+    features = ["gte"];
+    operands = ["sf:uimm1=1", "lm:uimm1=0"];
+    encoding = "0100101 01111 sf:1 000000 00 lm:1 0000 101010";
+    reads = ["cp2"];
+    writes = ["cp2"];
+    volatile = true;
+    hazards = ["coprocessor", "coprocessor-command", "no-delay-slot"];
+    hazard_uses = ["cp2-input@1"];
+    latency = 17;
+}
+
+instruction "intpl" {
+    architecture = "mips";
+    features = ["gte"];
+    operands = ["sf:uimm1=1", "lm:uimm1=0"];
+    encoding = "0100101 01001 sf:1 000000 00 lm:1 0000 010001";
+    reads = ["cp2"];
+    writes = ["cp2"];
+    volatile = true;
+    hazards = ["coprocessor", "coprocessor-command", "no-delay-slot"];
+    hazard_uses = ["cp2-input@1"];
+    latency = 8;
+}
+
+instruction "ncs" {
+    architecture = "mips";
+    features = ["gte"];
+    operands = ["sf:uimm1=1", "lm:uimm1=1"];
+    encoding = "0100101 01100 sf:1 000000 00 lm:1 0000 011110";
+    reads = ["cp2"];
+    writes = ["cp2"];
+    volatile = true;
+    hazards = ["coprocessor", "coprocessor-command", "no-delay-slot"];
+    hazard_uses = ["cp2-input@1"];
+    latency = 14;
+}
+
+instruction "nct" {
+    architecture = "mips";
+    features = ["gte"];
+    operands = ["sf:uimm1=1", "lm:uimm1=1"];
+    encoding = "0100101 01101 sf:1 000000 00 lm:1 0000 100000";
+    reads = ["cp2"];
+    writes = ["cp2"];
+    volatile = true;
+    hazards = ["coprocessor", "coprocessor-command", "no-delay-slot"];
+    hazard_uses = ["cp2-input@1"];
+    latency = 30;
+}
+
+instruction "ncds" {
+    architecture = "mips";
+    features = ["gte"];
+    operands = ["sf:uimm1=1", "lm:uimm1=1"];
+    encoding = "0100101 01110 sf:1 000000 00 lm:1 0000 010011";
+    reads = ["cp2"];
+    writes = ["cp2"];
+    volatile = true;
+    hazards = ["coprocessor", "coprocessor-command", "no-delay-slot"];
+    hazard_uses = ["cp2-input@1"];
+    latency = 19;
+}
+
+instruction "ncdt" {
+    architecture = "mips";
+    features = ["gte"];
+    operands = ["sf:uimm1=1", "lm:uimm1=1"];
+    encoding = "0100101 01111 sf:1 000000 00 lm:1 0000 010110";
+    reads = ["cp2"];
+    writes = ["cp2"];
+    volatile = true;
+    hazards = ["coprocessor", "coprocessor-command", "no-delay-slot"];
+    hazard_uses = ["cp2-input@1"];
+    latency = 44;
+}
+
+instruction "nccs" {
+    architecture = "mips";
+    features = ["gte"];
+    operands = ["sf:uimm1=1", "lm:uimm1=1"];
+    encoding = "0100101 10000 sf:1 000000 00 lm:1 0000 011011";
+    reads = ["cp2"];
+    writes = ["cp2"];
+    volatile = true;
+    hazards = ["coprocessor", "coprocessor-command", "no-delay-slot"];
+    hazard_uses = ["cp2-input@1"];
+    latency = 17;
+}
+
+instruction "ncct" {
+    architecture = "mips";
+    features = ["gte"];
+    operands = ["sf:uimm1=1", "lm:uimm1=1"];
+    encoding = "0100101 10001 sf:1 000000 00 lm:1 0000 111111";
+    reads = ["cp2"];
+    writes = ["cp2"];
+    volatile = true;
+    hazards = ["coprocessor", "coprocessor-command", "no-delay-slot"];
+    hazard_uses = ["cp2-input@1"];
+    latency = 39;
+}
+
+instruction "cdp" {
+    architecture = "mips";
+    features = ["gte"];
+    operands = ["sf:uimm1=1", "lm:uimm1=1"];
+    encoding = "0100101 10010 sf:1 000000 00 lm:1 0000 010100";
+    reads = ["cp2"];
+    writes = ["cp2"];
+    volatile = true;
+    hazards = ["coprocessor", "coprocessor-command", "no-delay-slot"];
+    hazard_uses = ["cp2-input@1"];
+    latency = 13;
+}
+
+instruction "cc" {
+    architecture = "mips";
+    features = ["gte"];
+    operands = ["sf:uimm1=1", "lm:uimm1=1"];
+    encoding = "0100101 10011 sf:1 000000 00 lm:1 0000 011100";
+    reads = ["cp2"];
+    writes = ["cp2"];
+    volatile = true;
+    hazards = ["coprocessor", "coprocessor-command", "no-delay-slot"];
+    hazard_uses = ["cp2-input@1"];
+    latency = 11;
+}
+
 instruction "cop2" {
     architecture = "mips";
     operands = ["operation:uimm25"];
     encoding = "010010 1 operation:25";
     hazards = ["coprocessor", "condition-write"];
     volatile = true;
+    hazard_uses = ["cp2-input@1"];
+    reads = ["cp2"];
+    writes = ["cp2"];
 }
 
 instruction "mfc0" {

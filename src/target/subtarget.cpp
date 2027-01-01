@@ -977,6 +977,7 @@ std::optional<Subtarget> resolve_subtarget(const TargetInfo& target,
     result.cpu_ = cpu->canonical_name;
     result.tune_ = tune->canonical_name;
     result.hazard_stages_ = arch_model.hazard_stages;
+    result.operand_names_ = arch_model.operand_names;
     result.caches_ = arch_model.caches;
     result.memories_ = arch_model.memories;
     result.schedule_ = tune_model.schedule;
