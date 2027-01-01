@@ -84,11 +84,12 @@ auto preserved_register_room(const ManagedFunction& function, const hir::Module&
 CallRegisterRoom call_register_room(const ManagedFunction& function, const hir::Module& module,
                                     const Subtarget& subtarget, const CompilerOptions& options) {
     CallRegisterRoom result;
+    if (std::ranges::none_of(function.blocks, [&](const auto& block) { return has_call(function, block); }))
+        return result;
     const auto budget = std::make_shared<const RegisterBudget>(function, module, subtarget, options);
     if (!budget->modeled()) return result;
-    if (std::ranges::any_of(function.blocks, [&](const auto& block) { return has_call(function, block); }))
-        result.room = preserved_register_room(function, module, subtarget, options, *budget,
-                                              block_liveness(function));
+    result.room = preserved_register_room(function, module, subtarget, options, *budget,
+                                          block_liveness(function));
     result.weight = [budget](ValueId id) { return budget->weight(id); };
     return result;
 }

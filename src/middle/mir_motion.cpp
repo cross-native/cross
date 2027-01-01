@@ -43,6 +43,7 @@ namespace cross::mir {
 // motion uses). Returns whether it moved any.
 bool hoist_successor_expressions(ManagedFunction& function, const hir::Module& hir_module,
                                  const Subtarget& subtarget, const CompilerOptions& options) {
+    if (function.blocks.size() < 3) return false;
     const auto& environment = options.floating_environment;
     const RegisterBudget budget(function, hir_module, subtarget, options);
     // Most functions have nothing to hoist and need neither.
