@@ -1749,7 +1749,8 @@ the machine instruction built-in (`$::_NAME`,
 an architecture form its instruction table, which the assembler, the
 built-ins, `cpu` entries, `cc --print-instructions`, and `cc --print-costs`
 share. The shipped MIPS, AArch64, ARM, PowerPC, and x86-64 tables are
-`model/mips_instructions.xm` `model/mips_mmi.xm` and `model/mips_vfpu.xm`, `model/aarch64_instructions.xm`,
+`model/mips_instructions.xm`, `model/mips_mmi.xm` and `model/mips_vfpu.xm`,
+`model/aarch64_instructions.xm`,
 `model/arm_instructions.xm` and `model/arm_thumb.xm`,
 `model/powerpc_instructions.xm`, and
 `model/x86_64_instructions.xm` with `model/x86_64_encodings.xm`.

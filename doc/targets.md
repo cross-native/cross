@@ -1585,12 +1585,13 @@ computed goto, `$::patch` values, LL/SC atomics, variadic functions,
 `-mabicalls` code,
 thread-local storage, the machine-instruction built-ins below, and naked
 functions. Register endpoints are available on naked functions and on
-managed scalar interfaces. Fixed vectors can use the R5900 MMI or the Allegrex VFPU. MIPS16 and
-microMIPS are diagnosed. A `[[musttail]]` call may pass arguments in registers and reuse the
-caller’s incoming area for stack arguments. Its result pieces, including
-those of 128-bit integers, must agree at both boundaries. The callee is
-nonvariadic, the caller leaves variadic state unbound, and both functions
-use only `in` parameters. If placing private arguments would overwrite a
+managed scalar interfaces. Fixed vectors can use the R5900 MMI or the
+Allegrex VFPU. MIPS16 and microMIPS are diagnosed. A `[[musttail]]` call
+may pass arguments in registers and reuse the caller’s incoming area for stack
+arguments. Its result pieces, including those of 128-bit integers, must
+agree at both boundaries. The callee is nonvariadic, the caller leaves
+variadic state unbound, and both functions use only `in` parameters.
+If placing private arguments would overwrite a
 register the caller must preserve, the compiler falls back to the callee's
 registered ABI.
 

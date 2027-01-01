@@ -1,4 +1,4 @@
-# Copyright (C) 2026 Cross contributors
+# Copyright (C) 2027 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 """EE quadword encodings. Exercise distinct, equal and zero registers."""
 from pathlib import Path

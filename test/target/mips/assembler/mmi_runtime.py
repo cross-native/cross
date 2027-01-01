@@ -1,6 +1,7 @@
-# Copyright (C) 2026 Cross contributors
+# Copyright (C) 2027 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Cross an o32 call with both scalar and multimedia values live."""
+from itertools import product
 from pathlib import Path
 import os
 import random
@@ -41,9 +42,23 @@ for name, values in [('a', a), ('b', b)]:
 data = [[rng.randrange(256) for _ in range(16)] for _ in range(9)]
 source += 'static V input[9] = {\n' + ''.join(
     '    {' + ','.join(map(str, row)) + '},\n' for row in data) + '};\n'
-source += 'static V values[8];\n'
+expected_sums = [[(x + y) & 255 for x, y in zip(a, b)] for a, b in zip(data, data[1:])]
+source += 'static V sums[8] = {\n' + ''.join(
+    '    {' + ','.join(map(str, row)) + '},\n' for row in expected_sums) + '};\n'
+source += """
+static V values[8];
+[[noinline]] global u32 check(in u32 count) {
+    for (u32 i = 0; i < 8; ++i) {
+        for (u32 j = 0; j < 16; ++j) {
+            if (values[i][j] != (i < count ? sums[i][j] : 0)) return 1;
+            values[i][j] = 0;
+        }
+    }
+    return 0;
+}
+"""
 tests = ''
-for n, scalars in [(1, 6), (4, 3), (8, 0), (8, 6)]:
+for n, scalars in product(range(9), range(7)):
     name = f'pressure_{n}_{scalars}'
     source += f'[[noinline]] global u64 {name}(in V *src, in V *res) {{\n'
     for i in range(n):
@@ -56,10 +71,7 @@ for n, scalars in [(1, 6), (4, 3), (8, 0), (8, 6)]:
     source += '    return 0u64' + ''.join(f' + x{i}' for i in range(scalars)) + ';\n}\n'
     want = sum(data[i][1] << (8*i) for i in range(scalars))
     tests += f'    if ({name}(input, values) != {want}u64) return 1;\n'
-    for i in range(n):
-        for j in range(16):
-            want = (data[i][j] + data[i+1][j]) & 255
-            tests += f'    if (values[{i}][{j}] != {want}) return 2;\n'
+    tests += f'    if (check({n})) return 2;\n'
 source += 'static V output[3];\nglobal u32 run() {\n'
 source += tests
 source += f'    if (mix(&a, &b, output, 71) != {71 + a[1] + p[12]}) return 1;\n'

@@ -1,4 +1,4 @@
-# Copyright (C) 2026 Cross contributors
+# Copyright (C) 2027 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Integer vector expressions with host results, including unaligned transfers."""
 from pathlib import Path

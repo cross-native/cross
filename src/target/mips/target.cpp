@@ -389,8 +389,6 @@ unsigned integer_register_bits(const Subtarget& subtarget) {
     return subtarget.has_feature(mips::Feature::Mips3) ? 64U : 32U;
 }
 
-// An under-aligned word or doubleword is an LWL/LWR-style pair before
-// Release 6, and a halfword two byte accesses with a shift.
 std::optional<PermutationRecipe> mmi_permutation(const Subtarget& cpu, const LanePermutation& q) {
     if (!mmi_vectors(cpu) || q.floating || q.bits() != 128 || q.element_bits < 8) return {};
     const auto mask = q.lanes;
@@ -501,6 +499,8 @@ std::vector<InstructionCostId> vector_operation(const Subtarget& cpu, const Vect
     return {};
 }
 
+// An under-aligned word or doubleword is an LWL/LWR-style pair before
+// Release 6, and a halfword two byte accesses with a shift.
 unsigned memory_access_instructions(const Subtarget& subtarget, const CompilerOptions&,
                                     const MemoryAccessCostQuery& query) {
     if (query.vector && query.bytes == 16 && mmi_vectors(subtarget)) {

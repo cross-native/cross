@@ -1,4 +1,4 @@
-# Copyright (C) 2026 Cross contributors
+# Copyright (C) 2027 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # EE Core Instruction Set Manual, multimedia instructions and 7.2.
