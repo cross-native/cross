@@ -323,6 +323,7 @@ struct Function {
     std::optional<std::string> section;
     unsigned minimum_alignment{1};
     SymbolVisibility visibility{SymbolVisibility::Default};
+    bool explicit_visibility{};
     bool weak{};
     // An instance of a `global` generic: every group that uses it emits a
     // definition, and the linker keeps one.
@@ -411,6 +412,7 @@ struct Object {
     bool table_entry{};
     unsigned minimum_alignment{1};
     SymbolVisibility visibility{SymbolVisibility::Default};
+    bool explicit_visibility{};
     bool weak{};
     std::optional<std::string> alias_target;
     std::optional<std::string> weakref_target;

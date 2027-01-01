@@ -279,9 +279,6 @@ std::optional<std::string> assembly_symbol_directives(
             append(".hidden " + std::string(request.name));
         } else if (format == ObjectFormat::MachO) {
             append(".private_extern " + std::string(request.name));
-        } else {
-            error = "hidden visibility is not representable in COFF";
-            return std::nullopt;
         }
         break;
     case AssemblySymbolVisibility::Protected:

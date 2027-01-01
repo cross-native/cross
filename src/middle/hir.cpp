@@ -887,7 +887,7 @@ private:
         const auto linkage = entity.linkage;
         auto& weak = entity.weak;
         auto& visibility = entity.visibility;
-        bool has_visibility{};
+        auto& has_visibility = entity.explicit_visibility;
         for (const auto* attribute : attributes) {
             if (attribute->name == "weak") {
                 weak = true;

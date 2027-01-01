@@ -69,6 +69,19 @@ def image(name):
 
 
 def check_format():
+    assemble('visibility', '.text\n.globl f,g\n.default f\n.hidden g\nf: ret\ng: ret\n')
+    obj = (root / 'visibility.o').read_bytes()
+    assert b'-export:"f"' in obj and b'-exclude-symbols:"g"' in obj
+    (root / 'visibility.x').write_text("""
+[[visibility("default")]] global i32 shown() { return 1; }
+[[visibility("default")]] global i32 value = 2;
+[[visibility("hidden")]] global i32 private_value = 3;
+global i32 ordinary = 4;
+""")
+    run(cc, '-target', target, '-c', 'visibility.x', '-o', 'visible.o')
+    obj = (root / 'visible.o').read_bytes()
+    assert b'-export:"shown"' in obj and b'-export:"value",data' in obj
+    assert b'-exclude-symbols:"private_value"' in obj and b'-export:"ordinary"' not in obj
     assemble('start', '''
 .text
 .globl mainCRTStartup

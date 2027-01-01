@@ -17,6 +17,10 @@ target-specific rules and differences from GNU as.
 | Source | `.include`, `.macro`, `.altmacro`, `.noaltmacro`, `.rept`, `.irp`, `.irpc`, `.if` and its variants, `.error` |
 | DWARF | `.file`, `.loc`, `.cfi_*` for `.debug_line`, `.debug_frame` and `.eh_frame` |
 
+On COFF use `.default NAME` to export a symbol or `.hidden NAME` to exclude
+it from automatic exports. Each accepts a comma-separated list and writes
+linker directives into `.drectve`. COFF rejects `.protected` and `.internal`.
+
 Subsections appear in number order. `.org` counts from the section start.
 Data, fill counts, `.org`, symbol assignments and immediate operands can
 use label differences resolved at layout.

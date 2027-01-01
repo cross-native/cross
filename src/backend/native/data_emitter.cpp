@@ -117,6 +117,22 @@ public:
         std::ranges::stable_sort(parts, {}, [](const auto& part) { return part.first; });
         for (const auto& part : parts) out_ << part.second;
         emit_symbol_indirections();
+        if (format_ == ObjectFormat::Coff) {
+            const auto directive = [&](const auto& entity, bool data) {
+                if (!entity.explicit_visibility || entity.linkage != Linkage::Global ||
+                    (!entity.definition && !entity.alias_target)) return;
+                if (!safe_assembly_text(entity.link_symbol)) {
+                    diagnostics_.error(entity.location, "cannot represent link name in a COFF directive");
+                    return;
+                }
+                const bool hidden = entity.visibility == hir::SymbolVisibility::Hidden;
+                out_ << ".section .drectve\n.ascii \" "
+                     << (hidden ? "-exclude-symbols:" : "-export:") << "\\\"" << entity.link_symbol
+                     << "\\\"" << (data && !hidden ? ",data" : "") << "\"\n";
+            };
+            for (const auto& entity : hir.functions) directive(entity, false);
+            for (const auto& object : module_.data().objects) directive(hir.object(object.source), true);
+        }
         if (format_ == ObjectFormat::Coff &&
             std::any_of(module_.data().objects.begin(),
                         module_.data().objects.end(),

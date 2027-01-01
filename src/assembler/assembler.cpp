@@ -2399,7 +2399,23 @@ bool Assembler::Impl::coff_directive(std::string_view name, Statement& statement
         expect_end();
         return true;
     }
-    if (name == ".local" || name == ".hidden" || name == ".internal" || name == ".protected" ||
+    if (name == ".hidden" || name == ".default") {
+        as.push_section(as.coff_section(".drectve", coff::scn_lnk_info | coff::scn_lnk_remove));
+        do {
+            const auto symbol = cursor.symbol_name();
+            if (!symbol || symbol->find('"') != symbol->npos) {
+                as.error(cursor.location(), "expected a COFF directive symbol name");
+                break;
+            }
+            std::string text = name == ".hidden" ? " -exclude-symbols:" : " -export:";
+            text += '"' + std::string(*symbol) + '"';
+            as.emit_bytes(std::span(reinterpret_cast<const std::uint8_t*>(text.data()), text.size()));
+        } while (cursor.consume(","));
+        as.pop_section(statement.location);
+        expect_end();
+        return true;
+    }
+    if (name == ".local" || name == ".internal" || name == ".protected" ||
         name == ".size" || name == ".ident") {
         as.error(statement.location, "directive '" + std::string(statement.name) +
                                          "' is not supported in COFF objects");

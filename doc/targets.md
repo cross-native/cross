@@ -478,11 +478,16 @@ map to each format as follows:
 | Attribute | ELF | COFF | Mach-O |
 | --- | --- | --- | --- |
 | `[[weak]]` definition | Yes | Weak external | Weak definition |
-| `[[visibility("hidden")]]` | Yes | Error | Private external |
+| `[[visibility("default")]]` | Yes | Export definition | Yes |
+| `[[visibility("hidden")]]` | Yes | Exclude from automatic exports | Private external |
 | `[[visibility("protected")]]`, `("internal")` | Yes | Error | Error |
 | `[[alias("name")]]` | Yes | Yes | Yes, but not with `[[weak]]` |
 | `[[weakref("name")]]` | Yes | Yes | Yes |
 | `[[retain]]` | `SHF_GNU_RETAIN` | Linker include directive | `no_dead_strip` |
+
+On COFF the explicit `default` attribute emits `-export:` in `.drectve`,
+with `,data` for objects. Without the attribute a definition has no export
+directive. The `hidden` attribute emits `-exclude-symbols:`.
 
 A `[[section]]` section takes the type that its name has in the object
 format: on ELF, `.init_array`, `.fini_array`, and `.preinit_array`, also
