@@ -1477,7 +1477,9 @@ before adding the displacement.
 The final instruction layout checks local branch displacements from the
 word after the branch. An out-of-range conditional branches around a long
 jump on the opposite condition. An ordinary delay slot runs on both paths,
-and a branch-likely slot runs only on the taken path. Linking branches keep
+and a branch-likely slot runs only on the taken path. Where a jump
+to a cold section is needed anyway, the planner can reverse the test
+and use the first hot instruction in a taken-only slot. Linking branches keep
 their original return address. Release 6 can replace an empty delay slot
 with a compact transfer. A conditional compact branch must be followed
 by a non-transfer instruction. Small-model non-PIC code uses `j` within

@@ -377,9 +377,32 @@ bool FunctionPlanner::place_jump_targets(machine::Function& function, const Slot
         const auto yes = std::get<machine::BlockOperand>(jump.operands[1]).target;
         const auto no = std::get<machine::BlockOperand>(jump.operands[2]).target;
         const auto next = layout_successor(function, block.id);
-        if (next == yes || next == no || yes == no ||
-            edge_has_phi_copies(function, block.id, yes) ||
+        if (yes == no || edge_has_phi_copies(function, block.id, yes) ||
             edge_has_phi_copies(function, block.id, no)) return {};
+        if (next == yes || next == no) {
+            // A jump into the cold section is necessary on either layout.
+            // Put it after the test if reversing the test lets the hot
+            // edge fill an otherwise empty slot with a taken-only word.
+            const auto other = *next == yes ? no : yes;
+            const auto& bridge = function.blocks[other.value];
+            if (block.cold || bridge.instructions.size() != 1 ||
+                bridge.instructions.front().kind != Kind::Branch ||
+                bridge.successors.size() != 1 || !function.blocks[bridge.successors.front().value].cold ||
+                bridge.predecessors.size() != 1 || !options_.delayed_branch ||
+                slots.preceding.contains(block.id.value) || slots.fallthrough.contains(block.id.value) ||
+                slots.edges.contains(edge_key(block.id, other)) || plan_.unfilled_slots.contains(block.id.value) ||
+                scan_local_slot(function, block)) return {};
+            const auto& hot = function.blocks[next->value];
+            if (function.frame.begins_at(*next) || hot.predecessors.size() != 1) return {};
+            const auto first = std::ranges::find_if_not(hot.instructions,
+                [&](const auto& op) { return no_output_prefix(function, op); });
+            if (first == hot.instructions.end() || first->kind != Kind::Target ||
+                !(single_delay_slot_instruction(function, *first) || slot_store(function, *first))) return {};
+            const auto donor = static_cast<std::size_t>(first - hot.instructions.begin());
+            if (const auto own = scan_local_slot(function, hot); own && own->candidate == donor) return {};
+            if (!profitable_edge_fill(function, block, *next, hot, donor, true)) return {};
+            return other;
+        }
         const auto primary = slots.edges.find(edge_key(block.id, yes));
         const auto secondary = slots.edges.find(edge_key(block.id, no));
         if (primary == slots.edges.end() ||

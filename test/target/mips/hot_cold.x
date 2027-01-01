@@ -96,6 +96,16 @@ global u32 cold_entry(in u32 n, in u32 x) {
     return total;
 }
 
+// The load is safe only on the common path.
+[[noinline, runtime_only]]
+global u32 cold_head(in const u32 *p, in u32 y) {
+    if (!p) {
+        seen = y * 7u32;
+        return y ^ 51u32;
+    }
+    return *p + y;
+}
+
 global i32 test_entry() {
     u32 total = 0u32;
     for (u32 i = 0u32; i < 12u32; ++i) {
@@ -108,6 +118,8 @@ global i32 test_entry() {
     }
     if (total != 0xa819e238u32 || note_calls != 10u32 || seen != 0x2bf2u32) return 1;
     if (cold_entry(3u32, 5u32) != 223u32 || cold_entry(0u32, 5u32) != 0u32) return 2;
+    if (cold_head(&seen, 4u32) != 0x2bf6u32) return 3;
+    if (cold_head((const u32 *)0, 4u32) != 55u32 || seen != 28u32) return 4;
     return 0;
 }
 
