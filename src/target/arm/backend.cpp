@@ -511,6 +511,19 @@ bool fold_offsets(machine::Function& f, bool updates, Encoding encoding) {
     bool changed = native::fold_word_offsets(f, delta, displaced, [&](const auto& i, auto n) {
         return encoding.displacement(opcode(i.opcode), n);
     });
+    changed |= native::join_word_steps(f, delta, [&](auto& i, auto base, unsigned n) {
+        if (!n) {
+            i.uses[0] = base;
+            native::replace_with_copy(i);
+            return true;
+        }
+        const bool add = encoding.immediate(Op::Add, n);
+        if (!add && !encoding.immediate(Op::Sub, 0U - n)) return false;
+        i.opcode = add ? Op::Add : Op::Sub;
+        i.uses[0] = base;
+        i.operands = {register_operand(base), immediate_operand(add ? n : 0U - n)};
+        return true;
+    });
     if (!updates) return changed;
     return native::sink_steps(f, phi, [&](const auto& i) { return delta(i).has_value(); }) || changed;
 }
