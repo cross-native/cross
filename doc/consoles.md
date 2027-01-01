@@ -34,6 +34,8 @@ and the guaranteed stack alignment. For a 16-byte aligned stack the
 shipped stack-only entry also works without parameters.
 
 ```x
+global void run();
+
 [[abi("linux-start"), noreturn]]
 global void _start() {
     run();
@@ -41,7 +43,7 @@ global void _start() {
 }
 ```
 
-Declare `run` first. The name of the ABI does not install Linux services.
+The name of the ABI does not install Linux services.
 The loader must also have set up any bases, initialized data, cleared
 BSS and enabled the processor features the program uses.
 
@@ -436,7 +438,8 @@ The instruction built-ins use ordinary 16-byte vectors. A packed
 operation interprets the bits according to the named instruction.
 For example, `paddub` adds sixteen unsigned bytes with saturation.
 
-```text
+```x
+// -mprofile=ps2-ee
 typedef u8 pixels [[vector_size(16)]];
 
 global void brighten(in pixels *left, in pixels *right, in pixels *dst) {

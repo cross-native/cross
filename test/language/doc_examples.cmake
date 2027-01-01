@@ -54,8 +54,12 @@ foreach(document IN LISTS documents)
 
         set(input "${OUTPUT}/${name}-${index}.x")
         file(WRITE "${input}" "${example}\n")
+        set(target -target x86_64-unknown-linux-gnu)
+        if(example MATCHES "^// (-mprofile=[A-Za-z0-9_-]+)\n")
+            set(target "${CMAKE_MATCH_1}")
+        endif()
         execute_process(
-            COMMAND "${CC}" -S -O2 -target x86_64-unknown-linux-gnu
+            COMMAND "${CC}" -S -O2 ${target}
                     "${input}" -o "${OUTPUT}/${name}-${index}.s" ${outputs}
             RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
         if(NOT status EQUAL 0)
