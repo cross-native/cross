@@ -2015,6 +2015,24 @@ travels in a general register as an argument. As a result it uses the low
 and pointers are 64 bits. Natural and vector alignment are limited to
 16 bytes.
 
+When calling a variadic C interface, read the unnamed arguments with
+their promoted types. For example, this definition reads an `int` and
+a `double` from successive slots.
+
+```text
+[[abi("aapcs64_darwin"), variadic(void *ap "va_list")]]
+global f64 total(i32 initial, ...) {
+    i32 count = $::variadic_next(ap, i32);
+    f64 weight = $::variadic_next(ap, f64);
+    return (f64)(initial + count) * weight;
+}
+```
+
+Avoid passing a homogeneous aggregate of 128-bit vectors through `...`
+after an odd number of stack slots when the caller is Clang 21. It can
+place the aggregate on an eight-byte boundary where both Clang's
+`va_arg` and Cross expect 16-byte alignment. A pointer avoids the mismatch.
+
 ### AArch64 code generation
 
 `cc -S` writes GNU syntax on ELF and Apple directives on Mach-O. `cc -c` uses the integrated assembler.

@@ -96,7 +96,8 @@ global i32 f(i32 n);
 global i32 g(i32 n) { return f(n) + x + a; }
 """)
     switch = Path(__file__).resolve().parents[3] / "language/switch/dispatch.x"
-    for source, level in [("calls.x", "-O2"), (switch, "-O2"), (switch, "-Os")]:
+    generic = Path(__file__).resolve().parents[3] / "backend/native/generic_instance_first.x"
+    for source, level in [("calls.x", "-O2"), (switch, "-O2"), (switch, "-Os"), (generic, "-O2")]:
         run(cc, "-target", target, level, "-c", source, "-o", "direct.o")
         run(cc, "-target", "arm64-apple-darwin", level, "-S", source, "-o", "out.s")
         run(assembler, "-target", "aarch64-macos", "out.s", "-o", "via.o")
@@ -105,6 +106,9 @@ global i32 g(i32 n) { return f(n) + x + a; }
         assert obj.version == (1, 11 << 16, 0)
         if source == switch:
             assert const in obj.sections and ".jump.table." in Path("out.s").read_text()
+        elif source == generic:
+            assert obj.symbols["_pick::<u32>"][2] & 128
+            assert ".data_region jt32" in Path("out.s").read_text() and const not in obj.sections
         else:
             assert {2, 3, 4, 5, 6} <= {r[1] for r in obj.relocs[text]}, obj.relocs
         if mode == "llvm":
@@ -125,11 +129,13 @@ unsigned lane(bytes a) { return a[3]; }
 typedef unsigned char pair __attribute__((vector_size(2)));
 pair identity(pair a) { return a; }
 """)
-        run("clang", "-target", "arm64-apple-macos11", "-O2", "-ffreestanding", "-S", "clang.c")
-        run(assembler, "-target", target, "clang.s", "-o", "clang.o")
-        run("llvm-mc", "-triple=arm64-apple-macos11", "-filetype=obj", "clang.s", "-o", "ref.o")
-        actual, ref = Object("clang.o"), Object("ref.o")
-        assert actual.sections == ref.sections and actual.relocs == ref.relocs
+        for source in ("clang.c", Path(__file__).with_name("abi.c")):
+            run("clang", "-target", "arm64-apple-macos11", "-O2", "-ffreestanding",
+                "-fno-stack-protector", "-S", source, "-o", "clang.s")
+            run(assembler, "-target", target, "clang.s", "-o", "clang.o")
+            run("llvm-mc", "-triple=arm64-apple-macos11", "-filetype=obj", "clang.s", "-o", "ref.o")
+            actual, ref = Object("clang.o"), Object("ref.o")
+            assert actual.sections == ref.sections and actual.relocs == ref.relocs
 
 
 if __name__ == "__main__":

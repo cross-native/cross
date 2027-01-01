@@ -8904,6 +8904,10 @@ if(BUILD_TESTING)
         cross_target_tests(cross_darwin_platform "${aarch64_darwin}/profile_check.py"
             ARCHS aarch64 LABELS feature.abi feature.model feature.tls feature.frame feature.unwind feature.debug feature.macho check.codegen
             ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as>)
+        cross_target_tests(cross_darwin_runtime "${aarch64_darwin}/runtime.py"
+            ARCHS aarch64 LABELS feature.abi feature.macho feature.unwind feature.dwarf check.run
+            SKIP_RETURN_CODE 77
+            ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_ld>)
         foreach(mode IN ITEMS objects llvm)
             cross_target_tests(cross_darwin_${mode} "${aarch64_darwin}/objects.py"
                 ARCHS aarch64 LABELS feature.assembler feature.macho feature.relocation check.compile
