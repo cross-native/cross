@@ -1046,12 +1046,13 @@ std::optional<ValueId> conditional_constant(
     };
     // Given `offsets`, the subtarget, where it branches to select, constants
     // that differ by a power of two (or by one, downward) are the false one
-    // plus the scaled condition.
+    // plus the scaled condition. Wide arithmetic has already been split,
+    // so only introduce an add the target can still select.
     bool invert = truth == UInt128{};
     auto magnitude = invert ? falsity : truth;
     std::optional<UInt128> base;
     if ((invert ? truth : falsity) != UInt128{} && type != *boolean && offsets &&
-        !offsets->select_cost({bits, false, false, true})) {
+        bits <= offsets->selected_integer_bits() && !offsets->select_cost({bits, false, false, true})) {
         invert = false;
         magnitude = mask_to(subtract(truth, falsity), bits);
         base = falsity;

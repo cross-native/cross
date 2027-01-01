@@ -20,7 +20,16 @@ global u32 checksum(in u32 a, in u32 b, in u32 c) {
            (u32)(mixed ^ (mixed >> 32));
 }
 
+// Replacing this choice with a shift and an addition after wide
+// arithmetic expansion would leave a 64-bit sum on a 32-bit target.
+[[noinline, runtime_only]]
+global u64 choose(in u32 bits) {
+    if (bits & 1u32) return 5u64;
+    return 1u64;
+}
+
 global u32 test_entry() {
+    if (choose(0u32) != 1u64 || choose(3u32) != 5u64) return 5u32;
     if (checksum(1, 3, 5) != 0xb5bda86fu32) return 1u32;
     if (checksum(63, 0x76543210u32, 0) != 0xb5a03d63u32) return 2u32;
     if (checksum(32, 0xffffffffu32, 16) != 0x4a3da860u32) return 3u32;
