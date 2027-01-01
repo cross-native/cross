@@ -390,6 +390,14 @@ void FunctionPlanner::emit_machine_form(const machine::Function& function,
         }
         word = encode_entry(entry, values, entry_bases);
     }
+    // A scalar instruction does not advance the VFPU condition pipeline.
+    // Fence control reads even when a branch separates them from VCMP.
+    if (form.assembly_mnemonic == "mfvc" || form.assembly_mnemonic == "vmfvc") {
+        const auto& target = subtarget_.target();
+        if (const auto* pad = find_instruction(target, "$::_vnop"))
+            instruction({}, pad->assembly_mnemonic, {}, false,
+                        encode_entry(registry_entry(target, *pad), {}, {}), pad);
+    }
     instruction(value, form.assembly_mnemonic, operands, false, word, &form, immediates);
     // Immediate coprocessor register numbers have no allocation unit.
     // The transfer delay applies to the allocated result.

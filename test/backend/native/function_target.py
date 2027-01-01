@@ -203,6 +203,8 @@ for name, state in extensions().items():
     if arch == "mips":
         if name in ("fp64", "nan2008"):
             opts = ["-march=mips32r2"]
+        if name == "vfpu":
+            opts = ["-march=allegrex"]
         if name == "fix-r10000":
             opts = ["-march=vr4300"]
     if arch == "aarch64" and name == "profile":
@@ -211,7 +213,7 @@ for name, state in extensions().items():
         state = extensions(*opts)[name]
     setting = ("no-" if state == "enabled" else "") + name
     switch = "-m" + setting
-    if arch == "mips" and name in ("mips16", "micromips", "vfpu"):
+    if arch == "mips" and name in ("mips16", "micromips"):
         # The model recognizes these sets ahead of instruction selection.
         body = "global void f() {}"
         reject(f'[[target("{setting}")]] ' + body, "not lowered yet")

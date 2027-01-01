@@ -297,10 +297,6 @@ public:
             diagnostics.command_error(
                 "MIPS16 and microMIPS encodings are registered but not lowered yet");
         }
-        if (subtarget.has_feature(Feature::Vfpu)) {
-            diagnostics.command_error(
-                "Allegrex VFPU is registered but awaits overlapping scalar/vector/matrix register lowering");
-        }
         native::check_data_base_registers(hir_module, subtarget, options, diagnostics);
         check_private_abi(subtarget, options, diagnostics);
         for (const auto& function : hir_module.functions) {
@@ -308,8 +304,6 @@ public:
                 const auto& cpu = *function.target_override;
                 if (cpu.has_feature(Feature::Mips16) || cpu.has_feature(Feature::MicroMips))
                     diagnostics.error(function.location, "MIPS16 and microMIPS encodings are registered but not lowered yet");
-                else if (cpu.has_feature(Feature::Vfpu))
-                    diagnostics.error(function.location, "Allegrex VFPU is registered but not lowered yet");
                 else if (wide_abi && (!cpu.has_feature(Feature::Mips3) || cpu.has_feature(Feature::SingleFloat)))
                     diagnostics.error(function.location, "target disables the 64-bit register file required by the ABI");
                 else if (cpu.has_feature(Feature::FixR10000) && !cpu.has_feature(Feature::BranchLikely))

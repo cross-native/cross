@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <charconv>
 #include <functional>
 #include <limits>
 #include <list>
@@ -432,7 +433,7 @@ Architecture with_level(const SubtargetTable& table, const Architecture& archite
                         std::string_view level, bool extensions) {
     auto features = architecture.features & ~level_features;
     if (!extensions) {
-        constexpr auto cpu_extensions = bit(Feature::Allegrex) | bit(Feature::Gte) |
+        constexpr auto cpu_extensions = bit(Feature::Allegrex) | bit(Feature::Vfpu) | bit(Feature::Gte) |
             bit(Feature::Octeon) | bit(Feature::OcteonPlus) | bit(Feature::Octeon2) |
             bit(Feature::Dsp) | bit(Feature::DspR2) | bit(Feature::Dsp64) | bit(Feature::Mt) |
             bit(Feature::Mcu) | bit(Feature::Crc) | bit(Feature::Ginv) |
@@ -770,7 +771,7 @@ EffectPlan effect_plan(const ModelInstruction& entry) {
     }
     for (unsigned index = 0; index < entry.operands.size(); ++index) {
         const auto id = type_id(entry.operands[index]);
-        if (id == OperandTypeId::Memory || id == OperandTypeId::IndexedMemory)
+        if (id == OperandTypeId::Memory || id == OperandTypeId::VectorMemory || id == OperandTypeId::IndexedMemory)
             plan.bases.push_back(index);
         if (id == OperandTypeId::IndexedMemory) plan.indexes.push_back(index);
         plan.wide = plan.wide || wide_type(id);
@@ -2003,8 +2004,8 @@ std::vector<std::string_view> split_operands(std::string_view text) {
         const char c = text[index];
         if (c == '"') quoted = !quoted;
         else if (quoted) continue;
-        else if (c == '(') ++depth;
-        else if (c == ')') --depth;
+        else if (c == '(' || c == '[') ++depth;
+        else if (c == ')' || c == ']') --depth;
         else if (c == ',' && depth == 0) {
             result.push_back(trim(text.substr(start, index - start)));
             start = index + 1;
@@ -2012,6 +2013,113 @@ std::vector<std::string_view> split_operands(std::string_view text) {
     }
     result.push_back(trim(text.substr(start)));
     return result;
+}
+
+// Bits 2..4 name a matrix. Bit 5 transposes a vector and bit 6
+// selects its other possible start within the row or column.
+std::optional<unsigned> vfpu_register(std::string_view type, std::string_view name) {
+    if (name.size() != 4 || name[1] < '0' || name[1] > '7' ||
+        name[2] < '0' || name[2] > '3' || name[3] < '0' || name[3] > '3') return {};
+    const unsigned group = 4U * static_cast<unsigned>(name[1] - '0');
+    unsigned column = static_cast<unsigned>(name[2] - '0');
+    unsigned row = static_cast<unsigned>(name[3] - '0');
+    if (type == "vs") {
+        if (name.front() != 's') return {};
+        return group + column + row * 32;
+    }
+    const bool matrix = type.size() == 3;
+    const bool transpose = name.front() == (matrix ? 'e' : 'r');
+    if (!transpose && name.front() != (matrix ? 'm' : 'c')) return {};
+    if (transpose) std::swap(column, row);
+    const unsigned length = type.back() == 'q' ? 4 : type.back() == 't' ? 3 : 2;
+    if (row && row != 4 - length) return {};
+    if (matrix && column + length > 4) return {};
+    return group + column + (transpose != (type[1] == 'e') ? 32 : 0) + (row ? 64 : 0);
+}
+
+std::optional<unsigned> vfpu_list(OperandTypeId id, std::string_view text) {
+    if (!text.ends_with(']')) return {};
+    const auto lanes = split_operands(text.substr(1, text.size() - 2));
+    if (lanes.empty() || lanes.size() > 4) return {};
+    unsigned bits = 0;
+    std::optional<unsigned> cosine, sine;
+    for (unsigned i = 0; i < lanes.size(); ++i) {
+        auto lane = lanes[i];
+        if (id == OperandTypeId::VectorMask) {
+            if (lane == "m") bits |= 1U << (i + 8);
+            else if (lane == "0:1" || lane == "[0:1]") bits |= 1U << (2 * i);
+            else if (lane == "-1:1" || lane == "[-1:1]") bits |= 3U << (2 * i);
+            else if (!lane.empty() && lane != "0") return {};
+            continue;
+        }
+        const bool negative = lane.starts_with('-');
+        if (negative) lane.remove_prefix(1);
+        if (id == OperandTypeId::VectorRotation) {
+            if (lane == "c" && !negative && !cosine) cosine = i;
+            else if (lane == "s") {
+                if (sine && negative != ((bits & 16) != 0)) return {};
+                if (negative) bits |= 16;
+                sine = i;
+            } else if (lane != "0" || negative) return {};
+            continue;
+        }
+        if (negative) bits |= 1U << (i + 16);
+        if (lane.size() == 3 && lane.front() == '|' && lane.back() == '|') {
+            bits |= 1U << (i + 8);
+            lane = lane.substr(1, 1);
+        }
+        const auto index = std::string_view("xyzw").find(lane);
+        if (lane.size() == 1 && index != lane.npos) {
+            bits |= static_cast<unsigned>(index) << (2 * i);
+        } else {
+            constexpr std::string_view constants[] = {"0","1","2","1/2","3","1/3","1/4","1/6"};
+            const auto found = std::ranges::find(constants, lane);
+            if (found == std::end(constants)) return {};
+            const auto value = static_cast<unsigned>(found - constants);
+            bits |= 1U << (i + 12);
+            bits |= (value & 3) << (2 * i);
+            bits |= (value >> 2) << (i + 8);
+        }
+    }
+    if (id == OperandTypeId::VectorRotation) {
+        const auto c = cosine.value_or(static_cast<unsigned>(lanes.size()));
+        auto s = sine.value_or(static_cast<unsigned>(lanes.size()));
+        if (s >= 4 || c >= 4) return {};
+        const auto count = std::ranges::count(lanes, (bits & 16) ? "-s" : "s");
+        if (count > 1) {
+            if (static_cast<unsigned>(count) + cosine.has_value() != lanes.size()) return {};
+            s = c;
+        } else if (s == c) return {};
+        bits |= c | (s << 2);
+    }
+    return bits;
+}
+
+std::optional<unsigned> vfpu_operand(OperandTypeId id, std::string_view type, std::string_view text) {
+    const auto storage = lower(text);
+    text = storage;
+    if (text.starts_with('$')) text.remove_prefix(1);
+    if (text.empty()) return {};
+    if (id == OperandTypeId::VectorRegister && text.front() >= 'a' && text.front() <= 'z')
+        return vfpu_register(type, text);
+    if (text.starts_with('[') && (id == OperandTypeId::VectorPrefix ||
+        id == OperandTypeId::VectorMask || id == OperandTypeId::VectorRotation))
+        return vfpu_list(id, text);
+    const bool hex = text.starts_with("0x");
+    if (id == OperandTypeId::VectorHalf && !hex) {
+        float value{};
+        const auto end = text.data() + text.size();
+        const auto [last, error] = std::from_chars(text.data(), end, value);
+        if (last != end || error != std::errc{}) return {};
+        return std::bit_cast<std::uint16_t>(static_cast<_Float16>(value));
+    }
+    if (hex) text.remove_prefix(2);
+    unsigned number{};
+    const auto end = text.data() + text.size();
+    const auto [last, error] = std::from_chars(text.data(), end, number, hex ? 16 : 10);
+    if (last != end || error != std::errc{}) return {};
+    if (id == OperandTypeId::VectorControl && number >= 128) number -= 128;
+    return number;
 }
 
 bool MipsTarget::shape_matches(const ModelInstruction& entry,
@@ -2032,6 +2140,13 @@ bool MipsTarget::shape_matches(const ModelInstruction& entry,
         }
         switch (type_id(operand)) {
         case OperandTypeId::Cp2:
+        case OperandTypeId::VectorRegister:
+        case OperandTypeId::VectorControl:
+        case OperandTypeId::VectorPrefix:
+        case OperandTypeId::VectorMask:
+        case OperandTypeId::VectorRotation:
+        case OperandTypeId::VectorHalf:
+        case OperandTypeId::VectorMemory:
             break;
         case OperandTypeId::Immediate:
         case OperandTypeId::Expression:
@@ -2263,6 +2378,44 @@ bool MipsTarget::parse_operand(Assembler& as, Cursor& cursor, const ModelInstruc
         value.expression = *parsed;
         return true;
     }
+    case OperandTypeId::VectorMemory: {
+        if (cursor.peek() != '(') {
+            const auto bytes = absolute(as, cursor, -32768, 32767, "VFPU displacement");
+            if (!bytes) return false;
+            const int alignment = operand.type.memory_bits == 128 ? 16 : 4;
+            if (*bytes % alignment) {
+                as.error(value.location, "VFPU displacement must be a multiple of " + std::to_string(alignment));
+                return false;
+            }
+            value.value = *bytes / 4;
+        }
+        if (!cursor.consume("(")) return true;
+        const auto base = gpr(as, cursor);
+        if (!base) return false;
+        if (!cursor.consume(")")) {
+            as.error(cursor.location(), "expected ')'");
+            return false;
+        }
+        value.base = *base;
+        return true;
+    }
+    case OperandTypeId::VectorRegister:
+    case OperandTypeId::VectorControl:
+    case OperandTypeId::VectorHalf:
+    case OperandTypeId::VectorPrefix:
+    case OperandTypeId::VectorMask:
+    case OperandTypeId::VectorRotation: {
+        const auto fields = split_operands(cursor.rest());
+        const auto text = fields.empty() ? std::string_view{} : fields.front();
+        const auto encoded = vfpu_operand(id, operand.type_name, text);
+        if (!encoded || *encoded > operand.type.maximum) {
+            as.error(value.location, "invalid VFPU operand for '" + std::string(mnemonic) + "'");
+            return false;
+        }
+        value.value = *encoded;
+        cursor.set_position(cursor.position() + text.size());
+        return true;
+    }
     case OperandTypeId::IndexedMemory: {
         const auto index_reg = gpr(as, cursor);
         if (!index_reg || !cursor.consume("(")) return false;
@@ -2469,6 +2622,7 @@ bool MipsTarget::emit(Assembler& as, const Form& form, const std::vector<Operand
             use_gpr(static_cast<unsigned>(term.part == 1 ? operand.base : operand.value));
             break;
         case OperandTypeId::Memory:
+        case OperandTypeId::VectorMemory:
             if (term.part == 1) use_gpr(static_cast<unsigned>(operand.base));
             break;
         case OperandTypeId::Fpr32:

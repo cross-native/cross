@@ -277,6 +277,98 @@ instruction with a signed low half. Give each `%hi` a matching `%lo`
 in the same input section. A PRX is a standalone module and carries
 no PBP menu artwork.
 
+### Using the VFPU
+
+Use `-mprofile=psp-allegrex -mvfpu` with both `cc` and `as`. A thread
+without VFPU access faults on these instructions. Include
+`PSP_THREAD_ATTR_VFPU` (0x4000) in the attributes passed to
+`sceKernelCreateThread`. To request a user start thread with VFPU
+access from a module loader, copy `model/pbp.ld` or `model/prx.ld` and
+use the copy with `ld -T`. Change the variable count in `exports` from
+`u8(1)` to `u8(2)`. Replace the contents of `names` with the following
+to export the module start thread parameters (priority 32, stack 64 KiB).
+
+```text
+u32(0xd632acdb); u32(0xf01d73a7); u32(0x0f7c276c);
+u32(_start); u32(app.module.v); u32(app.names.v + 24);
+u32(3); u32(32); u32(65536); u32(0x80004000);
+```
+
+Check which thread your loader starts. If it supplies a root thread
+without the attribute, start your own VFPU thread before using the unit.
+The compiler option controls instruction selection only.
+
+Eight 4×4 matrices share 128 single-precision registers. `Sxyz` names
+matrix x, column y, row z. `C` runs down a column and `R` along a row.
+`M` and `E` view matrices in column and row order. The suffixes
+`.s`, `.p`, `.t` and `.q` select one through four lanes. A pair starts
+at 0 or 2, a triple at 0 or 1, a quad at 0. For example, `C010` and
+`R000` share `S010`. Keep destinations disjoint from inputs of
+transforms, matrix multiplication, cross products and quaternion products.
+
+```text
+lv.q    C000,0($4)
+lv.q    C010,16($4)
+vpfxs   [x,-y,z,w]
+vadd.q  C020,C000,C010
+vcmp.q  LT,C000,C010
+vcmovt.q C020,C010,6
+sv.q    C020,0($5)
+```
+
+Use 16-byte aligned addresses for `lv.q` and `sv.q`, word alignment for
+`lv.s` and `sv.s`. Write prefixes as separate instructions. Source
+prefixes accept swizzles, negation, absolute values such as `|y|`, and
+constants. Destination lanes accept `m` (masked), `0:1`, `-1:1` or no
+modifier. Condition selectors 0–3 read a lane, 4 reads any and 5 all.
+Selector 6 on conditional moves chooses each lane separately. Separate
+`vcmp` and a control read of `CC` with a VFPU instruction such as `vnop`.
+Ordinary data dependencies interlock.
+
+Built-ins replace dots with underscores and take encoded register
+numbers. For example, `$::_vadd_q(2,0,1)` adds columns 0 and 1 into
+column 2 of matrix 0. Bits 2–4 select the matrix and bits 0–1 the
+column (row for a transposed view). For scalars the row occupies bits
+5–6. For vectors and matrices bit 5 transposes the view and bit 6
+selects the second starting position. The first source of `vmmul`
+reverses bit 5. Control register 3 is `CC`. Use `$::_mfvc(flags,3)`
+to read it. See [operand types](models.md#mips-instructions) for immediate
+fields and `model/mips_vfpu.xm` for forms, latencies and issue intervals.
+
+### Fixed vectors on Allegrex
+
+With `-mvfpu`, ordinary vector expressions can use columns. This opts
+into the VFPU's arithmetic, including its precision for dot products.
+For example, the reduction of a complete vector product can use `vdot`.
+
+```x
+typedef f32 f32x2 [[ext_vector_type(2)]];
+typedef f32 f32x3 [[ext_vector_type(3)]];
+typedef f32 f32x4 [[ext_vector_type(4)]];
+
+global f32 dot(in f32x4 *a, in f32x4 *b) {
+    f32x4 p = *a * *b;
+    return p[0] + p[1] + p[2] + p[3];
+}
+
+global void larger(in f32x4 *a, in f32x4 *b, in f32x4 *dest) {
+    *dest = *a > *b ? *a : *b;
+}
+```
+
+Aligned quads can use `lv.q` and `sv.q`. Pairs, triples and underaligned
+values use the ordinary lane transfers. Arithmetic includes scalar
+scaling with `vscl`. Read or replace a lane with `v[i]`. A function
+using raw VFPU built-ins owns its prefixes and registers. In such a
+function the compiler keeps ordinary expressions off the unit.
+
+The PSP `eabi32`, `o32` and Cross `x32` entries pass no argument or
+result in VFPU registers. They list the eight matrix groups `vfpu0`
+through `vfpu7` and the condition flags as call clobbers. The compiler
+uses only the listed, unreserved groups and saves live lanes before
+calls. In a custom ABI leave a group out of `call_clobbers` to keep it
+untouched by ordinary vector selection.
+
 ## Nintendo Switch
 
 Use `-mprofile=switch` for position-independent AArch64 code. Save the

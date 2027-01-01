@@ -291,8 +291,6 @@ execute_process(
             -o "${OUTPUT}.vfpu.s"
     RESULT_VARIABLE vfpu_status OUTPUT_VARIABLE vfpu_stdout
     ERROR_VARIABLE vfpu_stderr)
-if(vfpu_status EQUAL 0 OR
-   NOT vfpu_stderr MATCHES "overlapping scalar/vector/matrix register lowering")
-    message(FATAL_ERROR
-        "Allegrex VFPU boundary diagnostic is missing\n${vfpu_stdout}\n${vfpu_stderr}")
+if(NOT vfpu_status EQUAL 0)
+    message(FATAL_ERROR "Allegrex with VFPU failed\n${vfpu_stdout}\n${vfpu_stderr}")
 endif()

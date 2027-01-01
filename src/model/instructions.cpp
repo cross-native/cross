@@ -1525,7 +1525,7 @@ std::string builtin_unavailability(const TargetInfo& target, const ModelInstruct
     }
     for (const auto& effect : entry.reads) {
         if (effect.kind != ModelEffect::Kind::Operand &&
-            !(effect.name == "fcsr" &&
+            !(effect.kind == ModelEffect::Kind::Resource && entry.reads.size() == 1 &&
               (entry.branch_condition == InstructionBranchCondition::FccTrue ||
                entry.branch_condition == InstructionBranchCondition::FccFalse))) {
             return "it reads '" + effect.name + "' as it transfers control";
@@ -2523,7 +2523,8 @@ std::optional<ModelInstruction> make_instruction(std::string name, unsigned line
         const auto floating = std::ranges::count_if(entry.operands, [](const ModelOperand& op) {
             return op.type.register_class == "floating";
         });
-        const auto compared = fcc ? registers == 0 && names_resource(entry.reads, "fcsr")
+        const auto compared = fcc ? registers == 0 && entry.reads.size() == 1 &&
+                                        entry.reads.front().kind == ModelEffect::Kind::Resource
                             : fpr ? registers == 1 && floating == 1
                             : gpr_bit ? registers == 1 && floating == 0 &&
                                 std::ranges::count_if(entry.operands, [](const ModelOperand& op) {

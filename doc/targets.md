@@ -1143,7 +1143,7 @@ MIPS16 and microMIPS remain available only in assembly.
 | `-msingle-float` | off | Restrict the FPU to single precision. |
 | `-msoft-float` | off | Use integer registers and integer arithmetic for software floating point. |
 | `-munaligned-access` | off | Use ordinary loads and stores for misaligned data. Requires system support. Otherwise use merge pairs or byte accesses. |
-| `-mvfpu` | off | Select the Allegrex vector unit. Native compilation diagnoses this option. |
+| `-mvfpu` | off | Enable Allegrex [VFPU instructions](consoles.md#using-the-vfpu). |
 
 #### MIPS CPUs
 
@@ -1570,8 +1570,8 @@ computed goto, `$::patch` values, LL/SC atomics, variadic functions,
 `-mabicalls` code,
 thread-local storage, the machine-instruction built-ins below, and naked
 functions. Register endpoints are available on naked functions and on
-managed scalar interfaces. Fixed vectors use scalar lanes. MIPS16,
-microMIPS, and the Allegrex VFPU are diagnosed. A `[[musttail]]` call may pass arguments in registers and reuse the
+managed scalar interfaces. Fixed vectors use scalar lanes. MIPS16 and
+microMIPS are diagnosed. A `[[musttail]]` call may pass arguments in registers and reuse the
 caller’s incoming area for stack arguments. Its result pieces, including
 those of 128-bit integers, must agree at both boundaries. The callee is
 nonvariadic, the caller leaves variadic state unbound, and both functions

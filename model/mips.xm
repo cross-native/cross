@@ -29,6 +29,7 @@ abi "x32" {
     variadic_va_list_bytes = 16;
     variadic_va_list_alignment = 4;
     call_clobbers = [
+        "vfpu0", "vfpu1", "vfpu2", "vfpu3", "vfpu4", "vfpu5", "vfpu6", "vfpu7", "flags",
         "at", "v0", "v1", "a0", "a1", "a2", "a3",
         "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7",
         "t8", "t9", "k0", "k1", "gp", "ra", "hi", "lo",
@@ -487,6 +488,7 @@ abi "o32" {
     variadic_va_list_bytes = 4;
     variadic_va_list_alignment = 4;
     call_clobbers = [
+        "vfpu0", "vfpu1", "vfpu2", "vfpu3", "vfpu4", "vfpu5", "vfpu6", "vfpu7", "flags",
         "at", "v0", "v1", "a0", "a1", "a2", "a3",
         "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7",
         "t8", "t9", "k0", "k1", "ra", "hi", "lo",
@@ -1107,6 +1109,7 @@ abi "eabi32" {
     variadic_va_list_bytes = 4;
     variadic_va_list_alignment = 4;
     call_clobbers = [
+        "vfpu0", "vfpu1", "vfpu2", "vfpu3", "vfpu4", "vfpu5", "vfpu6", "vfpu7", "flags",
         "at", "v0", "v1", "a0", "a1", "a2", "a3",
         "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7",
         "t8", "t9", "k0", "k1", "ra", "hi", "lo",
@@ -1955,6 +1958,31 @@ cpu "r6000" {
 # The PSP's CPU: MIPS II with a single-precision FPU, conditional moves,
 # rotates, and interlocked FPU transfers and HI/LO.
 cpu "allegrex" {
+    operand_names = [
+        "vcontrol.pfxs=0", "vcontrol.vfpu_pfxs=0", "vcontrol.pfxt=1",
+        "vcontrol.vfpu_pfxt=1", "vcontrol.pfxd=2", "vcontrol.vfpu_pfxd=2",
+        "vcontrol.cc=3", "vcontrol.vfpu_cc=3", "vcontrol.inf4=4",
+        "vcontrol.vfpu_inf4=4", "vcontrol.rsv5=5", "vcontrol.vfpu_rsv5=5",
+        "vcontrol.rsv6=6", "vcontrol.vfpu_rsv6=6", "vcontrol.rev=7",
+        "vcontrol.vfpu_rev=7", "vcontrol.rcx0=8", "vcontrol.vfpu_rcx0=8",
+        "vcontrol.rcx1=9", "vcontrol.vfpu_rcx1=9", "vcontrol.rcx2=10",
+        "vcontrol.vfpu_rcx2=10", "vcontrol.rcx3=11", "vcontrol.vfpu_rcx3=11",
+        "vcontrol.rcx4=12", "vcontrol.vfpu_rcx4=12", "vcontrol.rcx5=13",
+        "vcontrol.vfpu_rcx5=13", "vcontrol.rcx6=14", "vcontrol.vfpu_rcx6=14",
+        "vcontrol.rcx7=15", "vcontrol.vfpu_rcx7=15", "vcond.fl=0",
+        "vcond.eq=1", "vcond.lt=2", "vcond.le=3",
+        "vcond.tr=4", "vcond.ne=5", "vcond.ge=6",
+        "vcond.gt=7", "vcond.ez=8", "vcond.en=9",
+        "vcond.ei=10", "vcond.es=11", "vcond.nz=12",
+        "vcond.nn=13", "vcond.ni=14", "vcond.ns=15",
+        "vconstant.vfpu_huge=1", "vconstant.vfpu_sqrt2=2", "vconstant.vfpu_sqrt1_2=3",
+        "vconstant.vfpu_2_sqrtpi=4", "vconstant.vfpu_2_pi=5", "vconstant.vfpu_1_pi=6",
+        "vconstant.vfpu_pi_4=7", "vconstant.vfpu_pi_2=8", "vconstant.vfpu_pi=9",
+        "vconstant.vfpu_e=10", "vconstant.vfpu_log2e=11", "vconstant.vfpu_log10e=12",
+        "vconstant.vfpu_ln2=13", "vconstant.vfpu_ln10=14", "vconstant.vfpu_2pi=15",
+        "vconstant.vfpu_pi_6=16", "vconstant.vfpu_log10two=17", "vconstant.vfpu_log2ten=18",
+        "vconstant.vfpu_sqrt3_2=19"
+    ];
     architecture = "mips";
     inherits = "mips2";
     features = ["mips2", "hard-float", "fp32", "single-float", "odd-spreg",

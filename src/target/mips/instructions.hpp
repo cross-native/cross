@@ -43,6 +43,13 @@ enum class OperandTypeId : std::uint16_t {
     PcRelative18,
     DspAccumulator,
     IndexedMemory,
+    VectorRegister,
+    VectorControl,
+    VectorPrefix,
+    VectorMask,
+    VectorRotation,
+    VectorHalf,
+    VectorMemory,
 };
 
 } // namespace cross::mips

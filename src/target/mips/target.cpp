@@ -123,6 +123,8 @@ std::vector<RegisterEntry> target_registers() {
     }
     result.push_back({"hi", "hi", 64, "special", "mips1", false, {}});
     result.push_back({"lo", "lo", 64, "special", "mips1", false, {}});
+    for (const auto name : {"vfpu0", "vfpu1", "vfpu2", "vfpu3", "vfpu4", "vfpu5", "vfpu6", "vfpu7"})
+        result.push_back({name, name, 512, "vfpu", "vfpu", false, {}});
     return result;
 }
 
@@ -471,7 +473,7 @@ const SubtargetTable subtargets{
          {"mips2", "hard-float", "single-float"}, {}},
         {"cond-move", false, true, {"mips1"}, {"mips32r6", "mips64r6"}},
         {"rotate", false, true, {"mips1"}, {}},
-        {"vfpu", false, true, {"allegrex"}, {}},
+        {"vfpu", false, true, {}, {}, {{"allegrex"}}},
         {"gte", false, false, {"mips1"}, {}},
         // Pipeline interlocks are CPU facts rather than user-visible ISA
         // extensions.  The printer uses their absence to insert the exact
@@ -601,8 +603,7 @@ std::vector<OptionDefinition> target_options() {
             "limit hardware floating point to single precision");
     boolean("cond-move", false, "enable conditional-move selection");
     boolean("rotate", false, "enable native variable rotates");
-    boolean("vfpu", false, "enable the Allegrex VFPU extension",
-            OptionImplementation::Partial);
+    boolean("vfpu", false, "enable the Allegrex VFPU extension");
     return result;
 }
 
@@ -661,6 +662,31 @@ std::optional<OperandType> operand_type(std::string_view name) {
         if (name == "fcr") result.required_features = {"hard-float"};
         return result;
     }
+    if (name == "vmem" || name == "vmem32" || name == "vmem128") {
+        // Built-ins compute the whole address in a GPR. Only assembly
+        // takes a displacement in units of four bytes.
+        OperandType result{OperandKind::Memory, "integer", 0, 31, 0, 0, 0,
+                           name == "vmem128" ? 128U : name == "vmem32" ? 32U : 0U};
+        result.id = id(Id::VectorMemory);
+        result.exposable = true;
+        return result;
+    }
+    const auto vector = [&](Id type, unsigned max) {
+        auto result = number(type, max);
+        result.exposable = true;
+        return result;
+    };
+    if (name == "vcontrol") return vector(Id::VectorControl, 127);
+    if (name == "vpfx") return vector(Id::VectorPrefix, 0xffffff);
+    if (name == "vpfxd") return vector(Id::VectorMask, 0xffffff);
+    if (name == "vrotation") return vector(Id::VectorRotation, 31);
+    if (name == "vhalf") return vector(Id::VectorHalf, 65535);
+    if (name == "vcond") return vector(Id::Immediate, 15);
+    if (name == "vconstant") return vector(Id::Immediate, 31);
+    if (name == "vs" || name == "vp" || name == "vt" || name == "vq" ||
+        name == "vmp" || name == "vmt" || name == "vmq" ||
+        name == "vep" || name == "vet" || name == "veq")
+        return vector(Id::VectorRegister, name.back() == 'q' ? 63 : 127);
     if (name == "imm") {
         OperandType result{OperandKind::Expression, {}, std::numeric_limits<std::int64_t>::min(),
                            std::numeric_limits<std::int64_t>::max()};

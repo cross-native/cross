@@ -4,6 +4,7 @@
 #include "middle/abi_value.hpp"
 #include "middle/mir_transform.hpp"
 #include "middle/mir_vector_lowering.hpp"
+#include "middle/mir_vector_unit.hpp"
 #include "middle/mir_permutation.hpp"
 
 #include <algorithm>
@@ -56,7 +57,7 @@ struct Part {
 };
 using Parts = std::vector<Part>;
 
-class VectorLowering {
+class VectorLowering final : public VectorEmitter {
 public:
     VectorLowering(ManagedFunction& f, hir::Module& m, const Subtarget& target)
         : f_(f), m_(m), target_(target), index_(*m.builtin(BuiltinType::Uptr)),
@@ -102,11 +103,21 @@ public:
             split_transfers(transport);
             channels_ = &transport;
         }
+        auto unit = channels_ ? nullptr : vector_unit_for(*this, f_, m_, target_);
         for (auto& block : f_.blocks) {
             auto original = std::exchange(block.values, {});
             current_ = &block.values;
             effect_ = block.effect;
             for (auto id : original) {
+                if (unit) {
+                    location_ = f_.values[id.value].location;
+                    site_ = f_.values[id.value].inline_site;
+                    if (unit->lower(f_.values[id.value])) {
+                        if (!f_.debug_bindings.empty() && !current_->empty())
+                            positions_[id.value] = current_->back();
+                        continue;
+                    }
+                }
                 const auto& value = f_.values[id.value];
                 if (!divided(id) && !needs_expansion(value) && !std::ranges::any_of(value.operands, [&](ValueId v) { return divided(v); })) {
                     keep(id);
@@ -118,6 +129,7 @@ public:
                 if (!f_.debug_bindings.empty() && !current_->empty())
                     positions_[id.value] = current_->back();
             }
+            if (unit) unit->flush();
             auto& end = block.terminator;
             if (end.value && divided(*end.value) && !f_.values[end.value->value].must_tail) {
                 location_ = end.location;
@@ -175,13 +187,13 @@ private:
         v.operands = operands;
         return add(std::move(v));
     }
-    ValueId constant(TypeId t, std::uint64_t n) {
+    ValueId constant(TypeId t, std::uint64_t n) override {
         ManagedValue v;
         v.type = t;
         v.integer = n;
         return add(std::move(v));
     }
-    ValueId binary(B op, TypeId result, ValueId a, ValueId b) {
+    ValueId binary(B op, TypeId result, ValueId a, ValueId b) override {
         ManagedValue v;
         v.kind = K::Binary;
         v.type = result;
@@ -189,11 +201,11 @@ private:
         v.operands = {a, b};
         return add(std::move(v));
     }
-    ValueId cast(TypeId t, ValueId from, C op = C::Reinterpret) {
+    ValueId cast(TypeId t, ValueId from, C op = C::Reinterpret) override {
         if (t == type(from)) return from;
         return add(make_cast(f_, m_, t, op, from));
     }
-    ValueId lane(ValueId input, unsigned i) {
+    ValueId lane(ValueId input, unsigned i) override {
         const auto& p = containing(input, i);
         if (p.count == 1) return p.value;
         const auto element = *m_.type(p.type).element;
@@ -213,7 +225,7 @@ private:
         return result;
     }
 
-    ValueId address(const ManagedValue& v) {
+    ValueId address(const ManagedValue& v) override {
         ManagedValue a;
         if (v.slot) {
             auto& slot = f_.slots[v.slot->value];
@@ -248,6 +260,22 @@ private:
         effect.input = effect_;
         effect.operation = id;
         effect_ = effect.id;
+    }
+    ValueId emit(const InstructionEntry& form, TypeId result,
+                 std::initializer_list<ValueId> operands, std::optional<EffectId> effect) override {
+        const auto id = make(K::MachineInstruction, result, operands);
+        f_.values[id.value].instruction_form = instruction_form_id(target_.target(), form);
+        f_.values[id.value].effect_output = effect;
+        chain(id);
+        return id;
+    }
+    void bind(ValueId value, unsigned i, ValueId scalar) override {
+        if (parts_[value.value].empty()) {
+            replacements_.add(value, cast(type(value), scalar));
+        } else {
+            const auto& part = parts_[value.value][i];
+            replacements_.add(part.value, cast(part.type, scalar));
+        }
     }
     void keep(ValueId id) {
         current_->push_back(id);

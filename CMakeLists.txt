@@ -151,6 +151,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
              "${CMAKE_CURRENT_SOURCE_DIR}/model/x86_64_instructions.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/mips.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/mips_instructions.xm"
+             "${CMAKE_CURRENT_SOURCE_DIR}/model/mips_vfpu.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/arm.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/arm_instructions.xm"
              "${CMAKE_CURRENT_SOURCE_DIR}/model/arm_neon.xm"
@@ -185,6 +186,7 @@ cross_model_text(CROSS_X86_64_INSTRUCTIONS_MODEL
 cross_model_text(CROSS_MIPS_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/mips.xm")
 cross_model_text(CROSS_MIPS_INSTRUCTIONS_MODEL
                  "${CMAKE_CURRENT_SOURCE_DIR}/model/mips_instructions.xm")
+cross_model_text(CROSS_MIPS_VFPU_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/mips_vfpu.xm")
 cross_model_text(CROSS_ARM_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/arm.xm")
 cross_model_text(CROSS_ARM_NEON_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/arm_neon.xm")
 cross_model_text(CROSS_ARM_THUMB_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/model/arm_thumb.xm")
@@ -385,6 +387,7 @@ add_library(cross_middle
     src/middle/mir_transform.cpp
     src/middle/mir_wide.cpp
     src/middle/mir_vector_lowering.cpp
+    src/target/mips/vfpu.cpp
     src/middle/mir_lane_lists.cpp
     src/middle/mir_share.cpp
     src/middle/mir_soft_float.cpp
@@ -685,6 +688,10 @@ if(BUILD_TESTING)
             ARCHS x86_64 arm aarch64 powerpc mips
             LABELS feature.vectors feature.codegen check.compile check.diagnostic
             ARGS $<TARGET_FILE:cross_cc>)
+        cross_target_tests(cross_vfpu "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/vfpu.py"
+            ARCHS mips
+            LABELS feature.assembler feature.codegen feature.model feature.hazards isa.allegrex check.compile
+            ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as>)
         cross_target_tests(cross_gte "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/gte.py"
             ARCHS mips
             LABELS feature.assembler feature.codegen feature.model feature.hazards check.compile
