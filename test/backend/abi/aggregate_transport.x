@@ -12,8 +12,7 @@ struct packed_i64 [[packed]] { u8 tag; u64 value; };
 struct low_i64 [[packed, aligned(2)]] { u64 value; };
 struct odd_nested { u16 tag; struct low_i64 inner; u16 end; };
 // Bit-fields are integers wherever they lie.
-struct inner_bits { u32 low : 5; u32 high : 27; };
-struct odd_bits [[packed]] { u8 tag; struct inner_bits inner; u8 end; };
+struct odd_bits [[packed]] { u8 tag; u32 low : 5; u32 high : 27; u8 end; };
 struct three_bytes { u8 first; u8 second; u8 third; };
 struct wrapped_f80 { f80 value; };
 struct bitfield_u32 { u32 ready : 1; u32 mode : 3; };
@@ -153,7 +152,7 @@ global struct odd_nested sysv_odd_nested(in struct odd_nested value, u32 after) 
 [[abi("sysv_abi"), link_name("cross_sysv_odd_bits"), noinline]]
 global struct odd_bits sysv_odd_bits(in struct odd_bits value, u32 after) {
     struct odd_bits result = value;
-    result.inner.high += after;
+    result.high += after;
     result.end = value.tag;
     return result;
 }
