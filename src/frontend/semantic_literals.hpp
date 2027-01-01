@@ -48,7 +48,13 @@ const ObjectDecl* emitted_string(Program& program, const StringLiteralStorage* l
 
 AddressConstant string_address(Program& program, const EvalValue& value);
 
-BuiltinType floating_literal_type(std::string_view text);
+// The type that the suffix of a floating literal names and the suffix's
+// length: f64 and zero without one.
+struct FloatingSuffix {
+    BuiltinType type{BuiltinType::F64};
+    std::size_t length{};
+};
+FloatingSuffix floating_suffix(std::string_view text);
 
 floating::Format floating_format(BuiltinType type, unsigned address_bits);
 

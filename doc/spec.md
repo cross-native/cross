@@ -431,6 +431,12 @@ other than an unnamed bit-field, by position, by designator, or through a
 base; an embedded member is initialized by an entry for it or for a member
 promoted from it.
 
+A nested aggregate needs braces or a value of its type: a flat list is not
+spread over it. The one exception is the list whose only entry is the literal
+`0`, which for an aggregate whose first member or element is itself an
+aggregate or a vector means `{ {} }`. So `{0}` zero initializes every
+aggregate, as in C.
+
 An array designator `[first ... last]` selects every element in the inclusive
 range. Both bounds shall be nonnegative translation-time integer constants,
 `first <= last`, and within the array's bound; an omitted outer bound is
@@ -1071,8 +1077,9 @@ do not by themselves require that feature.
 | --- | --- |
 | Unsuffixed decimal integer | First representable of `i32, i64, i128`. |
 | Unsuffixed binary/octal/hex integer | First representable of `i32, u32, i64, u64, i128, u128`. |
+| Integer with a `u` or `U` suffix | First representable of `u32, u64, u128`. |
 | Integer with `i8/u8/i16/u16/i32/u32/i64/u64/i128/u128/iptr/uptr` suffix | Named type; value must fit. |
-| Unsuffixed floating | `f64`; suffix `f32`, `f64`, `f80`, `f128`, or `fptr` selects exactly. |
+| Unsuffixed floating | `f64`; suffix `f32`, `f64`, `f80`, `f128`, or `fptr` selects exactly, and `f` or `F` is `f32`. |
 | Character | One character/escape, type `u32`; multicharacter is invalid. |
 | UTF-8 string | `const u8[N]`, including zero terminator; adjacent strings concatenate. |
 
@@ -1087,12 +1094,16 @@ unspecified.
 
 A decimal floating literal has a decimal point, an exponent, or a floating
 suffix; the digits on either side of its point may be omitted, but not on
-both, so `.5`, `1.`, and `1e3` are floating literals. C's numeric suffixes
-(such as `u`, `l`, and `ul`) and prefixed or wide strings do not exist.
+both, so `.5`, `1.`, and `1e3` are floating literals. In a hexadecimal literal
+`f` is a digit before the exponent and a suffix after it. C's suffixes with
+`l` (such as `l`, `ul`, and `ull`) and prefixed or wide strings do not exist.
 Numeric literals in a generic body must be valid at definition time,
-even when the generic is never instantiated. Cross
-provides no implicit Boolean-literal names: `true` and `false` are ordinary
-identifiers that user code or source macros may define if desired.
+even when the generic is never instantiated.
+
+`true` and `false` are predeclared constants of type `bool` with the values 1
+and 0. They are ordinary identifiers: an unqualified use names the constant
+only where lookup finds no declaration, so a program may declare either name
+or define it as a macro.
 
 ### Enumerations
 
@@ -1910,7 +1921,8 @@ For an unqualified identifier at a use site, lookup proceeds in this order:
 3. active imports, from innermost lexical scope to outermost and in source
    declaration order within each scope;
 4. the global namespace;
-5. no rewrite, leaving the spelling unresolved for semantic analysis.
+5. the predeclared constants `true` and `false`;
+6. no rewrite, leaving the spelling unresolved for semantic analysis.
 
 The first match wins. A later import does not override an earlier import.
 Labels, members, field designators, macro parameters, and other grammar-local
@@ -2015,7 +2027,8 @@ parameters are replacement-list locals.
 Preprocessing conditions implement unary `+ - ! ~`, multiplicative `* / %`,
 additive `+ -`, shifts, relational/equality, bitwise, and logical operators
 with the precedence listed for ordinary expressions, over `i64` and `u64`
-values. Undefined identifiers evaluate to zero. Unsigned operations use
+values. Undefined identifiers evaluate to zero, except `true`, which is one.
+Unsigned operations use
 modulo 2^64 arithmetic; signed overflow yields the corresponding
 two's-complement bit result. Preprocessing expressions have no `?:` operator.
 

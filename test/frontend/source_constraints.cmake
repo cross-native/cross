@@ -300,9 +300,15 @@ check(index_survival "${index_element}"
 check(incomplete_value_survival "value access requires a complete object type"
     "${capture} global u32 entry() { keep((struct Incomplete)*incomplete); return 1u32; }")
 
+# The predeclared constants are values without storage, and a qualified name
+# does not reach them.
+check(qualified_true "unresolved name '::true'" "global i32 f() { return ::true; }")
+check(assigned_true "assignment or update requires an object lvalue" "global i32 f() { true = 1; return 0; }")
+check(addressed_false "address-of requires an object or function lvalue" "global i32 f() { return (i32)*&false; }")
+
 # A suffixed literal names its type, which must represent its value, and an
 # unsuffixed one takes the first literal type that does: every context
-# reports the literal itself. C's numeric suffixes do not exist.
+# reports the literal itself. C's numeric suffixes with `l` do not exist.
 set(literal_error "integer literal is not representable in its type")
 set(integer_suffix "unsupported integer suffix")
 set(floating_error "unsupported floating suffix")
@@ -322,9 +328,9 @@ function(reject_literal name literal source)
 endfunction()
 reject_literal(generic_suffix 7UL "static T unused<T>(T x) { if (0) return 7UL; return x; }"
     "${integer_suffix} 'UL'")
-reject_literal(generic_float 1.0f "static T unused<T>(T x) { f32 y = 1.0f; return x; }" "${floating_error}")
-reject_literal(generic_bound 3u "static T unused<T>(T x) { u8 a[3u]; return x; }"
-    "${integer_suffix} 'u'")
+reject_literal(generic_float 1.0l "static T unused<T>(T x) { f32 y = 1.0l; return x; }" "${floating_error}")
+reject_literal(generic_bound 3ul "static T unused<T>(T x) { u8 a[3ul]; return x; }"
+    "${integer_suffix} 'ul'")
 reject_literal(generic_range 256u8 "static T unused<T>(T x) { return 256u8; }")
 reject_literal(return 128i8 "global i8 entry() { return 128i8; }")
 reject_literal(negated 128i8 "global i8 entry() { return -128i8; }")
@@ -356,17 +362,21 @@ reject_literal(macro 128i8 "[[macro]] static $::meta::tokens apply(in $::meta::t
 global u32 entry() { return apply!(1u32); }")
 reject_literal(generic_body 300u8 "static T add<T>(in T value) { return value + 300u8; }
 global u8 entry() { return add<u8>(1u8); }")
-reject_literal(float_suffix 0.5f "global f32 entry() { return (f32)0.5f; }"
-    "${floating_error} 'f', use f32")
+reject_literal(float_suffix 0.5fl "global f32 entry() { return (f32)0.5fl; }"
+    "${floating_error} 'fl', use f32")
 reject_literal(integer_suffix 1uL "global u32 entry() { return 1uL; }"
     "${integer_suffix} 'uL', use a type suffix such as u32")
-reject_literal(unsigned_zero 0u "global u32 entry() { return 0u; }"
-    "${integer_suffix} 'u', use a type suffix such as u32")
+reject_literal(unsigned_zero 0ull "global u32 entry() { return 0ull; }"
+    "${integer_suffix} 'ull', use a type suffix such as u32")
+reject_literal(any_unsigned 340282366920938463463374607431768211456u
+    "global u128 entry() { return 340282366920938463463374607431768211456u; }")
+reject_literal(small_float 1e60f "global f32 entry() { return 1e60f; }" "floating literal is invalid")
 reject_literal(long_double 1.5L "global f64 entry() { return 1.5L; }" "${floating_error}")
-reject_literal(hex_float_suffix 0x1p3f "global f64 entry() { return 0x1p3f; }" "${floating_error}")
-reject_literal(unselected_float 2.f
-    "global f64 entry() { if (0u32) return 2.f; return 1.0; }" "${floating_error}")
-reject_literal(constant_float 1e3f "const f64 value = 1e3f;" "${floating_error}")
+reject_literal(hex_float_suffix 0x1p3l "global f64 entry() { return 0x1p3l; }" "${floating_error}")
+reject_literal(hex_float_digit 0x1.8f "global f64 entry() { return 0x1.8f; }" "floating literal is invalid")
+reject_literal(unselected_float 2.l
+    "global f64 entry() { if (0u32) return 2.l; return 1.0; }" "${floating_error}")
+reject_literal(constant_float 1e3l "const f64 value = 1e3l;" "${floating_error}")
 reject_literal(generic_argument 300u8 "static T same<T>(in T value) { return value; }
 global u8 entry() { return same(300u8); }")
 set(pointer_width "global uptr entry() { return 0x100000000uptr; }")

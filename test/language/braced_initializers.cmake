@@ -132,7 +132,11 @@ global struct frame fr = { .view = 1, .depth = 2 };")
     reject(elided_nested_list 2:34 "${elided}"
         "${quad}global struct quad q[2][2] = { { 1, 2, 3, 4 }, { { 5, 6, 7, 8 } } };")
     set(array_braces "'i32[2]' needs its own brace list, got 'i32' (enclose the elements in braces or use {} for an all-zero array)")
-    reject(elided_zero 2:25 "${array_braces}" "struct row { i32 col[2]; };\nglobal struct row r = { 0 };")
+    # `{0}` zeroes every aggregate. No other scalar stands for a list.
+    reject(elided_one 2:25 "${array_braces}" "struct row { i32 col[2]; };\nglobal struct row r = { 1 };")
+    reject(elided_zeros 2:25 "${array_braces}" "struct row { i32 col[2]; };\nglobal struct row r = { 0, 0 };")
+    reject(elided_exhaustive 2:33 "initializer of exhaustive record 'row' does not name member 'n'"
+        "struct row [[exhaustive]] { i32 col[2]; i32 n; };\nglobal i32 f() { struct row r = { 0 }; return r.n; }")
     reject(elided_rows 1:27 "${array_braces}"
         "global i32 grid[2][2] = { 1, 2, 3, 4 };")
     reject(elided_string 2:34 "'struct named' needs its own brace list, got 'const u8[3]'"

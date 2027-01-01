@@ -7,6 +7,7 @@
 #include "common/integer_semantics.hpp"
 #include "common/uint128.hpp"
 #include "frontend/intrinsic_constraints.hpp"
+#include "frontend/semantic_literals.hpp"
 #include "middle/abi_value.hpp"
 #include "middle/mir_build.hpp"
 #include "middle/mir_types.hpp"
@@ -24,22 +25,8 @@ namespace {
 
 std::optional<ParsedFloating> parse_floating(std::string text,
                                              unsigned address_bits) {
-    BuiltinType type = BuiltinType::F64;
-    if (text.ends_with("f32")) {
-        type = BuiltinType::F32;
-        text.resize(text.size() - 3);
-    } else if (text.ends_with("f64")) {
-        text.resize(text.size() - 3);
-    } else if (text.ends_with("fptr")) {
-        type = BuiltinType::Fptr;
-        text.resize(text.size() - 4);
-    } else if (text.ends_with("f80")) {
-        type = BuiltinType::F80;
-        text.resize(text.size() - 3);
-    } else if (text.ends_with("f128")) {
-        type = BuiltinType::F128;
-        text.resize(text.size() - 4);
-    }
+    const auto [type, length] = floating_suffix(text);
+    text.resize(text.size() - length);
     const auto format = type == BuiltinType::F32 ||
         (type == BuiltinType::Fptr && address_bits <= 32)
         ? floating::Format::Binary32
@@ -86,83 +73,6 @@ bool builtin_signed(BuiltinType type) {
            type == BuiltinType::I128 || type == BuiltinType::Iptr;
 }
 
-namespace {
-
-std::optional<ParsedInteger> parse_integer(std::string text,
-                                           unsigned address_bits) {
-    BuiltinType explicit_type = BuiltinType::I32;
-    bool has_explicit = false;
-    static constexpr std::pair<std::string_view, BuiltinType> suffixes[]{
-        {"iptr", BuiltinType::Iptr}, {"uptr", BuiltinType::Uptr},
-        {"i128", BuiltinType::I128}, {"u128", BuiltinType::U128},
-        {"i64", BuiltinType::I64}, {"u64", BuiltinType::U64},
-        {"i32", BuiltinType::I32}, {"u32", BuiltinType::U32},
-        {"i16", BuiltinType::I16}, {"u16", BuiltinType::U16},
-        {"i8", BuiltinType::I8}, {"u8", BuiltinType::U8},
-    };
-    for (const auto& [suffix, type] : suffixes) {
-        if (text.size() > suffix.size() && text.ends_with(suffix)) {
-            text.resize(text.size() - suffix.size());
-            explicit_type = type;
-            has_explicit = true;
-            break;
-        }
-    }
-    text.erase(std::remove(text.begin(), text.end(), '_'), text.end());
-    unsigned base = 10;
-    bool decimal = true;
-    std::string_view digits(text);
-    if (digits.starts_with("0x") || digits.starts_with("0X")) {
-        base = 16;
-        decimal = false;
-        digits.remove_prefix(2);
-    } else if (digits.starts_with("0b") || digits.starts_with("0B")) {
-        base = 2;
-        decimal = false;
-        digits.remove_prefix(2);
-    } else if (digits.size() > 1 && digits.front() == '0') {
-        base = 8;
-        decimal = false;
-        digits.remove_prefix(1);
-    }
-    const auto parsed = parse_uint128(digits, base);
-    if (!parsed) return std::nullopt;
-    const auto value = *parsed;
-    if (has_explicit) {
-        const auto bits = builtin_bits(explicit_type, address_bits);
-        if (bits == 0 ||
-            (builtin_signed(explicit_type) ? !fits_signed_positive(value, bits)
-                                           : !fits_unsigned(value, bits))) {
-            return std::nullopt;
-        }
-    } else if (decimal) {
-        if (fits_signed_positive(value, 32)) {
-            explicit_type = BuiltinType::I32;
-        } else if (fits_signed_positive(value, 64)) {
-            explicit_type = BuiltinType::I64;
-        } else if (fits_signed_positive(value, 128)) {
-            explicit_type = BuiltinType::I128;
-        } else {
-            return std::nullopt;
-        }
-    } else if (fits_signed_positive(value, 32)) {
-        explicit_type = BuiltinType::I32;
-    } else if (fits_unsigned(value, 32)) {
-        explicit_type = BuiltinType::U32;
-    } else if (fits_signed_positive(value, 64)) {
-        explicit_type = BuiltinType::I64;
-    } else if (fits_unsigned(value, 64)) {
-        explicit_type = BuiltinType::U64;
-    } else if (fits_signed_positive(value, 128)) {
-        explicit_type = BuiltinType::I128;
-    } else {
-        explicit_type = BuiltinType::U128;
-    }
-    return ParsedInteger{value, explicit_type};
-}
-
-} // namespace
-
 std::optional<ParsedInteger> patch_initial(const Expr& expression,
                                            unsigned address_bits) {
     if (expression.evaluated_integer)
@@ -172,7 +82,9 @@ std::optional<ParsedInteger> patch_initial(const Expr& expression,
         return patch_initial(*expression.left, address_bits);
     }
     if (expression.kind == Expr::Kind::Integer) {
-        return parse_integer(expression.text, address_bits);
+        if (const auto value = integer_literal_constant(expression, address_bits))
+            return ParsedInteger{value->value, value->type};
+        return std::nullopt;
     }
     if (expression.kind != Expr::Kind::Unary || !expression.left ||
         (expression.text != "+" && expression.text != "-" &&

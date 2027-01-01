@@ -190,7 +190,7 @@ Token Lexer::lex_number() {
                    spelling.find('E') != std::string_view::npos ||
                    spelling.ends_with("f32") || spelling.ends_with("f64") ||
                    spelling.ends_with("f80") || spelling.ends_with("f128") ||
-                   spelling.ends_with("fptr");
+                   spelling.ends_with("fptr") || spelling.ends_with('f') || spelling.ends_with('F');
     }
     return token(floating ? TokenKind::Floating : TokenKind::Integer, start, location);
 }

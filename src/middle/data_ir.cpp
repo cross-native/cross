@@ -11,6 +11,7 @@
 #include "common/relocation_addend.hpp"
 #include "frontend/ast.hpp"
 #include "frontend/semantic.hpp"
+#include "frontend/semantic_literals.hpp"
 #include "middle/initializer.hpp"
 #include "target/subtarget.hpp"
 #include "target/assembly_format.hpp"
@@ -96,31 +97,8 @@ std::optional<UInt128> integer_value(const Expr& expression) {
         return value;
     }
     if (expression.kind != Expr::Kind::Integer) return std::nullopt;
-    auto text = expression.text;
-    static constexpr std::string_view suffixes[] = {
-        "iptr", "uptr", "i128", "u128", "i64", "u64", "i32", "u32",
-        "i16", "u16", "i8", "u8",
-    };
-    for (const auto suffix : suffixes) {
-        if (text.size() > suffix.size() && text.ends_with(suffix)) {
-            text.resize(text.size() - suffix.size());
-            break;
-        }
-    }
-    text.erase(std::remove(text.begin(), text.end(), '_'), text.end());
-    unsigned base = 10;
-    std::string_view digits = text;
-    if (digits.starts_with("0x") || digits.starts_with("0X")) {
-        base = 16;
-        digits.remove_prefix(2);
-    } else if (digits.starts_with("0b") || digits.starts_with("0B")) {
-        base = 2;
-        digits.remove_prefix(2);
-    } else if (digits.size() > 1 && digits.front() == '0') {
-        base = 8;
-        digits.remove_prefix(1);
-    }
-    return parse_uint128(digits, base);
+    const auto value = integer_literal_constant(expression, 64);
+    return value ? std::optional{value->value} : std::nullopt;
 }
 
 std::optional<std::string> floating_text(const Expr& expression) {
@@ -137,15 +115,7 @@ std::optional<std::string> floating_text(const Expr& expression) {
     }
     if (expression.kind != Expr::Kind::Floating) return std::nullopt;
     auto text = expression.text;
-    static constexpr std::string_view suffixes[] = {
-        "f128", "fptr", "f32", "f64", "f80",
-    };
-    for (const auto suffix : suffixes) {
-        if (text.size() > suffix.size() && text.ends_with(suffix)) {
-            text.resize(text.size() - suffix.size());
-            break;
-        }
-    }
+    text.resize(text.size() - floating_suffix(text).length);
     text.erase(std::remove(text.begin(), text.end(), '_'), text.end());
     return text;
 }

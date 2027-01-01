@@ -19308,6 +19308,10 @@ if(BUILD_TESTING)
     cross_target_tests(cross_typeof_errors "${CMAKE_SOURCE_DIR}/test/language/typeof_errors.cmake"
         ARCHS x86_64 LABELS frontend check.compile diagnostics feature.typeof feature.generic
         ARGS -DCC=$<TARGET_FILE:cross_cc>)
+    foreach(level O0 O2)
+        add_native_matrix_runtime(c_literals c-literals language
+            "frontend;feature.integer;feature.initializer;feature.names" ${level})
+    endforeach()
     add_native_matrix_runtime(typeof typeof language
         "frontend;feature.typeof;feature.generic;feature.meta" O2 -fno-eval-calls)
     foreach(arch arm powerpc)

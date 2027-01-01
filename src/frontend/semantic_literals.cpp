@@ -30,6 +30,7 @@ std::string literal_diagnostic(const Expr& node, std::string_view reason) {
     const auto last = text.find_last_not_of(floating ? "fFlL" : "uUlL");
     if (last == text.npos || last + 1 == text.size()) return std::string(reason);
     const std::string suffix(text.substr(last + 1));
+    if (suffix == (floating ? "f" : "u") || suffix == (floating ? "F" : "U")) return std::string(reason);
     if (floating)
         return "unsupported floating suffix '" + suffix + "', use f32, f64, f80, f128 or fptr";
     return "unsupported integer suffix '" + suffix + "', use a type suffix such as u32 or i64";
@@ -79,12 +80,17 @@ AddressConstant string_address(Program& program, const EvalValue& value) {
     return {AddressConstant::Kind::Object, {}, object, nullptr, static_cast<std::int64_t>(value.extra().offset)};
 }
 
-BuiltinType floating_literal_type(std::string_view text) {
-    if (text.ends_with("f32")) return BuiltinType::F32;
-    if (text.ends_with("f80")) return BuiltinType::F80;
-    if (text.ends_with("f128")) return BuiltinType::F128;
-    if (text.ends_with("fptr")) return BuiltinType::Fptr;
-    return BuiltinType::F64;
+FloatingSuffix floating_suffix(std::string_view text) {
+    if (text.ends_with("f32")) return {BuiltinType::F32, 3};
+    if (text.ends_with("f64")) return {BuiltinType::F64, 3};
+    if (text.ends_with("f80")) return {BuiltinType::F80, 3};
+    if (text.ends_with("f128")) return {BuiltinType::F128, 4};
+    if (text.ends_with("fptr")) return {BuiltinType::Fptr, 4};
+    // Before the exponent of a hexadecimal literal, f is a digit.
+    const bool hexadecimal = text.starts_with("0x") || text.starts_with("0X");
+    if ((text.ends_with('f') || text.ends_with('F')) &&
+        (!hexadecimal || text.find_first_of("pP") != text.npos)) return {BuiltinType::F32, 1};
+    return {};
 }
 
 floating::Format floating_format(BuiltinType type, unsigned address_bits) {
@@ -108,12 +114,8 @@ std::optional<EvalValue> parse_floating_value(const Expr& expression,
             builtin_type(value.type)};
     }
     auto text = expression.text;
-    const auto type = floating_literal_type(text);
-    const auto suffix = type == BuiltinType::Fptr || type == BuiltinType::F128
-        ? 4U : 3U;
-    if (text.ends_with("f32") || text.ends_with("f64") ||
-        text.ends_with("f80") || text.ends_with("f128") ||
-        text.ends_with("fptr")) text.resize(text.size() - suffix);
+    const auto [type, length] = floating_suffix(text);
+    text.resize(text.size() - length);
     const auto value = floating::parse(std::move(text),
                                       floating_format(type, address_bits));
     return value ? std::optional<EvalValue>{EvalValue{*value, builtin_type(type)}}
@@ -164,8 +166,8 @@ bool constant_fits(const EvalValue& value, const Arithmetic& target, const Progr
 }
 
 // The value of an integer literal, or none when its type cannot represent
-// it: a suffix names the type, and an unsuffixed literal takes the first
-// type of its list that represents it.
+// it: a suffix names the type, and a literal without one or with `u` takes
+// the first type of its list that represents it.
 std::optional<Expr::IntegerConstant> integer_literal_constant(const Expr& expression, unsigned address_bits) {
     if (expression.evaluated_integer)
         return Expr::IntegerConstant{expression.evaluated_integer->value,
@@ -188,7 +190,10 @@ std::optional<Expr::IntegerConstant> integer_literal_constant(const Expr& expres
     const auto suffix = std::ranges::find_if(suffixes, [&](const Suffix& candidate) {
         return digits.size() > candidate.name.size() && digits.ends_with(candidate.name);
     });
+    const bool any_unsigned = suffix == std::end(suffixes) && digits.size() > 1 &&
+        (digits.ends_with('u') || digits.ends_with('U'));
     if (suffix != std::end(suffixes)) digits.remove_suffix(suffix->name.size());
+    else if (any_unsigned) digits.remove_suffix(1);
     std::string joined;
     if (digits.find('_') != std::string_view::npos) {
         std::ranges::copy_if(digits, std::back_inserter(joined), [](char digit) { return digit != '_'; });
@@ -218,7 +223,9 @@ std::optional<Expr::IntegerConstant> integer_literal_constant(const Expr& expres
         return Expr::IntegerConstant{*parsed, suffix->type};
     }
     BuiltinType type;
-    if (fits_signed_positive(*parsed, 32)) type = BuiltinType::I32;
+    if (any_unsigned) type = fits_unsigned(*parsed, 32) ? BuiltinType::U32
+                           : fits_unsigned(*parsed, 64) ? BuiltinType::U64 : BuiltinType::U128;
+    else if (fits_signed_positive(*parsed, 32)) type = BuiltinType::I32;
     else if (!decimal && fits_unsigned(*parsed, 32)) type = BuiltinType::U32;
     else if (fits_signed_positive(*parsed, 64)) type = BuiltinType::I64;
     else if (!decimal && fits_unsigned(*parsed, 64)) type = BuiltinType::U64;

@@ -33,20 +33,24 @@ u8 u16 u32 u64 union u128 uptr using void volatile while
 
 A keyword cannot name anything a program declares, and neither can `_`,
 which discards an `out` argument. `int`, `char`, `long`, `float`, `double`,
-`extern`, `auto`, `true`, and `false` are ordinary identifiers.
+`extern`, and `auto` are ordinary identifiers. So are `true` and `false`, but
+where a program does not declare them they name constants of type `bool`.
 
 | Literal | Type |
 | --- | --- |
 | `42` | First of `i32`, `i64`, `i128` that fits. |
 | `0xff`, `0b1010`, `017` | First of `i32`, `u32`, `i64`, `u64`, `i128`, `u128` that fits. |
+| `4u`, `0xffu` | First of `u32`, `u64`, `u128` that fits. |
 | `4u32`, `0iptr`, `255u8` | The suffixed type; the value must fit. |
 | `1.5`, `.5`, `1.5f32` | `f64`, or the suffixed `f32`, `f64`, `f80`, `f128`, or `fptr`. |
+| `1.5f` | `f32`. |
 | `'a'` | `u32`. |
 | `"text"` | `const u8[N]`, UTF-8 with a terminating zero. |
 
-Append the type name to a number to give it that type. Write `1u32` for
-a 32-bit unsigned integer and `0.5f32` for single precision. Cross rejects
-C suffixes such as `u`, `ul`, `l` and `f`. Strings have no prefix or wide form.
+Append the type name to a number to give it that type, as in `1u64` or
+`0.5f32`. C's suffixes `u` and `f` work too. Those with `l`, such as `ul` and
+`ll`, do not exist, because the size of `long` differs between systems.
+Strings have no prefix or wide form.
 
 A sign belongs to an exponent after `e` in decimal or `p` in hexadecimal.
 In `0x1e+2` the `e` is a digit and the `+` is addition.
@@ -460,15 +464,13 @@ $::static_assert(weights[5] == 4 && pads[2].mode == 1 && pads[2].level == 7, "de
 
 Each nested record, union or array takes its own brace list or a value
 of its type. Cross does not spread a flat list over nested aggregates
-(C brace elision). In the example below, `{0}` would give the array
-`cells` a scalar initializer. Use `{}` to zero the whole row or give
-`cells` its own braces.
+(C brace elision). `{}` and `{0}` zero any aggregate.
 
 ```x
-struct row { u32 cells[4]; };
+struct row { u32 cells[4]; u32 used; };
 
-global struct row empty = {};
-global struct row pair = { {1, 2} };
+global struct row empty = {0};
+global struct row pair = { {1, 2}, 2 };
 ```
 
 A brace list fills a vector's lanes like the elements of an array, with the

@@ -210,7 +210,7 @@ TypePtr infer_generic_actual_step(const Expr& expression,
     case Expr::Kind::Floating:
         return builtin_type(expression.rare->evaluated_floating
             ? expression.rare->evaluated_floating->type
-            : floating_literal_type(expression.text));
+            : floating_suffix(expression.text).type);
     case Expr::Kind::Character:
         return builtin_type(BuiltinType::U32);
     case Expr::Kind::String:
@@ -234,6 +234,8 @@ TypePtr infer_generic_actual_step(const Expr& expression,
         if (const auto found = resolve_enumerator(program, caller,
                 caller ? caller->source_namespace : std::string_view{}, expression))
             return enum_type(*found->enumeration);
+        if (predeclared_constant(program, caller, caller ? caller->source_namespace : std::string_view{}, expression))
+            return builtin_type(BuiltinType::Bool);
         if (const auto* function = resolve_function(
                 program, caller, expression,
                 [](const FunctionDecl& candidate) {

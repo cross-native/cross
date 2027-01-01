@@ -527,6 +527,8 @@ EvaluationTask<std::optional<EvalValue>> Evaluator::lookup_nonlocal_async(const 
             found->enumerator->value->value,
             enum_type(*found->enumeration)};
     }
+    if (const auto known = predeclared_constant(program_, current_function_, current_namespace_, expression))
+        co_return EvalValue{UInt128{*known}, builtin_type(BuiltinType::Bool)};
     const auto* object = resolve_object(program_, current_function_, expression);
     if (object && !constant_object_error(program_, *object)) {
         if (object->type->kind != Type::Kind::Array) {

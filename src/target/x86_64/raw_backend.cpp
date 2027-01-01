@@ -2273,6 +2273,9 @@ private:
                 literal.resize(literal.size() - 3);
             } else if (literal.ends_with("fptr")) {
                 literal.resize(literal.size() - 4);
+            } else if (literal.ends_with('f') || literal.ends_with('F')) {
+                source_format = floating::Format::Binary32;
+                literal.pop_back();
             }
             const auto parsed = floating::parse(std::move(literal),
                                                 source_format);
@@ -3525,7 +3528,8 @@ private:
         const std::string_view text(source.text);
         return text.ends_with("u8") || text.ends_with("u16") ||
                text.ends_with("u32") || text.ends_with("u64") ||
-               text.ends_with("u128") || text.ends_with("uptr");
+               text.ends_with("u128") || text.ends_with("uptr") ||
+               text.ends_with('u') || text.ends_with('U');
     }
 
     static bool evaluate_constant_comparison(std::string_view operation,

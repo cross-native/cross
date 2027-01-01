@@ -180,6 +180,15 @@ std::optional<ResolvedEnumerator> resolve_enumerator(
     return selected ? exact_enumerator(program, *selected) : std::nullopt;
 }
 
+std::optional<bool> predeclared_constant(Program& program, const FunctionDecl* caller,
+                                         std::string_view current_namespace, NameUse name) {
+    if (name.spelling != "true" && name.spelling != "false") return std::nullopt;
+    if (resolve_object(program, caller, name) ||
+        resolve_function(program, caller, name, [](const FunctionDecl&) { return true; }) ||
+        resolve_enumerator(program, caller, current_namespace, name)) return std::nullopt;
+    return name.spelling == "true";
+}
+
 bool OperatorBinder::refresh(const GenericExpansionState& state) {
     const auto errors = diagnostics_.errors();
     for (; next_function_ < program_.functions.size(); ++next_function_) {

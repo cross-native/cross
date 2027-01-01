@@ -159,6 +159,10 @@ private:
             }
             if (is_unsigned.has_value()) break;
         }
+        if (!is_unsigned && (spelling.ends_with('u') || spelling.ends_with('U'))) {
+            spelling.remove_suffix(1);
+            is_unsigned = true;
+        }
         int base = 10;
         if (spelling.starts_with("0x") || spelling.starts_with("0X")) {
             base = 16; spelling.remove_prefix(2);
@@ -220,6 +224,7 @@ private:
         } else if (kind_ != Kind::Identifier) {
             fail("expected integer expression in preprocessing condition");
         }
+        else if (token_ == "true") value = {1, false};
         next();
         return finish(value);
     }

@@ -137,6 +137,11 @@ std::optional<ResolvedEnumerator> resolve_enumerator(
     const Program& program, const FunctionDecl* caller,
     std::string_view current_namespace, NameUse name);
 
+// The value of `true` or `false` where no object, function or enumerator of
+// the program takes the name. Callers have looked at local names.
+std::optional<bool> predeclared_constant(Program& program, const FunctionDecl* caller,
+                                         std::string_view current_namespace, NameUse name);
+
 class OperatorBinder {
 public:
     OperatorBinder(Program& program, Diagnostics& diagnostics)

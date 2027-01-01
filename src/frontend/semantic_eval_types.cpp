@@ -188,6 +188,8 @@ TypePtr Evaluator::expression_type_step(const Expr& expression, bool decay, cons
             found && (found->enumerator->value || program_.evaluation_prepare_enumerator)) {
             return enum_type(*found->enumeration);
         }
+        if (predeclared_constant(program_, current_function_, current_namespace_, expression))
+            return builtin_type(BuiltinType::Bool);
         if (resolve_label_constant(expression, current_function_, program_, nullptr,
                 [&](SourceLocation at) { return step(at); }))
             return builtin_type(BuiltinType::Label);
@@ -352,7 +354,7 @@ TypePtr Evaluator::expression_type_step(const Expr& expression, bool decay, cons
     case Expr::Kind::Floating:
         return builtin_type(expression.rare->evaluated_floating
             ? expression.rare->evaluated_floating->type
-            : floating_literal_type(expression.text));
+            : floating_suffix(expression.text).type);
     case Expr::Kind::AggregateInitializer: return {};
     }
     return {};

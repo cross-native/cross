@@ -84,7 +84,8 @@ std::optional<std::pair<SourceLocation, std::string>> initializer_elision_error(
 // Marks the base of each brace list in an initializer of a `destination`:
 // the first entry, without a designator, whose value is neither a brace list
 // nor a string and has the list's own type. `type_of` gives an expression's
-// type without array decay.
+// type without array decay. The list `{0}` zeroes what starts with an
+// aggregate, as in C: its entry becomes an empty list.
 template<class TypeOf>
 void mark_initializer_bases(Expr& initializer, const TypePtr& destination, const Program& program,
                             const TypeOf& type_of) {
@@ -95,6 +96,17 @@ void mark_initializer_bases(Expr& initializer, const TypePtr& destination, const
         auto& entry = list.initializer_entries.front();
         if (!entry.value || !entry.designators.empty() ||
             entry.value->kind == Expr::Kind::AggregateInitializer || entry.value->kind == Expr::Kind::String) return;
+        if (list.initializer_entries.size() == 1 && entry.value->kind == Expr::Kind::Integer && entry.value->text == "0") {
+            const auto first = initializer_child_type(program, type, nullptr, 0);
+            if (first && (first->kind == Type::Kind::Record || first->kind == Type::Kind::Array ||
+                          first->kind == Type::Kind::Vector)) {
+                auto empty = std::make_unique<Expr>();
+                empty->kind = Expr::Kind::AggregateInitializer;
+                empty->location = entry.value->location;
+                entry.value = std::move(empty);
+            }
+            return;
+        }
         const auto value = type_of(*entry.value);
         if (value && value->kind != Type::Kind::Generic && same_initializer_type(value, type)) entry.base = true;
     });

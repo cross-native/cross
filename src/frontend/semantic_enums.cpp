@@ -260,6 +260,13 @@ private:
                     found->enumerator->value->value);
                 return;
             }
+            if (const auto known = predeclared_constant(program_, caller_, current_namespace_, *expression)) {
+                expression->kind = Expr::Kind::Integer;
+                expression->evaluated_integer = Expr::IntegerConstant{UInt128{*known}, BuiltinType::Bool};
+                expression->type = builtin_type(BuiltinType::Bool);
+                expression->text = *known ? "1" : "0";
+                return;
+            }
         }
         rewrite(expression->left);
         const bool member = expression->kind == Expr::Kind::Binary &&
