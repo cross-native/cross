@@ -141,6 +141,11 @@ static struct Buffer buffer;
 [[noinline]] global u8 *last_byte(struct Buffer *p) { return p->data + 65535; }
 [[noinline]] global u8 read_last(in const struct Buffer *p) { return p->data[65535]; }
 
+[[noinline]] global u8 *bounds(struct Buffer *p, u8 **first) {
+    *first = p->data;
+    return p->data + 65536;
+}
+
 [[noinline]] global u32 expand(u8 *to, u8 *end, in const u32 *p, u32 n) {
     u32 left = 0;
     for (u32 i = 0; i < n; i++) {
@@ -225,6 +230,8 @@ global i32 test() {
     if (byte != 1) return 29;
     *last_byte(&buffer) = 61u8;
     if (read_last(&buffer) != 61u8 || ((u8 *)&buffer)[98304] != 61u8) return 30;
+    u8 *first;
+    if (bounds(&buffer, &first) != buffer.data + 65536 || first != buffer.data) return 32;
     u32 runs[] = {3, 6, 24, 256, 5};
     u8 expanded[4] = {};
     if (expand(expanded, expanded + 3, runs, 5) != 5 || expanded[0] != 6 || expanded[1] != 24 ||

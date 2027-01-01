@@ -907,7 +907,8 @@ private:
             auto offset = static_cast<std::int32_t>(*n * size);
             // Combine the field and element displacements before splitting
             // either one into an adjusted high half and a signed low half.
-            if (options_.combine_addresses && !fits(offset)) {
+            // An exact high half already takes one addis on the field pointer.
+            if (options_.combine_addresses && !fits(offset) && (offset & 0xffff)) {
                 const auto& field = value(through_casts(base));
                 if (field.kind == K::IndexedAddress) {
                     if (const auto m = constant_of(field.operands[1])) {
