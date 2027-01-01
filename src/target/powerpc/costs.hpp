@@ -90,7 +90,9 @@ inline std::vector<InstructionCostId> integer_operation(const Subtarget& subtarg
     case O::Subtract: name = "subf"; break;
     case O::Negate: name = "neg"; break;
     case O::ShiftLeft: name = query.immediate ? "rlwinm" : "slw"; break;
-    case O::Multiply: name = "mullw"; break;
+    case O::Multiply:
+        name = query.immediate && fits(static_cast<std::int32_t>(*query.immediate)) ? "mulli" : "mullw";
+        break;
     case O::MultiplyHigh: name = query.is_signed ? "mulhw" : "mulhwu"; break;
     case O::Divide: name = query.is_signed ? "divw" : "divwu"; break;
     case O::CompareLess:

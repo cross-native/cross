@@ -137,6 +137,11 @@ std::optional<MultiplyExpansion> plan_constant_multiplication(
     for (const auto digit : digits) {
         if (digit.shift != 0) ++cost;
     }
+    const auto multiply_latency = [&] {
+        return subtarget.integer_operation_cost(
+            CostedIntegerOperation::Multiply,
+            {bits, is_signed, options.peephole2 ? std::optional{multiplier} : std::nullopt});
+    };
     bool latency_choice = false;
     if (speed && carried) {
         const IntegerOperationCostQuery query{bits, false};
@@ -169,10 +174,7 @@ std::optional<MultiplyExpansion> plan_constant_multiplication(
                 else *latency = std::max(*latency, *term) + *combine;
             }
         }
-        const auto multiply = subtarget.integer_operation_cost(
-            CostedIntegerOperation::Multiply,
-            {bits, is_signed,
-             options.peephole2 ? std::optional{multiplier} : std::nullopt});
+        const auto multiply = multiply_latency();
         // The CPU issues the operations issue_width at a time, so
         // their number also bounds the expansion's time.
         const auto width = std::max(1U, subtarget.issue_width());
@@ -185,8 +187,7 @@ std::optional<MultiplyExpansion> plan_constant_multiplication(
     if (!latency_choice) {
         if (cost == 0 || cost > operation_budget) return std::nullopt;
         if (speed) {
-            const auto multiply = subtarget.integer_operation_cost(
-                CostedIntegerOperation::Multiply, {bits, is_signed});
+            const auto multiply = multiply_latency();
             if (multiply && cost >= *multiply) return std::nullopt;
         }
     }
