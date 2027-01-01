@@ -139,7 +139,10 @@ std::uint64_t verify_naked(const mir::ManagedFunction& body, const hir::Module& 
             (state.bytes || state.depth != entry.depth)) {
             const auto& address = body.values[term.value->value];
             if (address.kind == mir::ValueKind::FunctionAddress || address.kind == mir::ValueKind::LabelAddress)
-                report(term.location, "cross-function goto requires the target entry stack state");
+                report(term.location, state.bytes
+                    ? "restore the entry stack depth before a cross-function goto (" + std::to_string(state.bytes) +
+                          " bytes still pushed)"
+                    : "restore the entry " + bank + " stack depth before a cross-function goto");
         }
         for (const auto next : term.successors) {
             auto& previous = incoming[next.value];
