@@ -824,7 +824,28 @@ bool move_loop_invariants(ManagedFunction& function,
                              costs.indexed_address(subtarget, bytes, static_cast<unsigned>(bytes)) == 0) &&
                         !(costs.indexed_displacement && costs.indexed_displacement(bytes, 0));
                 };
-                (guards && forms_address() ? roots : optional_roots).push_back(id);
+                // A multiply or its bias can leave the loop with a loaded
+                // coefficient even where the address itself is free.
+                const auto coefficient = [&] {
+                    if (!options.ivopts || !options.tree_slsr || (value.kind != ValueKind::IndexedLoad &&
+                        (value.kind != ValueKind::PointerLoad ||
+                         function.values[value.operands[0].value].kind != ValueKind::IndexedAddress)) ||
+                        !integer_type(hir_module, value.type)) return false;
+                    if (!uses) uses.emplace(function);
+                    for (const auto& use : uses->uses(id)) {
+                        if (!use.user || !loop.blocks.contains(use.block.value)) continue;
+                        const auto& expr = function.values[use.user->value];
+                        if (expr.kind != ValueKind::Binary) continue;
+                        const auto& term = expr.binary == BinaryOperation::Add
+                            ? function.values[expr.operands[expr.operands[0] == id ? 1 : 0].value] : expr;
+                        if (term.kind != ValueKind::Binary || term.binary != BinaryOperation::Multiply) continue;
+                        for (const auto input : term.operands)
+                            if (definition_block[input.value] == loop.header &&
+                                function.values[input.value].kind == ValueKind::Phi) return true;
+                    }
+                    return false;
+                };
+                (guards && (forms_address() || coefficient()) ? roots : optional_roots).push_back(id);
             } else if (divisions.contains(id.value)) {
                 roots.push_back(id);
             } else if (safely_loop_invariant(value, hir_module, subtarget)) {

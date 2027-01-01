@@ -13,6 +13,7 @@
 #include "middle/mir_fold.hpp"
 #include "middle/mir_invariant.hpp"
 #include "middle/mir_loop_bases.hpp"
+#include "middle/mir_loop_builder.hpp"
 #include "middle/mir_mul_div.hpp"
 #include "middle/mir_pressure.hpp"
 #include "middle/mir_profile.hpp"
@@ -47,6 +48,7 @@ struct CounterProduct {
     std::uint64_t stride{};
     std::optional<ValueId> origin;
     std::optional<ValueId> bias;
+    std::optional<ValueId> scale;
     bool reverse{};
     bool shift{};
     CastOperation view{CastOperation::Reinterpret};
@@ -153,8 +155,10 @@ ValueId carry_counter_product(ManagedFunction& function, const hir::Module& modu
         return setup(binary(op, left, right));
     };
     const auto factor = product.stride ? constant(product.stride) : convert(product.factor);
+    const auto scale = product.scale ? std::optional{convert(*product.scale)} : std::nullopt;
     const auto apply = [&](ValueId value) {
-        return combine(product.shift ? B::ShiftLeft : B::Multiply, value, factor);
+        const auto scaled = combine(product.shift ? B::ShiftLeft : B::Multiply, value, factor);
+        return scale ? combine(B::Multiply, scaled, *scale) : scaled;
     };
     auto start = previous ? *previous : convert(index.initial, product.view);
     if (product.origin || product.reverse) {
@@ -212,7 +216,56 @@ ValueId carry_counter_product(ManagedFunction& function, const hir::Module& modu
     return offset;
 }
 
-// Start at the multiply, then absorb a private invariant bias.
+// (a * x) * b with a varying x (possibly a load). Only the fixed
+// factors move. Keep a signed product in its original order unless the
+// induction builder can perform the entire recurrence modulo its width.
+bool group_factors(ManagedFunction& function, const hir::Module& module, const CanonicalLoop& loop,
+                   const DominatorTree& dom, std::vector<std::optional<BlockId>>& definitions,
+                   ValueId id, std::optional<UseLists>& uses) {
+    const auto& product = function.values[id.value];
+    const auto type = product.type;
+    const auto bits = type_bits(module, type);
+    if ((bits != 32 && bits != 64) || !unsigned_integer_type(module, type) ||
+        product.rare->patch_sink || is_effectful_value(product))
+        return false;
+    const auto fixed = [&](ValueId v) {
+        return definitions[v.value] && dom.dominates(*definitions[v.value], loop.preheader);
+    };
+    for (unsigned side : {0U, 1U}) {
+        const auto nested = product.operands[side];
+        if (definitions[nested.value] != definitions[id.value]) continue;
+        const auto& inner = function.values[nested.value];
+        if (inner.kind != ValueKind::Binary || inner.binary != BinaryOperation::Multiply ||
+            inner.type != type || is_effectful_value(inner) || inner.rare->patch_sink) continue;
+        const auto outer = product.operands[1 - side];
+        const auto& view = function.values[outer.value];
+        auto b = outer;
+        if (view.kind == ValueKind::Cast && view.cast == CastOperation::Reinterpret && !view.rare->patch_sink)
+            b = view.operands.front();
+        if (!fixed(b) || function.values[b.value].kind == ValueKind::ConstantInteger) continue;
+        const auto left = fixed(inner.operands[0]) ? 0U : 1U;
+        const auto a = inner.operands[left];
+        const auto variable = inner.operands[1 - left];
+        const auto kind = function.values[variable.value].kind;
+        if (!fixed(a) || fixed(variable) || function.values[a.value].kind == ValueKind::ConstantInteger ||
+            (kind != ValueKind::PointerLoad && kind != ValueKind::IndexedLoad)) continue;
+        if (!uses) uses.emplace(function);
+        if (a.value >= uses->value_count() || uses->uses(nested).size() != 1 || uses->uses(a).size() != 1)
+            continue;
+        detail::LoopBuilder build{function, module, product.location};
+        build.location.moved = true;
+        const auto site = product.inline_site;
+        if (b != outer) b = build.cast(loop.preheader, type, CastOperation::Reinterpret, b);
+        const auto scale = build.binary(loop.preheader, type, BinaryOperation::Multiply, a, b);
+        for (auto i = definitions.size(); i < function.values.size(); ++i) function.values[i].inline_site = site;
+        definitions.resize(function.values.size(), loop.preheader);
+        function.values[id.value].operands = {variable, scale};
+        return true;
+    }
+    return false;
+}
+
+// Start at the multiply, then absorb a private scale and bias.
 // A second user still needs the original product, so stop at that point.
 std::optional<CounterProduct> match_counter_product(
     const ManagedFunction& function, const hir::Module& module, const CanonicalLoop& loop,
@@ -297,19 +350,23 @@ std::optional<CounterProduct> match_counter_product(
         return std::nullopt;
     plan.counter = variable;
     if (!uses) uses.emplace(function);
-    const auto absorb_bias = [&]() -> std::optional<ValueId> {
+    const auto absorb = [&](B op) -> std::optional<ValueId> {
         const auto reads = uses->uses(id);
         if (reads.size() != 1 || !reads.front().user || reads.front().block != block) return {};
         const auto user = *reads.front().user;
         const auto& value = function.values[user.value];
-        if (value.kind != ValueKind::Binary || value.binary != B::Add || value.type != type ||
-            is_effectful_value(value)) return {};
+        if (value.kind != ValueKind::Binary || value.binary != op || value.type != type ||
+            value.rare->patch_sink || is_effectful_value(value)) return {};
         const auto other = value.operands[value.operands[0] == id ? 1 : 0];
-        if (!fixed(other)) return {};
+        if (!fixed(other) || (op == B::Multiply && function.values[other.value].kind == ValueKind::ConstantInteger))
+            return {};
         id = user;
         return other;
     };
-    plan.bias = absorb_bias();
+    if (options.tree_reassoc && !plan.shift &&
+        function.values[plan.factor.value].kind != ValueKind::ConstantInteger)
+        plan.scale = absorb(B::Multiply);
+    plan.bias = absorb(B::Add);
     plan.lanes.push_back(id);
     return plan;
 }
@@ -1167,6 +1224,7 @@ bool reduce_affine_address_inductions(
             const bool indexed_calls = indexed && indexed(1, 0) && !options.wrapv && options.combine_addresses &&
                 !loop_call_abis(function, hir_module, target, loop.blocks).empty();
             std::vector<CounterProduct> products;
+            bool regrouped = false;
             for (const auto block : loop.blocks) {
                 for (const auto id : function.blocks[block].values) {
                     const auto& value = function.values[id.value];
@@ -1174,13 +1232,26 @@ bool reduce_affine_address_inductions(
                         (value.kind != ValueKind::Binary ||
                          (value.binary != BinaryOperation::Multiply && value.binary != BinaryOperation::ShiftLeft)))
                         continue;
+                    if (options.tree_reassoc && value.kind == ValueKind::Binary &&
+                        value.binary == BinaryOperation::Multiply &&
+                        group_factors(function, hir_module, loop, dominators, definition_blocks, id, users)) {
+                        regrouped = true;
+                        continue;
+                    }
                     auto product = match_counter_product(function, hir_module, loop, dominators,
                                                          definition_blocks, {block}, id, users,
                                                          byte_pointers, target, options, indexed_calls);
                     if (product) products.push_back(std::move(*product));
                 }
             }
+            if (regrouped) {
+                users.reset();
+                live.reset();
+                budget.reset();
+                changed = true;
+            }
             if (products.empty()) continue;
+            if (!users) users.emplace(function);
             // Keep the order of evaluation within each block.
             std::stable_sort(products.begin(), products.end(), [](const auto& a, const auto& b) {
                 return a.block.value < b.block.value;
@@ -1192,7 +1263,14 @@ bool reduce_affine_address_inductions(
                 if (product.lanes.empty()) continue;
                 const auto counter = product.counter;
                 const auto index = index_induction(loop, counter);
-                if (!index || !dominators.dominates(product.block, index->latch)) continue;
+                if (!index) continue;
+                // A guarded inner loop can skip a row calculation. The
+                // outer counter advances anyway, as must its offset. Only
+                // speculate a single modular update with an available step.
+                const bool conditional = !dominators.dominates(product.block, index->latch);
+                if (conditional && (index->step != 1 || !product.bias || product.stride ||
+                    product.origin || product.reverse || product.scale ||
+                    function.values[product.factor.value].kind != ValueKind::PointerLoad)) continue;
                 const bool folds_offset = indexed_calls && product.stride && product.view == CastOperation::SignExtend;
                 if (product.stride && (index->step != 1 || integer_constant(index->initial) != 0 ||
                     function.values[index->update.value].kind != ValueKind::Binary ||
@@ -1217,7 +1295,7 @@ bool reduce_affine_address_inductions(
                 // For example, multiplying by 24 loses three high bits.
                 std::optional<ValueId> end;
                 const auto condition = function.blocks[loop.header.value].terminator.value;
-                if (condition && literal && !product.reverse &&
+                if (!conditional && condition && literal && !product.scale && !product.reverse &&
                     !product.origin && index->step == 1 && integer_constant(index->initial) == 0 &&
                     unsigned_integer_type(hir_module, function.values[counter.value].type)) {
                     const auto factor = product.shift ? std::uint64_t{1} << literal->low : literal->low;
@@ -1241,7 +1319,9 @@ bool reduce_affine_address_inductions(
                 const auto latency = subtarget.integer_operation_cost(op,
                     {bits, false, literal ? std::optional{literal->low} : std::nullopt, true});
                 const auto add = subtarget.integer_operation_cost(O::Add, {bits, false, {}, true});
-                if (!folds_offset && (!add || !latency || (!end && *latency <= *add &&
+                const bool paired = !literal && (product.origin || product.bias) && !product.reverse &&
+                    index->step == 1 && users->uses(product.origin ? *product.origin : *product.bias).size() == 1;
+                if (!folds_offset && (!add || !latency || (!end && !paired && *latency <= *add &&
                     (!product.bias || target.cost_model.multiply_add || target.cost_model.indexed_address))))
                     continue;
                 // An ordinary indexed add (e.g. base + 2*i) is not a
@@ -1275,7 +1355,7 @@ bool reduce_affine_address_inductions(
                     for (auto j = i + 1; j < products.size() && products[j].block == product.block; ++j) {
                         auto& lane = products[j];
                         if (lane.lanes.empty() || lane.counter != counter || lane.factor != product.factor ||
-                            lane.bias != product.bias ||
+                            lane.bias != product.bias || lane.scale != product.scale ||
                             lane.reverse != product.reverse ||
                             lane.view != product.view || lane.shift != product.shift || !lane.origin ||
                             integer_constant(*lane.origin) != static_cast<std::int64_t>(product.lanes.size()))
@@ -1307,7 +1387,16 @@ bool reduce_affine_address_inductions(
                         if (!literal && !released(product.factor)) ++extra;
                     }
                     if (released(product.origin)) --extra;
-                    if (extra && released(product.bias)) --extra;
+                    // A private loaded bias is read only on entry after
+                    // reduction. Even if the enclosing loop needs it again,
+                    // it need not occupy an operand register in this loop.
+                    const bool loaded_bias = paired && product.bias && !product.origin &&
+                        function.values[product.bias->value].kind == ValueKind::PointerLoad;
+                    if (extra && (released(product.bias) || loaded_bias)) --extra;
+                    // A combined stride takes the place of its private
+                    // inputs. Shared factors may still need both registers.
+                    if (product.scale && users->uses(product.factor).size() != 1 &&
+                        users->uses(*product.scale).size() != 1) ++extra;
                     const auto operands = target.cost_model.integer_operand_registers;
                     const auto restricted = operands ? operands(subtarget) : 0U;
                     if ((extra || restricted) && !pressure) {
@@ -1326,8 +1415,10 @@ bool reduce_affine_address_inductions(
                     // A saved invariant can live outside the subset used
                     // by ALU and address operands (e.g. Thumb-1 high
                     // registers). Its replacement needs an update in that
-                    // subset on every trip. Don't credit it under pressure.
-                    if (extra > available || (restricted && pressure->across.front() > restricted)) continue;
+                    // subset on every trip. A private addend can pay for
+                    // that update even when multiplication is cheap.
+                    if (extra > available || (restricted && pressure->across.front() > restricted && !paired))
+                        continue;
                     available -= extra;
                 }
                 if (product.stride) {
@@ -1343,7 +1434,7 @@ bool reduce_affine_address_inductions(
                 }
                 // The final value of an unrolled walk starts its scalar
                 // remainder. A zero-trip walk leaves its initial value.
-                const bool simple = !product.stride && !product.origin &&
+                const bool simple = !product.stride && !product.origin && !product.scale &&
                     !product.reverse && !product.shift && product.view == CastOperation::Reinterpret;
                 std::optional<ValueId> start;
                 if (simple && index->step == 1) {

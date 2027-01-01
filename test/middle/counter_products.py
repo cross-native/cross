@@ -27,3 +27,27 @@ for unroll in (False, True):
         walk = re.search(r"^walk:\n(.*?)^\.(size|end) walk\b", text, re.M | re.S)[1]
         assert not re.search(r"^\s+(?:i?mul\w*|[us]?madd\w*)\s", walk, re.M), walk
         assert re.search(r"^\s+add\w*\s+.*\b24\b", walk, re.M), walk
+
+    if not unroll:
+        # The step can be computed once per row. Only inspect the
+        # innermost loop, which folds the offsets with XOR.
+        grid = re.search(r"^grid:\n(.*?)^\.(size|end) grid\b", text, re.M | re.S)[1]
+        def inner(body, pattern):
+            labels, loops = {}, []
+            lines = body.splitlines()
+            for pos, line in enumerate(lines):
+                if line.endswith(":"):
+                    labels[line[:-1]] = pos
+                back = re.match(r"\s+(?:j|b|cb)[.\w]+\s+.*?(\.[\w.$]+)$", line)
+                if back and back[1] in labels:
+                    part = lines[labels[back[1]]:pos]
+                    if any(re.match(pattern, item) for item in part):
+                        loops.append(part)
+            assert loops, body
+            return sum(bool(re.match(r"\s+(?:i?mul\w*|[us]?madd\w*|mflo)\s", item))
+                       for item in min(loops, key=len))
+
+        assert inner(grid, r"\s+(?:xor|eor)") == 0, grid
+        if arch == "x86_64":
+            plane = re.search(r"^plane:\n(.*?)^\.size plane\b", text, re.M | re.S)[1]
+            assert inner(plane, r"\s+imull") == 1, plane

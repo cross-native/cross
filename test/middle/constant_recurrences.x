@@ -163,7 +163,17 @@ HASH(u32, 1103515245u32, hash_u32_lcg)
     return h;
 }
 
+// Both signed products and the bias can wrap before sign extension.
+[[noinline, runtime_only]] global u64 offsets(i32 n, i32 pitch, i32 size, i32 bias) {
+    u64 sum = 0;
+    for (i32 i = 0; i < n; ++i)
+        sum = (sum << 7) ^ (u64)(i64)(i * pitch * size + bias);
+    return sum;
+}
+
 global i32 recurrence_entry() {
+    if (offsets(8, 2147483647, 1073741827, 2147483647) != 0xfc0e1fc8a19c096au64) return 50;
+    if (offsets(9, -2147483647, -3, -11) != 0xf514435e9338cfddu64) return 51;
     u8 data[257];
     u32 seen[257];
     for (uptr i = 0; i < 257; ++i) data[i] = (u8)(i * 73 + (i >> 2) * 19 + 165);

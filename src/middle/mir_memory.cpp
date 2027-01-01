@@ -2839,12 +2839,42 @@ std::unordered_map<std::uint32_t, LoadPlacement> invariant_loop_loads(
             })) {
             continue;
         }
+        // An earlier read through this very pointer proves that the
+        // element of the local array is in bounds. Do not cross a new
+        // lifetime or a join. We only need permission to read it again.
+        const auto read_before = [&] {
+            if (!fixed_index || address.base != Address::Base::Slot || address.escaped ||
+                function.slots[address.id].physical_location || function.slots[address.id].result ||
+                function.slots[address.id].rounded_alignment) return false;
+            const auto& value = function.values[load.value.value];
+            if (value.kind != ValueKind::PointerLoad || value.bit_field_region) return false;
+            const auto pointer = value.operands.front();
+            if (!invariant(pointer)) return false;
+            auto at = loop.preheader;
+            for (unsigned depth = 0; depth < 4; ++depth) {
+                if (labeled[at.value]) return false;
+                const auto& block = function.blocks[at.value];
+                for (auto i = block.values.rbegin(); i != block.values.rend(); ++i) {
+                    const auto& prior = function.values[i->value];
+                    if ((prior.kind == ValueKind::LifetimeStart || prior.kind == ValueKind::LifetimeEnd) &&
+                        prior.slot && prior.slot->value == address.id) return false;
+                    if (prior.kind == value.kind && prior.type == value.type && prior.operands.front() == pointer &&
+                        prior.access_offset == value.access_offset && !prior.bit_field_region &&
+                        !prior.is_volatile_access && !prior.rare->patch_sink) return true;
+                }
+                if (block.predecessors.size() != 1 || definitions[pointer.value] == at) break;
+                at = block.predecessors.front();
+            }
+            return false;
+        };
         if (speed && faultless_indexed_load(function, hir_module, target, access)) {
             result.emplace(load.value.value, LoadPlacement::Preheader);
         } else if (const auto placement = loop_load_placement(
                 function, hir_module, target, options.floating_environment,
                 loop, dominators, analysis, load.block, load.position, access)) {
             result.emplace(load.value.value, *placement);
+        } else if (speed && options.ivopts && options.tree_slsr && read_before()) {
+            result.emplace(load.value.value, LoadPlacement::Preheader);
         }
     }
     return result;

@@ -97,6 +97,52 @@ struct Rows { struct Entry *p; struct Entry *other; };
     return sum;
 }
 
+// Wrap at the width of the products and the sum, before widening.
+[[noinline, runtime_only]] global u64 grid(u32 n, u32 rows, u32 step, u32 size, u32 pitch) {
+    u64 sum = 0;
+    for (u32 j = 0; j < rows; ++j)
+        for (u32 i = 0; i < n; ++i)
+            sum = (sum << 3) ^ (u64)(i * step * size + j * pitch);
+    return sum;
+}
+
+// The two factors have a product outside i32. With only one
+// iteration the source never evaluates it.
+[[noinline, runtime_only]] global i32 signed_grid(i32 n, i32 step, i32 size) {
+    i32 sum = 0;
+    for (i32 i = 0; i < n; ++i) sum ^= size * (step * i);
+    return sum;
+}
+
+[[noinline, runtime_only]] global u32 scatter(u32 *p, u32 *scale, i32 k, i32 n, i32 m) {
+    u32 steps[] = { 1, 3, 2, 0 };
+    u32 origins[] = { 2, 0, 1, 3 };
+    u32 sum = 0;
+    for (i32 j = 0; j < m; ++j) {
+        for (i32 i = 0; i < n; ++i) {
+            u32 offset = (u32)i * steps[k] + origins[k];
+            p[offset] += *scale;
+            sum += p[offset];
+        }
+    }
+    return sum;
+}
+
+// A write to the output can change the width before the next pixel.
+[[noinline, runtime_only]] global u32 plane(u32 *a, u32 *width, u32 bytes, u32 k, u32 rows, u32 cols) {
+    u32 stride[4] = {3, 4, 0, 7};
+    u32 origin[4] = {0, 2, 1, 3};
+    u32 sum = stride[k] + origin[k];
+    for (u32 j = 0; j < rows; ++j) {
+        for (u32 i = 0; i < cols; ++i) {
+            u32 row = j * stride[k] + origin[k];
+            sum += row * *width * bytes;
+            a[i] += 1;
+        }
+    }
+    return sum;
+}
+
 global i32 test_main() {
     u32 a[24];
     for (u32 i = 0; i < 24; ++i) a[i] = i;
@@ -118,6 +164,18 @@ global i32 test_main() {
     rows.other = y;
     if (walk(&rows, -1) || walk(&rows, 9) != 76) return 9;
     if (paired(2, 7) != 7) return 10;
+    if (grid(5, 4, 0x80000001u32, 0x80000005u32, 0x80000003u32) != 0x211d81d57959881du64) return 11;
+    if (grid(7, 4, 0, 3, 7) != 0x7ffffbffff9ffffdu64) return 12;
+    if (grid(8, 4, 0xfffffff0u32, 7, 131) != 0x8876709073135d71u64) return 13;
+    if (signed_grid(1, 2147483647, 2) || signed_grid(0, -7, 999)) return 14;
+    if (signed_grid(3, -7, 9) != 67) return 15;
+    u32 values[8] = {1, 0, 0, 0, 0, 0, 0, 0};
+    if (scatter(values, values, 1, 3, 2) != 22 || values[6] != 6) return 16;
+    if (scatter(values, values, 99, 0, 2) != 0) return 17;
+    u32 cells[3] = {2, 4, 8};
+    if (plane(cells, cells, 0x80000003u32, 1, 3, 3) != 672) return 18;
+    if (cells[0] != 5 || cells[1] != 7 || cells[2] != 11) return 19;
+    if (plane(cells, cells, 9, 3, 4, 0) != 10) return 20;
     return 0;
 }
 

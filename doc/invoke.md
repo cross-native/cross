@@ -704,6 +704,12 @@ Array extents and signed overflow are separate assumptions here.
 GCC's aggressive loop optimizations combine them. Use `-fwrapv` to
 change only the signed overflow rule.
 
+At speed goals, `-fivopts` with `-ftree-slsr` can advance a scaled
+counter by addition. With `-ftree-reassoc` the step can include several
+factors that stay fixed in the loop. The offset wraps at the width of
+the original arithmetic before conversion to a pointer index. Loads
+can supply a step only when the loop leaves the loaded value unchanged.
+
 With `-fmove-loop-invariants` at size goals and `-mrisc-cisc-balance`
 above 50, a literal or simple address moves out only with another
 computation. This keeps immediate
