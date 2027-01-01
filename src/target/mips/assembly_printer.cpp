@@ -240,7 +240,7 @@ void print_function_code(std::ostream& output, std::string_view directives,
         const auto* word = std::get_if<IssuedInstruction>(&record);
         const auto* label = std::get_if<PlannedLabel>(&record);
         const auto mark = [&] {
-            if (!positions.empty()) positions[&record - code.data()] = static_cast<std::size_t>(output.tellp());
+            if (!positions.empty()) positions[static_cast<std::size_t>(&record - code.data())] = static_cast<std::size_t>(output.tellp());
         };
         if (!word && !label) {
             mark();

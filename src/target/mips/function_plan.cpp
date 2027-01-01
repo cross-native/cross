@@ -1071,7 +1071,7 @@ IssuedOp issued_op(const Subtarget& subtarget, const IssuedInstruction& word, bo
                 // or divider instruction as a vector register. The
                 // element selector is not an input to the scoreboard.
                 if (word.form->operands.size() > 1 && word.form->operands[1].name == "de")
-                    op.pair_selector = fpr_physical_base + 8 + (word.field(1).back() - '0');
+                    op.pair_selector = fpr_physical_base + 8 + static_cast<unsigned>(word.field(1).back() - '0');
                 // The compare/merge group tests both carry and compare
                 // ports, including the one a particular form preserves.
                 if (op.flag_reads & 2 || op.flag_writes & 2) op.flag_writes |= 3;

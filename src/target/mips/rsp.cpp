@@ -21,7 +21,7 @@ using C = CastOperation;
 using I = IntrinsicOperation;
 using hir::TypeId;
 
-constexpr unsigned High = 1, Middle = 2, Low = 4, Carry = 8, Compare = 16;
+constexpr unsigned High = 1, Middle = 2, Low = 4, Carry = 8; // comparisons: Carry << 1
 constexpr unsigned accumulator = High | Middle | Low;
 
 unsigned resources(const std::vector<std::string_view>& names) {
@@ -352,7 +352,7 @@ private:
             filled |= mask;
         }
         if (filled != 255) return {};
-        for (unsigned width : {8, 4, 2, 1}) {
+        for (unsigned width : {8U, 4U, 2U, 1U}) {
             if (lanes[0] >= width) continue;
             unsigned i = 1;
             while (i < 8 && lanes[i] == i / width * width + lanes[0]) ++i;
@@ -466,7 +466,7 @@ private:
         };
         if (auto n = constant(b)) return by(a, *n & 15);
         clear_carry();
-        for (unsigned bit : {1, 2, 4, 8}) {
+        for (unsigned bit : {1U, 2U, 4U, 8U}) {
             const auto mask = alu("vand", b, scale(bit));
             const auto shifted = by(a, bit);
             alu("veq", mask, scale(0));
@@ -484,7 +484,7 @@ private:
         if (choice.kind != K::Select) return {};
         const auto& test = value(bits(choice.operands[0]));
         if (test.kind != K::Binary || !is_comparison(test.binary)) return {};
-        for (unsigned i : {0, 1}) {
+        for (unsigned i : {0U, 1U}) {
             if (constant(choice.operands[1 + i]) != limit) continue;
             auto relation = i ? negated_comparison(test.binary) : test.binary;
             const bool swap = constant(test.operands[0]) == limit;
@@ -521,7 +521,7 @@ private:
             const auto& bin = value(node);
             if (bin.kind != K::Binary) return {};
             std::array<ValueId, 2> inputs;
-            for (unsigned i : {0, 1}) {
+            for (unsigned i : {0U, 1U}) {
                 const auto& arg = value(bits(bin.operands[i]));
                 if (arg.kind != K::Cast || arg.cast != extend || !vector(arg.operands[0])) return {};
                 inputs[i] = arg.operands[0];
