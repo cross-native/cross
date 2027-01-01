@@ -50,7 +50,12 @@ endif()
 
 set(linked 0)
 foreach(profile IN LISTS profiles)
-    foreach(source IN LISTS SOURCES)
+    set(inputs "${SOURCES}")
+    if(profile STREQUAL "n64-rsp")
+        # The application CPU fixtures use multiply, divide and HI/LO.
+        set(inputs "${CMAKE_CURRENT_LIST_DIR}/../rsp_scalar.x")
+    endif()
+    foreach(source IN LISTS inputs)
         get_filename_component(stem "${source}" NAME_WE)
         set(base "${OUTPUT}.${profile}.${stem}")
         # vla.x keeps statements after a goto that must not run.

@@ -1663,6 +1663,91 @@ abi "eabi32" {
 # the workaround for a CPU's errata, which the CPU and its other spellings
 # inherit.
 
+cpu "rsp" {
+    architecture = "mips";
+    features = ["mips1", "soft-float", "rsp", "load-interlocks",
+                "fpu-transfer-interlocks", "unaligned-access"];
+    memory "imem" { size = 4096; holds = ["code"]; }
+    memory "dmem" { size = 4096; holds = ["data"]; }
+    operand_names = [
+        "rspcp0.sp.mem_addr=0", "rspcp0.sp_mem_addr=0",
+        "rspcp0.sp.dram_addr=1", "rspcp0.sp_dram_addr=1",
+        "rspcp0.sp.rd_len=2", "rspcp0.sp_rd_len=2",
+        "rspcp0.sp.wr_len=3", "rspcp0.sp_wr_len=3",
+        "rspcp0.sp.status=4", "rspcp0.sp_status=4",
+        "rspcp0.sp.dma_full=5", "rspcp0.sp_dma_full=5",
+        "rspcp0.sp.dma_busy=6", "rspcp0.sp_dma_busy=6",
+        "rspcp0.sp.semaphore=7", "rspcp0.sp_semaphore=7",
+        "rspcp0.dpc.start=8", "rspcp0.dpc_start=8",
+        "rspcp0.dpc.end=9", "rspcp0.dpc_end=9",
+        "rspcp0.dpc.current=10", "rspcp0.dpc_current=10",
+        "rspcp0.dpc.status=11", "rspcp0.dpc_status=11",
+        "rspcp0.dpc.clock=12", "rspcp0.dpc_clock=12",
+        "rspcp0.dpc.bufbusy=13", "rspcp0.dpc_bufbusy=13",
+        "rspcp0.dpc.pipebusy=14", "rspcp0.dpc_pipebusy=14",
+        "rspcp0.dpc.tmem=15", "rspcp0.dpc_tmem=15",
+        "rspflag.vco=0", "rspflag.vcc=1", "rspflag.vce=2"
+    ];
+    instruction "mfc0" { latency = 3; }
+    instruction "mfc2" { latency = 3; }
+    instruction "cfc2" { latency = 3; }
+    instruction "mtc2" { latency = 4; }
+    instruction "vmulf" { latency = 4; }
+    instruction "vmulu" { latency = 4; }
+    instruction "vrndp" { latency = 4; }
+    instruction "vmulq" { latency = 4; }
+    instruction "vmudl" { latency = 4; }
+    instruction "vmudm" { latency = 4; }
+    instruction "vmudn" { latency = 4; }
+    instruction "vmudh" { latency = 4; }
+    instruction "vmacf" { latency = 4; }
+    instruction "vmacu" { latency = 4; }
+    instruction "vrndn" { latency = 4; }
+    instruction "vmacq" { latency = 4; }
+    instruction "vmadl" { latency = 4; }
+    instruction "vmadm" { latency = 4; }
+    instruction "vmadn" { latency = 4; }
+    instruction "vmadh" { latency = 4; }
+    instruction "vadd" { latency = 4; }
+    instruction "vsub" { latency = 4; }
+    instruction "vabs" { latency = 4; }
+    instruction "vaddc" { latency = 4; }
+    instruction "vsubc" { latency = 4; }
+    instruction "vsar" { latency = 4; }
+    instruction "vlt" { latency = 4; }
+    instruction "veq" { latency = 4; }
+    instruction "vne" { latency = 4; }
+    instruction "vge" { latency = 4; }
+    instruction "vcl" { latency = 4; }
+    instruction "vch" { latency = 4; }
+    instruction "vcr" { latency = 4; }
+    instruction "vmrg" { latency = 4; }
+    instruction "vand" { latency = 4; }
+    instruction "vnand" { latency = 4; }
+    instruction "vor" { latency = 4; }
+    instruction "vnor" { latency = 4; }
+    instruction "vxor" { latency = 4; }
+    instruction "vnxor" { latency = 4; }
+    instruction "vrcp" { latency = 4; }
+    instruction "vrcpl" { latency = 4; }
+    instruction "vrcph" { latency = 4; }
+    instruction "vmov" { latency = 4; }
+    instruction "vrsq" { latency = 4; }
+    instruction "vrsql" { latency = 4; }
+    instruction "vrsqh" { latency = 4; }
+    instruction "lbv" { latency = 4; }
+    instruction "lsv" { latency = 4; }
+    instruction "llv" { latency = 4; }
+    instruction "ldv" { latency = 4; }
+    instruction "lqv" { latency = 4; }
+    instruction "lrv" { latency = 4; }
+    instruction "lpv" { latency = 4; }
+    instruction "luv" { latency = 4; }
+    instruction "lhv" { latency = 4; }
+    instruction "lfv" { latency = 4; }
+    instruction "ltv" { latency = 4; }
+}
+
 # ISA levels. Without published timing, loads of MIPS I, MIPS II, and
 # MIPS32 CPUs are scheduled as four-cycle operations.
 cpu "isa-mips1" {

@@ -2260,6 +2260,7 @@ Standard MIPS instructions have 32 bits. The operand types:
 | `cp0`, `hwr`, `fcr` | A coprocessor 0 register `$0` to `$31`; a hardware register of `rdhwr` `$0` to `$31`; an FPU control register `$0` to `$31` or `$f0` to `$f31`. | Its number. | A constant written in register syntax; `fcr` needs `hard-float`. |
 | `vf`, `vi`, `vic` | VU0 floating, integer or control register. | Register number. | Constant from 0 to 31, or 0 to 15 for `vi`. |
 | `rspv` | An RSP vector register. | Its five-bit number. | A vector of eight halfwords. |
+| `rspgroup` | An RSP register in a group of eight. | Its five-bit number. | The first of eight consecutive, aligned vector objects in DMEM for `ltv` or `stv`. |
 | `rspcp0`, `rspflag` | RSP control register. | Its number. | A constant in 0 to 15 or 0 to 2 respectively. |
 | `vudest` | Destination suffix on a VU0 mnemonic. | Four bits from X (high) to W (low). | First operand, a constant from 0 to 15. |
 | `vlane` | A single component after a `vf` register. | Two bits. | Following operand, a constant from 0 (X) to 3 (W). |
