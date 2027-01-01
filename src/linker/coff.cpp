@@ -363,6 +363,29 @@ void Link::select_coff_groups(InputFile& file) {
 }
 
 void Link::finish_coff_symbols() {
+    // Extract data imports before GC. Retarget just the pointer fields,
+    // leaving direct uses of the same name for the undefined-symbol check.
+    const auto pointer = target_->coff_relocation(1);
+    for (std::size_t i = 0; i < files_.size(); ++i) {
+        auto& file = *files_[i];
+        for (auto& section : file.sections) {
+            if (!section || !section->included() || !section->name.starts_with(".rdata$.refptr.")) continue;
+            for (auto& rel : section->relocations) {
+                if (!pointer || rel.type != pointer->type) continue;
+                auto* symbol = file.symbols[rel.symbol.value].global;
+                if (!symbol || symbol->defined() || symbol->weak) continue;
+                auto* cell = find("__imp_" + symbol->name);
+                if (!cell) continue;
+                reference(*cell, false, &file);
+                if (!cell->defined() || !cell->section || cell->section->name != ".idata$5") continue;
+                rel.symbol.value = static_cast<std::uint32_t>(file.symbols.size());
+                auto& alias = file.symbols.emplace_back();
+                alias.global = cell;
+                alias.name = cell->name;
+                alias.indirect = true;
+            }
+        }
+    }
     for (const auto& file : files_) {
         for (const auto& [name, alignment] : file->common_alignments) {
             if (auto* entry = find(name); entry && entry->kind == Symbol::Kind::Common)

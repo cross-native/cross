@@ -1585,9 +1585,15 @@ an ordinal-only export. With COFF input or `-m i386pep`, `-lfoo` searches
 each `-L` directory for `libfoo.dll.a`, `foo.lib`, `libfoo.a`, `foo.dll`,
 then `libfoo.dll`. With `-Bstatic` it tries `foo.lib` and `libfoo.a`.
 
-For import libraries, reference DLL data through `__imp_NAME`. A direct
-reference requiring auto-import is an error. A short code import also
-defines a jump thunk named `NAME`. Short imports supply the same
+To access DLL data explicitly, use the `__imp_NAME` pointer shown
+[below](#windows-dlls). The Windows layout also supports auto-import for
+the 64-bit pointers in `.rdata$.refptr.NAME` emitted by GCC and Clang.
+MinGW startup applies version 2 runtime pseudo-relocations to turn these
+pointers into addresses of imported data. Other direct data references,
+including 32-bit fields, still give an error.
+
+A short code import also defines a jump thunk named `NAME`. Short imports
+supply the same
 `.idata$2` directory entries, `.idata$4` lookup tables, `.idata$5`
 address tables, `.idata$6` hint/name records and `.idata$7` DLL names
 as ordinary dlltool members. Keep these inputs under `--gc-sections`
@@ -1654,10 +1660,12 @@ empty sections from the file.
 
 - `.text`, `.data` and `.rdata` collect plain inputs before name-sorted
   `$` groups, with the section defining `_tls_used` kept first in
-  `.rdata`. Read-only data contains the empty
-  `__RUNTIME_PSEUDO_RELOC_LIST__` to `__RUNTIME_PSEUDO_RELOC_LIST_END__`
-  range and MinGW's `__CTOR_LIST__` and `__DTOR_LIST__` arrays, each with
-  a leading -1, retained entries and a final null pointer.
+  `.rdata`. Read-only data contains MinGW's `__CTOR_LIST__` and
+  `__DTOR_LIST__` arrays, each with a leading -1, retained entries and a
+  final null pointer.
+- `.rdata$R` holds runtime pseudo-relocations between
+  `__RUNTIME_PSEUDO_RELOC_LIST__` and `__RUNTIME_PSEUDO_RELOC_LIST_END__`.
+  The range is empty when no pointers require auto-import.
 - `.pdata` sorts relocated 12-byte entries by the first RVA, the start of
   the function. `.xdata` holds unwind information. `.bss` includes common
   symbols and has no file bytes.
@@ -1747,8 +1755,7 @@ i32 *__imp_counter;
 global i32 read_counter() { return *__imp_counter; }
 ```
 
-There is no AArch64 PE support, delay loading, runtime pseudo-relocation
-or COFF relocatable writer for `ld -r`.
+There is no AArch64 PE support, delay loading or COFF relocatable writer for `ld -r`.
 
 ### ELF thread-local storage
 

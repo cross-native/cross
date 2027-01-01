@@ -1239,7 +1239,7 @@ bool Link::check_undefined() {
         if (input_machine_ == coff_amd64) {
             const auto* cell = find("__imp_" + target->name);
             if (cell && (cell->defined() || cell->kind == Symbol::Kind::Lazy))
-                suffix = " (DLL data auto-import is unsupported, use '" + cell->name + "')";
+                suffix = " (DLL data auto-import requires a 64-bit .refptr cell, use '" + cell->name + "')";
         }
         for (std::size_t index = 0; index < list.size() && index < 3; ++index) {
             diagnostics_.command_error(list[index] + ": undefined reference to '" + target->name + "'" + suffix);
@@ -1273,6 +1273,7 @@ SymbolValue Link::symbol_value(const InputFile& file, std::uint32_t index) const
     }
     const auto& entry = file.symbols[index];
     result.name = entry.name;
+    result.indirect = entry.indirect;
     if (entry.global) {
         const auto& target = *entry.global;
         result.other = target.other;

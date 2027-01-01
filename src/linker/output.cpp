@@ -49,6 +49,7 @@ public:
         auto& fixup = section_.output->fixups.emplace_back();
         fixup.offset = section_.offset + offset;
         fixup.width = width;
+        if (symbol.indirect) fixup.cell = symbol.value;
         if (!symbol.unplaced) fixup.target = width == 4 ? value & UINT32_MAX : value;
     }
     void retain(std::uint64_t offset, unsigned width, std::uint32_t relocation,

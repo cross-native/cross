@@ -17,7 +17,7 @@ target = 'x86_64-w64-windows-gnu'
 
 
 def run(*args, fail=None, env=None, status=0):
-    result = subprocess.run(args, cwd=root, text=True, capture_output=True, env=env, timeout=90)
+    result = subprocess.run(args, cwd=root, text=True, capture_output=True, env=env, timeout=180)
     if fail:
         assert result.returncode and fail in result.stderr, (args, result.stderr)
     else:
@@ -592,8 +592,67 @@ int main(void) {
                    'direct.exe', 'direct-gnu.exe', 'direct-ref.exe', 'search.exe'])
 
 
+def auto_import():
+    gcc = find('x86_64-w64-mingw32-gcc')
+    reference = find('x86_64-w64-mingw32-ld')
+    (root / 'data.c').write_text('__declspec(dllexport) int count = 41;\n')
+    (root / 'read.c').write_text('''#include <stdio.h>
+extern int count;
+int main(void) {
+    if (++count != 42) return 1;
+    puts("ok"); return 0;
+}
+''')
+    run(gcc, '-O2', '-c', 'read.c', 'data.c')
+    link_windows(gcc, ld, 'data.dll', 'data.o', '--out-implib=data.lib', dll=True)
+    link_windows(gcc, ld, 'read.exe', 'read.o', 'data.lib', '--gc-sections')
+    link_windows(gcc, reference, 'ref.exe', 'read.o', 'data.dll')
+    _, _, parts = image('read.exe')
+    records = parts['.rdata$R'][1]
+    zero, reserved, version, cell, dest, bits = struct.unpack('<6I', records)
+    assert (zero, reserved, version, bits) == (0, 0, 1, 64)
+    assert parts['.idata'][0] <= cell < parts['.idata'][0] + len(parts['.idata'][1])
+    assert parts['.rdata'][0] <= dest < parts['.rdata'][0] + len(parts['.rdata'][1])
+    assemble('narrow', '.section .rdata$.refptr.count,"dr"\n.long count\n')
+    run(ld, 'narrow.o', 'data.lib', '-e', '0', fail='auto-import')
+    programs = ['read.exe', 'ref.exe']
+    if clang := shutil.which('clang'):
+        (root / 'clang.c').write_text('''extern int puts(const char *);
+extern int count;
+int main(void) { if (++count != 42) return 1; puts("ok"); return 0; }
+''')
+        run(clang, '-target', target, '-c', 'clang.c')
+        link_windows(gcc, ld, 'clang.exe', 'clang.o', 'data.dll')
+        programs.append('clang.exe')
+    wine_programs(programs)
 
-if family == 'exports':
+
+def cpp():
+    gcc = find('x86_64-w64-mingw32-g++')
+    reference = find('x86_64-w64-mingw32-ld')
+    (root / 'stream.cpp').write_text('''#include <iostream>
+int main() { std::cout << "ok" << std::endl; }
+''')
+    run(gcc, '-c', 'stream.cpp')
+    for name in ['libstdc++-6.dll', 'libgcc_s_seh-1.dll', 'libwinpthread-1.dll']:
+        dll = Path(run(gcc, '-print-file-name=' + name).strip())
+        if not dll.is_file():
+            sys.exit(77)
+        if dll.resolve() != (root / name).resolve():
+            shutil.copyfile(dll, root / name)
+    imports = [run(gcc, '-print-file-name=' + name).strip() for name in ['libstdc++.dll.a', 'libgcc_s.a']]
+    if not all(Path(f).is_file() for f in imports):
+        sys.exit(77)
+    for tool, output in [(ld, 'stream.exe'), (reference, 'ref.exe')]:
+        link_windows(gcc, tool, output, 'stream.o', *imports)
+    wine_programs(['stream.exe', 'ref.exe'])
+
+
+if family == 'auto':
+    auto_import()
+elif family == 'cpp':
+    cpp()
+elif family == 'exports':
     exports()
 elif family == 'dll':
     dll()

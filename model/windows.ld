@@ -51,6 +51,7 @@
 #endif
 
 assert((PE_IMAGE_BASE & 0xffff) == 0, "PE image base must be 64 KiB aligned");
+fixups imports [[from("app"), where(indirect)]];
 image app [[format(pe, subsystem = PE_SUBSYSTEM, dynamic_base = PE_DYNAMIC_BASE,
                    high_entropy_va = PE_HIGH_ENTROPY_VA, nx_compat = PE_NX_COMPAT,
                    stack_reserve = PE_STACK_RESERVE, stack_commit = PE_STACK_COMMIT,
@@ -75,11 +76,6 @@ image app [[format(pe, subsystem = PE_SUBSYSTEM, dynamic_base = PE_DYNAMIC_BASE,
         KEEP(*:*(optional(source("_tls_used"))))
         *:*(.rdata .rodata) *:*(SORT(.rdata$*)) *:*(.rdata.* .rodata.*)
         . = align(., 8);
-        global __RUNTIME_PSEUDO_RELOC_LIST__ = .;
-        global __RUNTIME_PSEUDO_RELOC_LIST_END__ = .;
-        global ___RUNTIME_PSEUDO_RELOC_LIST__ = .;
-        global ___RUNTIME_PSEUDO_RELOC_LIST_END__ = .;
-
         global __CTOR_LIST__ = .;
         global ___CTOR_LIST__ = .;
         u64(-1);
@@ -90,6 +86,18 @@ image app [[format(pe, subsystem = PE_SUBSYSTEM, dynamic_base = PE_DYNAMIC_BASE,
         u64(-1);
         KEEP(*:*(.dtors .dtor)) KEEP(*:*(SORT(.dtors.*)))
         u64(0);
+    };
+    [[name(".rdata$R"), align(0x1000), readonly]] pseudo {
+        global __RUNTIME_PSEUDO_RELOC_LIST__ = .;
+        global ___RUNTIME_PSEUDO_RELOC_LIST__ = .;
+        when(imports.count) {
+            u32le(0); u32le(0); u32le(1);
+            records(imports) {
+                u32le(cell - __ImageBase); u32le(address - __ImageBase); u32le(width * 8);
+            }
+        }
+        global __RUNTIME_PSEUDO_RELOC_LIST_END__ = .;
+        global ___RUNTIME_PSEUDO_RELOC_LIST_END__ = .;
     };
     [[name(".pdata"), align(0x1000), sort_entries(12, read32(0))]] pdata { *:*(.pdata*) };
     [[name(".xdata"), align(0x1000)]] xdata { *:*(.xdata*) };

@@ -97,6 +97,7 @@ struct FileSymbol {
     // The global symbol of a non-local file symbol.
     Symbol* global{};
     std::string source_name{};
+    bool indirect{};
     std::uint32_t weak_default{}; // COFF weak external's fallback symbol index.
     [[nodiscard]] std::string_view source() const { return source_name.empty() ? name : source_name; }
     [[nodiscard]] bool named_definition() const {
@@ -199,6 +200,8 @@ struct Fixup {
     const OutputSection* destination{};
     // Offset of a companion relocation in this output section, if any.
     std::optional<std::uint64_t> partner{};
+    // A loader must replace the address of this cell by its contents.
+    std::optional<std::uint64_t> cell{};
 };
 
 struct OutputSection {
@@ -237,6 +240,7 @@ struct SymbolValue {
     // the output).
     bool absolute{};
     bool unplaced{};
+    bool indirect{};
     // A section symbol of a merged section, whose addend RelocationContext::
     // merged maps.
     const InputSection* merge{};

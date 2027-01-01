@@ -503,7 +503,10 @@ address that moves with its section. Absolute constants, unresolved weak
 symbols and PC-relative references contribute no rows. `address` is the
 run address of the field, `width` is its size in bytes, and `kind` is
 `abs32` or `abs64`. `target` is the unsigned value stored in the field.
-It becomes available when the target is placed.
+It becomes available when the target is placed. For a reference to an
+address cell that the loader or startup code must dereference, `indirect`
+is true and `cell` gives the run address of the cell before any addend.
+Both fields are zero for other fixups.
 
 `relocations NAME;` lists fields retained for a loader, in address order.
 This table is available in file output after relocation. Use `sort(EXPR)`

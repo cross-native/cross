@@ -332,6 +332,8 @@ struct Link::OutputState {
                 if (name == "data") return Value{row->exported->data};
             }
             if (row->fixup) {
+                if (name == "indirect") return Value{row->fixup->cell.has_value()};
+                if (name == "cell") return Value{row->fixup->cell.value_or(0)};
                 if (name == "relocation") return Value{row->fixup->relocation};
                 if (name == "partner")
                     return Value{row->section->address + row->fixup->partner.value_or(row->fixup->offset)};
