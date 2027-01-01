@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Check memory costs and the load delay of an R3000 with uncached RAM."""
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -27,3 +28,67 @@ assembly = run('-mprofile=ps1', '-O2', '-S', source, '-o', '-')
 code = assembly.split('\ndepend:\n')[1].split('.end depend')[0]
 ops = [line.split()[0] for line in code.splitlines() if line.startswith('\t') and not line.startswith('\t.')]
 assert ops == ['lw', 'jr', 'addiu'], ops
+
+# Every value in the ring is live across the loop. Each new value
+# also reads the head. Prefer spilling a less frequently read value.
+count = 26
+names = [f'v{i}' for i in range(count)]
+initial = list(range(1, count + 1))
+values = initial.copy()
+for _ in range(7):
+    for i in range(count):
+        values[i] = ((values[i] ^ values[(i + 1) % count]) + (values[0] << 3)) & 0xffffffff
+checksum = 0
+for value in values:
+    checksum ^= value
+
+source = Path('ring.x')
+source.write_text('\n'.join([
+    '[[noinline, runtime_only]] global u32 ring(const u32 *a, u32 n) {',
+    *(f'    u32 {name} = a[{i}];' for i, name in enumerate(names)),
+    '    for (u32 i = 0; i < n; ++i) {',
+    *(f'        {name} = ({name} ^ {names[(i+1) % count]}) + (v0 << 3);'
+      for i, name in enumerate(names)),
+    '    }',
+    '    return ' + ' ^ '.join(names) + ';',
+    '}',
+    f'global u32 inputs[{count}] = {{' + ', '.join(map(str, initial)) + '};',
+    'global u32 test_entry() { return ring(inputs, 7) != ' + str(checksum) + 'u32; }',
+]))
+
+cpu = Path('ram.xm')
+cpu.write_text('cpu "slow" { architecture = "mips"; inherits = "r3000"; '
+               'instruction "lw" { latency = 2; issue = 5; } }')
+target = ['-target', 'mipsel-unknown-elf', '-march=r3000', '-mabi=o32', '-msoft-float']
+flags = [*target, '--model=' + str(cpu), '-fcheck-machine-writes']
+
+
+def reloads(tune, level):
+    asm = run(*flags, '-mtune=' + tune, level, '-S', source, '-o', '-')
+    body = asm.split('\nring:\n')[1].split('.end ring')[0]
+    return sum(line.startswith('\tlw\t') and '($sp)' in line for line in body.splitlines())
+
+
+assert reloads('slow', '-O2') < reloads('r3000', '-O2')
+assert reloads('slow', '-Os') == reloads('r3000', '-Os')
+
+qemu = shutil.which('qemu-mipsel')
+if not qemu:
+    sys.exit(77)
+start = Path('start.s')
+start.write_text("""
+.set noreorder
+.text
+.globl _start
+_start:
+    addiu $sp,$sp,-16
+    jal test_entry
+    nop
+    move $a0,$v0
+    li $v0,4001
+    syscall
+""")
+run(*flags, '-mtune=slow', '-O2', '-c', source, '-o', 'ring.o')
+subprocess.run([sys.argv[2], *target, start, '-o', 'start.o'], check=True)
+subprocess.run([sys.argv[3], '-e', '_start', 'start.o', 'ring.o', '-o', 'ring'], check=True)
+subprocess.run([qemu, '-cpu', '24Kf', './ring'], check=True, timeout=10)

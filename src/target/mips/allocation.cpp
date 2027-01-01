@@ -499,6 +499,12 @@ bool MachineLowerer::allocate_registers(machine::Function& function, bool separa
     } else {
         const auto weights = allocation_weights(function);
         const auto unit = allocation_unit();
+        // A load that occupies memory for several cycles also costs
+        // those cycles when its consumer can wait. Account for them
+        // only on reads, including the restore half of a save pair.
+        const auto reload_issue = memory_issue_cycles(Instruction::Lw);
+        const auto extra = reload_issue - 1U;
+        const auto save_cycles = preserved_register_cycles + extra;
         // `splits` counts what splitting a value around the calls it
         // crosses costs under split placement: a load after each call
         // unless the block's next call splits it again before anything
@@ -560,7 +566,7 @@ bool MachineLowerer::allocate_registers(machine::Function& function, bool separa
                         piece.location.reg == gpr_name(staging_gpr(function, 1));
                 }
             }
-            if (scratch_argument) capture_homes = 2 * register_pieces * unit;
+            if (scratch_argument) capture_homes = (1U + reload_issue) * register_pieces * unit;
         }
         // The calls of the allocation problem by block and position.
         std::unordered_map<std::uint64_t, std::size_t> call_at;
@@ -602,7 +608,7 @@ bool MachineLowerer::allocate_registers(machine::Function& function, bool separa
                         (std::uint64_t{block_position} << 32U) | position);
                     live.each([&](std::size_t id) {
                         const bool reloads = !later_call || read.contains(static_cast<std::uint32_t>(id));
-                        if (reloads) splits[id] += weight;
+                        if (reloads) splits[id] += weight * reload_issue;
                         crossed.insert(static_cast<std::uint32_t>(id));
                         if (found != call_at.end()) {
                             crossings[id].push_back({found->second, block_position, weight,
@@ -691,6 +697,7 @@ bool MachineLowerer::allocate_registers(machine::Function& function, bool separa
             for (const auto id : crossed) stores[id] += weight;
         }
         for (std::uint32_t id = 0; id < count; ++id) {
+            accesses[id] += extra * reads[id];
             splits[id] += std::min(stores[id], defined[id]);
             problem.values[id].split_weight =
                 problem.values[id].calls.empty() ? 0U : splits[id];
@@ -718,7 +725,7 @@ bool MachineLowerer::allocate_registers(machine::Function& function, bool separa
         };
         const auto split_cost = [&](std::uint32_t id, native::RegisterCandidate color) {
             const auto [reloads, saves] = split_accesses(id, color);
-            return reloads + saves;
+            return reloads * reload_issue + saves;
         };
         policy.split_cost = split_cost;
         spill_weight.resize(count);
@@ -745,7 +752,9 @@ bool MachineLowerer::allocate_registers(machine::Function& function, bool separa
         const bool size =
             options_.optimize_for == OptimizationGoal::Size ||
             options_.optimize_for == OptimizationGoal::MinimumSize;
-        const std::uint64_t access_cycles = size ? 1U : frame_access_cycles;
+        // With explicit multi-cycle loads the counts already include
+        // the bus time. Otherwise use the usual blended estimate.
+        const std::uint64_t access_cycles = size || extra ? 1U : frame_access_cycles;
         // The frame accesses of values without a color and of those
         // that calls which clobber their color split, the incoming
         // registers' homes, the weighted moves, and the saves of
@@ -772,7 +781,7 @@ bool MachineLowerer::allocate_registers(machine::Function& function, bool separa
             if (homed) frame += capture_homes;
             return access_cycles * frame +
                    weighted_moves(function, weights) +
-                   preserved_register_cycles * unit * saved.size();
+                   save_cycles * unit * saved.size();
         };
         auto best = function.virtual_register_assignments;
         auto best_cost = coloring_cost();
@@ -809,7 +818,7 @@ bool MachineLowerer::allocate_registers(machine::Function& function, bool separa
         // dependent loads take longer than the ordinary frame access
         // estimate, also try the common allocator's traffic orders.
         if (options_.optimize_for == OptimizationGoal::Speed &&
-            subtarget_.latency(Instruction::Lw) > frame_access_cycles &&
+            subtarget_.latency(Instruction::Lw) + extra > frame_access_cycles &&
             !fully_colored() && !scratch_colored()) {
             for (std::uint32_t id = 0; id < count; ++id) {
                 auto& value = problem.values[id];
@@ -947,7 +956,7 @@ bool MachineLowerer::allocate_registers(machine::Function& function, bool separa
                     continue;
                 }
                 std::optional<std::uint16_t> target;
-                auto target_cost = preserved_register_cycles * unit;
+                auto target_cost = save_cycles * unit;
                 unsigned target_endpoints = 0;
                 for (const auto other : order.order) {
                     if (preserved({other.first})) continue;
@@ -1097,7 +1106,10 @@ bool MachineLowerer::allocate_registers(machine::Function& function, bool separa
                 const bool wide = function.virtual_registers[id].bits > 32;
                 const auto store = floating ? (wide ? Instruction::Sdc1 : Instruction::Swc1)
                                             : (wide ? Instruction::Sd : Instruction::Sw);
-                return reads[id] * access_cycles + writes[id] * memory_issue_cycles(store);
+                const auto load = floating ? (wide ? Instruction::Ldc1 : Instruction::Lwc1)
+                                           : (wide ? Instruction::Ld : Instruction::Lw);
+                return reads[id] * std::max<std::uint64_t>(access_cycles, memory_issue_cycles(load)) +
+                    writes[id] * memory_issue_cycles(store);
             };
             const bool exact_clobbers = private_clobbers(entity);
             const auto changed_anyway = exact_clobbers
@@ -1120,7 +1132,7 @@ bool MachineLowerer::allocate_registers(machine::Function& function, bool separa
                 const auto [reloads, saves] = split_accesses(id, home);
                 const auto load = fpr_home ? (wide ? Instruction::Ldc1 : Instruction::Lwc1)
                                            : (wide ? Instruction::Ld : Instruction::Lw);
-                const auto reload_cycles = size ? 1U : subtarget_.latency(load);
+                const auto reload_cycles = size ? 1U : subtarget_.latency(load) + memory_issue_cycles(load) - 1U;
                 auto cost = reads[id] * transfer.reload_cycles + writes[id] * transfer.store_cycles +
                     reloads * reload_cycles +
                     saves * memory_issue_cycles(fpr_home ? (wide ? Instruction::Sdc1 : Instruction::Swc1)
@@ -1128,7 +1140,7 @@ bool MachineLowerer::allocate_registers(machine::Function& function, bool separa
                 const machine::PhysicalRegisterId physical{home.first};
                 if (costs_save(physical) &&
                     !saves_held.contains(save_register_identity(physical).value)) {
-                    cost += preserved_register_cycles * unit;
+                    cost += save_cycles * unit;
                 }
                 return cost;
             };

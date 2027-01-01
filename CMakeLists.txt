@@ -789,8 +789,10 @@ if(BUILD_TESTING)
             ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>)
         cross_target_tests(cross_mips_ram "${CMAKE_SOURCE_DIR}/test/target/mips/ram.py"
             ARCHS mips
-            LABELS feature.model feature.optimization feature.delay_slots feature.codegen isa.r3000
-            ARGS $<TARGET_FILE:cross_cc>)
+            LABELS feature.model feature.optimization feature.delay_slots feature.codegen
+                   feature.register_allocation isa.r3000 check.runtime
+            SKIP_RETURN_CODE 77
+            ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>)
         cross_target_tests(cross_mips_issue "${CMAKE_SOURCE_DIR}/test/target/mips/issue.py"
             ARCHS mips
             LABELS feature.model feature.optimization feature.delay_slots feature.codegen isa.r5900 check.runtime

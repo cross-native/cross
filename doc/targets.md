@@ -1260,6 +1260,11 @@ MIPS16 and microMIPS remain available only in assembly.
 
 #### MIPS CPUs
 
+For speed, the MIPS allocator uses the tuning CPU's `lw` issue cost
+when pricing repeated frame reads, including reloads across calls.
+It weighs rebuilding constants and addresses against that cost.
+The size presets count instructions instead.
+
 `-march=` and `-mtune=` name `cpu` model entries
 ([models.md](models.md#cpu-entries)); `cc --print-cpus` lists the loaded
 entries. `model/mips.xm` ships `generic`, the ISA names `mips1` to `mips5`,
