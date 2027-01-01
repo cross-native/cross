@@ -22,6 +22,9 @@ for model, system in (("medlow", "elf"), ("medany", "linux-gnu")):
         run(assembler, *target, "start.s", "-o", "start.o")
         for level in ("O0", "O1", "O2", "O3", "Os", "Oz"):
             opts = [*target, "-" + level, "-mcmodel=" + model, "-fcheck-machine-writes", "-g"]
+            if level == "Os" and entry == "test_main":
+                # Leave the mask on the shift count for instruction selection.
+                opts.extend(["-fno-tree-ccp", "-fno-tree-fre"])
             run(cc, *opts, "-c", source, "-o", "test.o")
             run(ld, "-e", "_start", "start.o", "test.o", "-o", "test")
             if qemu:

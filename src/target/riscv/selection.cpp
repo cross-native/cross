@@ -530,7 +530,7 @@ private:
         case B::ShiftLeft: case B::ShiftRightLogical: case B::ShiftRightArithmetic: {
             const bool word = bits == 32 && word_bits_ == 64 && !c;
             if (op != B::ShiftLeft && !word) a = promoted(left, op == B::ShiftRightArithmetic);
-            if (c) return shift(op, to, a, static_cast<unsigned>(*c));
+            if (c) return shift(op, to, a, static_cast<unsigned>(*c % bits));
             if (bits < 32) b = unary(Op::Andi, b, bits - 1);
             define(op == B::ShiftLeft ? (word ? Op::Sllw : Op::Sll) :
                    op == B::ShiftRightLogical ? (word ? Op::Srlw : Op::Srl) : (word ? Op::Sraw : Op::Sra), to, {a,b});
