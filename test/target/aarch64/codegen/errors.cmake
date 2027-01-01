@@ -183,7 +183,7 @@ unsupported(naked_plt 3 18 "naked musttail argument in x17 may be overwritten by
 }
 ]=])
 set(FLAGS "")
-unsupported(naked_stack 3 14 "naked parameter 'ninth' is in no register of its type" [=[
+unsupported(naked_stack 3 14 "naked parameter 'ninth' is passed on the stack" [=[
 [[naked, abi("aapcs64")]] global u64 pick(u64 a, u64 b, u64 c, u64 d, u64 e, u64 f, u64 g, u64 h, u64 ninth) {
     register u64 result "x9";
     result = ninth;

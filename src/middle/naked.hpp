@@ -11,6 +11,8 @@ bool contains_entry_label(const Statement& statement, bool nested_switch = false
 using EndpointRegisters = std::vector<std::optional<std::string>>;
 EndpointRegisters naked_endpoints(const hir::Function& function, EndpointRegisters placed);
 
+bool naked_parameter_on_stack(const hir::Module&, const Subtarget&, const hir::Function&, std::size_t index);
+
 struct NakedMode {
     unsigned bits;
     bool floating;

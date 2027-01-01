@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Cross contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "middle/naked.hpp"
+#include "middle/abi_value.hpp"
 #include "target/subtarget.hpp"
 
 #include <algorithm>
@@ -31,6 +32,31 @@ EndpointRegisters naked_endpoints(const hir::Function& function, EndpointRegiste
             result[index] = function.parameters[index].physical_location;
     if (explicit_location(function.result_location)) result.back() = function.result_location;
     return result;
+}
+
+// The endpoint list only records single registers. Consult the ABI on
+// the error path to distinguish a stack argument from a split value.
+bool naked_parameter_on_stack(const hir::Module& module, const Subtarget& processor,
+                              const hir::Function& function, std::size_t index) {
+    const auto& location = function.parameters[index].physical_location;
+    if (location && *location != "auto") return false;
+    const auto& target = processor.target();
+    const auto* abi = find_abi(target, function.abi);
+    if (!abi) return false;
+    std::vector<AbiValue> arguments, results;
+    for (const auto& parameter : function.parameters)
+        arguments.push_back(hir::abi_value_for(module, parameter.type, target, *abi,
+            parameter.mode == ParameterMode::In ? ValueTransport::Direct : ValueTransport::ByReference));
+    const auto& result = module.type(function.result_type);
+    if (result.kind != hir::Type::Kind::Builtin || result.builtin != BuiltinType::Void)
+        results.push_back(hir::abi_value_for(module, function.result_type, target, *abi));
+    const auto classified = function.variadic
+        ? classify_variadic_signature(*abi, arguments, results, arguments.size(), processor.abi_features())
+        : classify_signature(*abi, arguments, results, processor.abi_features());
+    return classified && index < classified.layout.call.arguments.size() &&
+        std::ranges::any_of(classified.layout.call.arguments[index].pieces, [](const auto& piece) {
+            return piece.location.kind == LocationKind::Stack;
+        });
 }
 
 bool check_naked_tail(const hir::Module& module, const Subtarget& processor, Diagnostics& diagnostics,
@@ -67,6 +93,8 @@ bool check_naked_tail(const hir::Module& module, const Subtarget& processor, Dia
         const auto& argument = *call.arguments[index];
         const auto& parameter = callee.parameters[index];
         const auto& expected = placed[index];
+        if (!expected && naked_parameter_on_stack(module, processor, callee, index))
+            return refuse(argument.location, "cannot pass stack parameter '" + parameter.name + "'");
         if (!expected)
             return refuse(argument.location, "cannot pass parameter '" + parameter.name +
                                                  "', which is in no one known register");

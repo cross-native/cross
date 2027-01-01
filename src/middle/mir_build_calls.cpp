@@ -623,8 +623,10 @@ const InstructionEntry* ManagedLowerer::select_machine_form(const Expr& call) {
         message = prefix + (unexposed ? unexposed->reason
                                       : "is not registered for the selected target");
     } else if (!arity) {
-        message = prefix + "has no form accepting " +
-                  std::to_string(call.arguments.size()) + " operands";
+        const bool single = forms.size() == 1;
+        const auto count = single ? forms.front()->operands.size() : call.arguments.size();
+        message = prefix + (single ? "requires " : "has no form accepting ") +
+                  std::to_string(count) + (count == 1 ? " operand" : " operands");
     } else if (required_class) {
         message = "instruction operand requires target register class '" + std::string(*required_class) + "'";
     } else if (naked_ && call.arguments.size() == 1 &&

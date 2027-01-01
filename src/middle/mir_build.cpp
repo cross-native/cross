@@ -1289,10 +1289,14 @@ std::optional<NameKey> ManagedLowerer::local_name(const Expr& expression) const 
 // the body; register bindings reach its value.
 bool ManagedLowerer::unbound_naked_parameter(const Expr& expression) {
     if (!naked_ || find_local(name_key(expression))) return false;
-    for (const auto& parameter : hir_.function(current_.source).parameters) {
+    const auto& function = hir_.function(current_.source);
+    for (std::size_t index = 0; index < function.parameters.size(); ++index) {
+        const auto& parameter = function.parameters[index];
         if (name_key(parameter) != name_key(expression)) continue;
+        const bool stack = naked_parameter_on_stack(hir_, current_.processor(subtarget_), function, index);
         diagnostics_.error(expression.location, "naked parameter '" + parameter.name +
-            "' is in no register of its type; read it through a register binding");
+            (stack ? "' is passed on the stack and has no register binding"
+                   : "' is in no register of its type; read it through a register binding"));
         failed_ = true;
         return true;
     }

@@ -25,7 +25,7 @@ foreach(pattern
         "restore the entry x87 stack depth before a cross-function goto"
         "raw stack instruction reads above the entry stack baseline"
         "unreachable statement .*Wunreachable-code"
-        "target instruction '[$]::_ret' has no form accepting 1 operands"
+        "target instruction '[$]::_ret' requires 0 operands"
         "reachable end of naked function requires an explicit target control transfer")
     if(NOT LAST_STDERR MATCHES "${pattern}")
         message(FATAL_ERROR "missing naked body diagnostic: ${pattern}\n${LAST_STDERR}")
@@ -41,14 +41,14 @@ endif()
 set(error_case 0)
 foreach(pattern
         "requires the callee to return its result where the caller does"
-        "parameter 'value' is in no register of its type"
+        "parameter 'value' is passed on the stack"
         "naked does not take arguments"
         "requires argument 1 to name the register 'rdi'"
         "more incoming stack space"
         "incompatible redeclaration of function 'shifted'"
         "requires argument 1 to name the register 'rdi'"
         "cannot supply the implicit ABI value in 'al'"
-        "cannot pass parameter 'fifth', which is in no one known register"
+        "cannot pass stack parameter 'fifth'"
         "cannot supply the implicit ABI value in 'rcx'")
     expect_failure("${INTERFACE_SOURCE}" "${OUTPUT}-interface-${error_case}.ll"
         "-DRAW_INTERFACE_ERROR=${error_case}")
