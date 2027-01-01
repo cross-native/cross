@@ -16,7 +16,7 @@ CASES = {
 }
 # Instructions that write the stack pointer.
 WRITES = {
-    "riscv": r"^\t(?:mv|add|addi|sub) x2,",
+    "riscv": r"^\t(?:mv|add|addi|sub) sp,",
     "x86_64": r"^\t\w+\t.*, %rsp$", "aarch64": r"^\t\w+ sp,|\]!$|\[sp\], #",
     "arm": r"^\t(?:push|pop)|^\t(?:mov|add|sub|bic|and)s?(?:\.w)? r13,|r13!", "mips": r"^\t(?!b|s[wd]\b)\w+\t\$(?:sp|29),",
     "powerpc": r"^\t(?:mr|addi|sub|lwz) %r1,|^\tstwux? %r\d+,.*%r1\b",
