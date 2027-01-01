@@ -304,7 +304,8 @@ check(incomplete_value_survival "value access requires a complete object type"
 # unsuffixed one takes the first literal type that does: every context
 # reports the literal itself. C's numeric suffixes do not exist.
 set(literal_error "integer literal is not representable in its type")
-set(floating_error "floating literal is invalid or not representable")
+set(integer_suffix "unsupported integer suffix")
+set(floating_error "unsupported floating suffix")
 function(reject_literal name literal source)
     set(error "${literal_error}")
     if(ARGC GREATER 3)
@@ -319,9 +320,11 @@ function(reject_literal name literal source)
     math(EXPR line "${lines} + 1")
     check(literal_${name} "literal_${name}[.]x:${line}:${column}: error: ${error}" "${source}")
 endfunction()
-reject_literal(generic_suffix 7UL "static T unused<T>(T x) { if (0) return 7UL; return x; }")
+reject_literal(generic_suffix 7UL "static T unused<T>(T x) { if (0) return 7UL; return x; }"
+    "${integer_suffix} 'UL'")
 reject_literal(generic_float 1.0f "static T unused<T>(T x) { f32 y = 1.0f; return x; }" "${floating_error}")
-reject_literal(generic_bound 3u "static T unused<T>(T x) { u8 a[3u]; return x; }")
+reject_literal(generic_bound 3u "static T unused<T>(T x) { u8 a[3u]; return x; }"
+    "${integer_suffix} 'u'")
 reject_literal(generic_range 256u8 "static T unused<T>(T x) { return 256u8; }")
 reject_literal(return 128i8 "global i8 entry() { return 128i8; }")
 reject_literal(negated 128i8 "global i8 entry() { return -128i8; }")
@@ -354,9 +357,11 @@ global u32 entry() { return apply!(1u32); }")
 reject_literal(generic_body 300u8 "static T add<T>(in T value) { return value + 300u8; }
 global u8 entry() { return add<u8>(1u8); }")
 reject_literal(float_suffix 0.5f "global f32 entry() { return (f32)0.5f; }"
-    "${floating_error}: unsupported suffix 'f', use f32")
+    "${floating_error} 'f', use f32")
 reject_literal(integer_suffix 1uL "global u32 entry() { return 1uL; }"
-    "${literal_error}: unsupported suffix 'uL', use a typed suffix such as u32")
+    "${integer_suffix} 'uL', use a type suffix such as u32")
+reject_literal(unsigned_zero 0u "global u32 entry() { return 0u; }"
+    "${integer_suffix} 'u', use a type suffix such as u32")
 reject_literal(long_double 1.5L "global f64 entry() { return 1.5L; }" "${floating_error}")
 reject_literal(hex_float_suffix 0x1p3f "global f64 entry() { return 0x1p3f; }" "${floating_error}")
 reject_literal(unselected_float 2.f

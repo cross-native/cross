@@ -29,8 +29,10 @@ std::string literal_diagnostic(const Expr& node, std::string_view reason) {
     const bool floating = node.kind == Expr::Kind::Floating;
     const auto last = text.find_last_not_of(floating ? "fFlL" : "uUlL");
     if (last == text.npos || last + 1 == text.size()) return std::string(reason);
-    return std::string(reason) + ": unsupported suffix '" + std::string(text.substr(last + 1)) +
-        (floating ? "', use f32, f64, f80, f128 or fptr" : "', use a typed suffix such as u32 or i64");
+    const std::string suffix(text.substr(last + 1));
+    if (floating)
+        return "unsupported floating suffix '" + suffix + "', use f32, f64, f80, f128 or fptr";
+    return "unsupported integer suffix '" + suffix + "', use a type suffix such as u32 or i64";
 }
 
 const ObjectDecl& lift_string_object(Program& program, std::unique_ptr<Expr> literal,
