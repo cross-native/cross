@@ -361,3 +361,20 @@ if mode == 'execute':
             struct.pack_into('>HI', data, params+6*side, rng.randrange(32768), rate)
         struct.pack_into('>HH', data, params+12, rng.randrange(32768), rng.randrange(32768))
         check('envelope', data, case)
+
+
+# Exercise signed gains, including a zero-length command and in-place
+# reads from a destination that is itself scaled by 32767/32768.
+build(here / 'rsp_mix.x', data_limit=16)
+if mode == 'execute':
+    rng = random.Random(0x6407)
+    pool = Path('dmem').read_bytes()
+    for case in range(96):
+        data = bytearray(rng.randbytes(4096))
+        data[:len(pool)] = pool
+        count = 320 if case < 8 else case-8 if case < 42 else rng.randrange(321)
+        gain = (-32768, 32767, -1, 0)[case//2] if case < 8 else rng.randrange(-32768, 32768)
+        src = 32*rng.randrange(10)
+        dst = src if case % 2 else 640+32*rng.randrange(10)
+        struct.pack_into('>hHHH', data, 128, gain, count, src, dst)
+        check('mix', data, case)

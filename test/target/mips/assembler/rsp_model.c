@@ -93,6 +93,14 @@ static void add_bus(unsigned address, int x, int gain) {
     put(address, rounded(dot));
 }
 
+static void mix_gain(void) {
+    unsigned bytes = (half(130)+31) & ~31u;
+    for (unsigned i = 0; i < bytes; i += 2) {
+        unsigned base = 1024+i;
+        add_bus(base+half(134), sample(base+half(132), 0), sample(128, 0));
+    }
+}
+
 static void envelope(void) {
     unsigned reset = half(128), blocks = (half(130)+15)/16;
     if (blocks < 1+reset) blocks = 1+reset;
@@ -315,6 +323,7 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "resample") || !strcmp(argv[1], "RESAMPLE")) resample(1);
     else if (!strcmp(argv[1], "filter")) filter();
     else if (!strcmp(argv[1], "envelope")) envelope();
+    else if (!strcmp(argv[1], "mix")) mix_gain();
     else if (!strcmp(argv[1], "PREDICT")) predict(0);
     else if (!strcmp(argv[1], "MIX")) mix(256, 2048);
     else if (!strcmp(argv[1], "blocks_RESAMPLE")) resample(word(24));
