@@ -335,6 +335,11 @@ check(division, "-O2", "-fno-wide-digit-division")
 
 # Two products for the low word including carry, one for the high word,
 # and none for a factor next to a power of two.
+carry = check(source / "carry_reuse.x", "-O2")
+for name in ("add_over", "sub_under", "add_five", "sub_five", "add_clamp", "branch_over"):
+    body = carry.split("\n" + name + ":")[1].split(".size")[0]
+    assert "\tcmp " not in body, body
+
 products = check(source / "long_products.x", "-O2")
 for name, count in {"thousand": 3, "triple": 0, "halfword": 0}.items():
     assert products.split(name + ":")[1].split(".size")[0].count("muls") == count

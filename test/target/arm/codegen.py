@@ -325,6 +325,26 @@ assert "],#4" not in (work / "plain.s").read_text()
 check("armv7", "cortex-a9", source / "countdown.x", "-O2", ("-fno-compare-branch-fusion",))
 assert "\tands " not in (work / "plain.s").read_text()
 
+for extra in ((), ("-mthumb",), ("-fno-if-conversion",)):
+    check("armv7", "cortex-a9", source / "carry_reuse.x", "-O2", extra)
+    text = (work / "plain.s").read_text()
+    for name in ("add_over", "sub_under", "add_five", "sub_five", "add_clamp", "branch_over"):
+        body = body_of(name)
+        op = "subs" if name.startswith("sub") else "adds"
+        assert "\t" + op + " " in body and "\tcmp " not in body, body
+    assert "\tmovcs r0,#1" in body_of("add_over") and "\tmovcc r0,#1" in body_of("sub_under")
+    assert "\tcmp " in body_of("higher_sum") and "\tcmp " in body_of("signed_less")
+    if extra == ("-mthumb",):
+        assert "\tcmp " in body_of("add_wide")
+    if extra == ("-fno-if-conversion",):
+        assert re.search(r"\tb(cs|cc) ", body_of("branch_over"))
+    else:
+        assert "\tstrcs " in body_of("branch_over")
+
+check("armv7", "cortex-a9", source / "carry_reuse.x", "-O2", ("-fno-machine-combine",))
+text = (work / "plain.s").read_text()
+assert "\tcmp " in body_of("add_over") and "\tcmp " in body_of("sub_under")
+
 # The generic ARMv4T tune also allows an adjacent pair.
 check("arm", "arm926", source / "transfers.x", "-O2", ("-mtune=armv4t",))
 assert "\tldmia " in (work / "plain.s").read_text().split("load:")[1].split(".size")[0]

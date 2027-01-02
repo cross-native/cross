@@ -5,6 +5,7 @@
 #include "backend/native/control_flow.hpp"
 #include "backend/native/jump_tables.hpp"
 #include "backend/native/known_bits.hpp"
+#include "backend/native/machine_liveness.hpp"
 #include "backend/native/register_allocation.hpp"
 #include "backend/native/variable_locations.hpp"
 #include "backend/native/word_offsets.hpp"
@@ -899,17 +900,96 @@ bool test_field(machine::Instruction& i, Encoding encoding, bool alone) {
     return true;
 }
 
+bool reads_flags(const machine::Instruction& i) {
+    return std::ranges::find(i.uses, hard(apsr)) != i.uses.end();
+}
+
+bool writes_flags(const machine::Instruction& i) {
+    return i.kind == InstructionKind::Call || i.opcode == Op::Builtin || !i.clobbers.empty() ||
+           std::ranges::find(i.defs, hard(apsr)) != i.defs.end();
+}
+
+machine::ImmediateOperand* flag_condition(machine::Instruction& i) {
+    if (i.condition_predicate.valid()) return nullptr;
+    if (i.kind == InstructionKind::ConditionalBranch)
+        return std::get_if<machine::ImmediateOperand>(&i.operands.front());
+    if (i.opcode == Op::Select || i.opcode == Op::Boolean)
+        return std::get_if<machine::ImmediateOperand>(&i.operands.back());
+    return nullptr;
+}
+
+// CMP sum,addend sets C for no wrap, the opposite of ADDS. Only
+// CC and CS depend on C alone. SUBS gives exactly CMP's flags.
+bool carry_flags(machine::Function& f, Encoding encoding) {
+    const auto word = [](machine::Register r) {
+        return r.kind == machine::RegisterKind::Virtual && r.mode.bits == 32;
+    };
+    std::optional<native::MachineLiveness> live;
+    std::vector<machine::ImmediateOperand*> readers;
+    const auto invert_carry = [&](machine::Block& block, std::size_t at) {
+        readers.clear();
+        auto& code = block.instructions;
+        for (; at < code.size(); ++at) {
+            auto& i = code[at];
+            // ADCS and SBCS read the old C before replacing it.
+            if (reads_flags(i)) {
+                auto* cc = flag_condition(i);
+                if (!cc || (cc->value != Cs && cc->value != Cc)) return false;
+                readers.push_back(cc);
+            }
+            if (writes_flags(i)) break;
+        }
+        if (readers.empty()) return false;
+        if (at == code.size()) {
+            if (!live) live = native::unit_liveness(f, fpscr + 1, phi);
+            if (live->blocks[live->index(block.id)].out.contains(apsr)) return false;
+        }
+        for (auto* cc : readers) cc->value ^= 1;
+        return true;
+    };
+    bool changed = false;
+    for (auto& block : f.blocks) {
+        auto& code = block.instructions;
+        for (std::size_t k = 1; k < code.size(); ++k) {
+            const auto& cmp = code[k];
+            if (cmp.opcode != Op::Cmp || cmp.patch || cmp.condition_predicate.valid() ||
+                cmp.defs.size() != 1 || cmp.defs[0] != hard(apsr) || cmp.operands.size() != 2 ||
+                !std::ranges::all_of(cmp.uses, word)) continue;
+            for (auto n = k; n && k - n < 6;) {
+                auto& op = code[--n];
+                if (op.patch || op.condition_predicate.valid() || reads_flags(op) || writes_flags(op) ||
+                    (op.kind != InstructionKind::Target && op.kind != InstructionKind::Copy)) break;
+                // Thumb-1 arithmetic and immediate moves will set flags
+                // when constrained to low registers before allocation.
+                if (encoding.t16 && (memory(opcode(op.opcode)) || op.kind == InstructionKind::Copy ||
+                    (op.opcode == Op::Mov && !op.uses.empty()))) continue;
+                const bool add = op.opcode == Op::Add && op.defs.size() == 1 && op.operands.size() == 2 &&
+                    cmp.operands[0] == register_operand(op.defs[0]) &&
+                    (cmp.operands[1] == op.operands[0] || cmp.operands[1] == op.operands[1]);
+                if (!add && !(op.opcode == Op::Sub && op.operands == cmp.operands)) {
+                    if (encoding.t16) break;
+                    continue;
+                }
+                const auto form = flag_setting(op, encoding);
+                if (!form || op.defs.size() != 1 || !word(op.defs[0]) || !std::ranges::all_of(op.uses, word) ||
+                    (add && !invert_carry(block, k + 1))) break;
+                op.opcode = *form;
+                op.defs.push_back(hard(apsr));
+                code.erase(code.begin() + static_cast<std::ptrdiff_t>(k--));
+                changed = true;
+                break;
+            }
+        }
+    }
+    return changed;
+}
+
 // A comparison with zero reads the sign and zero of a word that the block
 // computed before. The flag-setting form of that operation serves every
 // reader: the comparison clears V, so less is minus, and greater or equal
 // plus. After SBC the sign is that of the whole difference of two pairs.
 bool value_flags(machine::Function& f, Encoding encoding, bool compact) {
     const auto flags = hard(apsr);
-    const auto reads = [&](const auto& i) { return std::ranges::find(i.uses, flags) != i.uses.end(); };
-    const auto writes = [&](const auto& i) {
-        return i.kind == InstructionKind::Call || i.opcode == Op::Builtin || !i.clobbers.empty() ||
-               std::ranges::find(i.defs, flags) != i.defs.end();
-    };
     std::vector<unsigned> uses(f.virtual_registers.size());
     for (const auto& b : f.blocks) for (const auto& i : b.instructions)
         for (auto r : i.uses) if (r.kind == machine::RegisterKind::Virtual) ++uses[r.id];
@@ -938,15 +1018,15 @@ bool value_flags(machine::Function& f, Encoding encoding, bool compact) {
                 };
                 if (code[k - 4].opcode != Op::Cmp || !predicate(a) || !predicate(b) ||
                     compare.opcode != Op::Cmp || compare.condition_predicate.valid() ||
-                    compare.patch || reads(compare) ||
+                    compare.patch || reads_flags(compare) ||
                     !((a.defs[0] == test.uses[0] && b.defs[0] == test.uses[1]) ||
                       (a.defs[0] == test.uses[1] && b.defs[0] == test.uses[0]))) continue;
                 const auto cc = std::get<machine::ImmediateOperand>(a.operands[0]).value;
                 if (cc != std::get<machine::ImmediateOperand>(b.operands[0]).value) continue;
                 // A later select may also read the second comparison.
                 auto n = k + 1;
-                while (n < code.size() && !writes(code[n]) && !reads(code[n])) ++n;
-                if (n < code.size() && reads(code[n])) continue;
+                while (n < code.size() && !writes_flags(code[n]) && !reads_flags(code[n])) ++n;
+                if (n < code.size() && reads_flags(code[n])) continue;
                 const auto guard = static_cast<unsigned>(cc) ^ (test.opcode == Op::Orr);
                 compare.condition_predicate = machine::TargetOpcodeId{static_cast<unsigned>(Op::IfEq) + guard};
                 compare.uses.push_back(flags);
@@ -968,7 +1048,7 @@ bool value_flags(machine::Function& f, Encoding encoding, bool compact) {
             if (input.kind != machine::RegisterKind::Virtual || input.mode.bits != 32) continue;
             std::size_t n = k;
             while (n && std::ranges::find(code[n - 1].defs, input) == code[n - 1].defs.end() &&
-                   !reads(code[n - 1]) && !writes(code[n - 1])) --n;
+                   !reads_flags(code[n - 1]) && !writes_flags(code[n - 1])) --n;
             if (!n) continue;
             auto& source = code[n - 1];
             if (source.defs.size() != 1 || source.defs.front() != input || !source.clobbers.empty()) continue;
@@ -981,18 +1061,15 @@ bool value_flags(machine::Function& f, Encoding encoding, bool compact) {
             bool sign = false, known = true;
             for (auto j = k + 1; known && j < code.size(); ++j) {
                 auto& reader = code[j];
-                if (reads(reader)) {
-                    const bool branch = reader.kind == InstructionKind::ConditionalBranch;
-                    auto* cc = branch || reader.opcode == Op::Select || reader.opcode == Op::Boolean
-                        ? std::get_if<machine::ImmediateOperand>(branch ? &reader.operands.front() : &reader.operands.back())
-                        : nullptr;
+                if (reads_flags(reader)) {
+                    auto* cc = flag_condition(reader);
                     known = cc && (cc->value <= Ne || cc->value == Lt || cc->value == Ge);
                     if (known) {
                         sign |= cc->value > Ne;
                         tests.push_back(cc);
                     }
                 }
-                if (writes(reader)) break;
+                if (writes_flags(reader)) break;
             }
             // Size goals test a masked field by a shift; see branch_flags.
             if (!known || tests.empty() || (narrow && alone && sign) ||
@@ -1068,9 +1145,7 @@ bool branch_flags(machine::Function& f, Encoding encoding, bool compact) {
         if (input.mode.bits != 32) continue;
         for (auto n = code.size() - 2; n; --n) {
             auto& i = code[n - 1];
-            if (i.kind == InstructionKind::Call || i.opcode == Op::Builtin || i.opcode == Op::Phi ||
-                !i.clobbers.empty() || std::ranges::find(i.uses, hard(apsr)) != i.uses.end() ||
-                std::ranges::find(i.defs, hard(apsr)) != i.defs.end()) break;
+            if (i.opcode == Op::Phi || reads_flags(i) || writes_flags(i)) break;
             if (i.defs.size() != 1 || i.defs.front() != input) continue;
             // ADDW and SUBW have no flag-setting form.
             if ((i.opcode == Op::Add || i.opcode == Op::Sub) && i.uses.size() == 1 &&
@@ -1218,7 +1293,8 @@ void optimize(native::FunctionLowering& lowering) {
     manager.add(passes[8], [&](auto& f) {
         if (!options.machine_combine || !options.compare_branch_fusion || lowering.entity.naked) return false;
         const bool branches = branch_flags(f, state, compact && !state.t16);
-        return (!state.t16 && value_flags(f, state, compact)) || branches;
+        const bool carries = carry_flags(f, state);
+        return (!state.t16 && value_flags(f, state, compact)) || carries || branches;
     });
     manager.add(passes[9], [&](auto& f) {
         if (!options.move_loop_invariants || !options.register_allocation || lowering.entity.naked ||
