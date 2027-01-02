@@ -320,6 +320,13 @@ public:
     // A client simulating a loop copy may supply its decided index values.
     [[nodiscard]] std::optional<MemoryAccess> access(
         const ManagedValue& value, const IndexValue& index_value = {}) const;
+    // What a registry form does in memory, where its target tells: nothing,
+    // or one load or store.
+    struct FormMemory {
+        std::optional<MemoryAccess> access;
+        bool store{};
+    };
+    [[nodiscard]] std::optional<FormMemory> form_memory(const ManagedValue& value) const;
     // An indirect access wholly inside a local slot at a constant offset.
     // Uses the logical slot before frame sharing, even for volatile accesses.
     [[nodiscard]] std::optional<FrameSlotAccess> frame_slot_access(
@@ -389,6 +396,7 @@ private:
     bool private_object(hir::ObjectId id) const;
     std::optional<MemoryAccess> sized(MemoryAddress address,
                                       hir::TypeId type) const;
+    MemoryAccess sized(MemoryAddress address, std::uint64_t size) const;
     // The address stride of a pointer's pointee, as the targets scale an
     // indexed address.
     std::uint64_t stride(hir::TypeId pointer) const;

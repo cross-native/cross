@@ -1151,6 +1151,21 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
     // the whole vectors of the RSP.
     result.data_base_registers = {"gp", "zero"};
     // 64-bit integers are native from MIPS III and word pairs before it.
+    result.form_access_bytes = [](const InstructionEntry& form) -> std::optional<unsigned> {
+        const auto name = form.assembly_mnemonic;
+        if (form.feature != "rsp" || form.volatile_effect || form.control != InstructionControlEffect::None) return std::nullopt;
+        if (name.starts_with('v') || name.ends_with('2')) return 0;
+        if (name.size() != 3 || (name[0] != 'l' && name[0] != 's') || name[2] != 'v') return std::nullopt;
+        switch (name[1]) {
+        case 'b': return 1;
+        case 's': return 2;
+        case 'l': return 4;
+        case 'd': return 8;
+        case 'q': return 16;
+        // The others begin in front of their address, or wrap around.
+        default: return std::nullopt;
+        }
+    };
     result.select_vector = [](const Subtarget& cpu, unsigned bits, unsigned lanes, bool floating) {
         return cpu.has_feature(mips::Feature::Rsp) && !floating && bits == 16 && lanes == 8;
     };

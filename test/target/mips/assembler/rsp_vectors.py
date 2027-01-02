@@ -259,6 +259,26 @@ assert body['copy'] == ['lqv', 'lqv', 'sqv', 'sqv'], asm
 assert sorted(body['eights']) == ['ldv'] * 3 + ['sdv'] * 3, asm
 assert body['clear'] == ['vxor', 'sqv', 'sqv'], asm
 
+# Operations on vectors touch no memory, and transfers only the bytes that they
+# name: a load keeps its value past them.
+asm = compile_vectors('''
+typedef struct Half [[packed, may_alias]] { u8 x[8]; } Half;
+global void apart(V *p, V a) {
+    V x = p[0];
+    $::_vmulf(a, a, x, 0);
+    $::_sdv(a, 0, *(Half *)&p[1]);
+    p[2] = p[0];
+}
+global void meet(V *p, V a) {
+    V x = p[0];
+    $::_vmulf(a, a, x, 0);
+    $::_sdv(a, 0, *(Half *)&p[0]);
+    p[2] = p[0];
+}
+''')
+body = dict(re.findall(r'^(\w+):\n(.*?)^\.end', asm, re.M | re.S))
+assert [body[name].count('\tlqv\t') for name in ('apart', 'meet')] == [1, 2], asm
+
 asm = compile_vectors('''
 global V broadcast(in i16 x) { return (V)x; }
 ''')

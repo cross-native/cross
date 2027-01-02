@@ -2624,6 +2624,8 @@ void MachineLowerer::lower_blocks(const mir::ManagedFunction& source) {
                     }
                 }
             }
+            if (const auto form = accesses.form_memory(managed_value); form && form->access)
+                instruction.memory = *form->access;
             // A floating operation that may raise a trapped exception
             // runs only where the source runs it, and under `strict`
             // stays there even when unused.

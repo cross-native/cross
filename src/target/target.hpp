@@ -1476,6 +1476,10 @@ struct TargetInfo {
     // Shapes the selector accepts as a whole, including its own multi-register
     // forms. Split other shapes using native_vector_widths, down to scalars.
     bool (*select_vector)(const Subtarget&, unsigned lane_bits, unsigned lanes, bool floating){};
+    // The bytes from the address of its memory operand on that hold all
+    // that a registry form accesses: none if it accesses no memory, and no
+    // number if it may do anything else there.
+    std::optional<unsigned> (*form_access_bytes)(const InstructionEntry&){};
     // A native register shape can still lack a packed operation (e.g.
     // integer division). Legalize those operations lane by lane in MIR.
     bool legalize_vector_arithmetic{};

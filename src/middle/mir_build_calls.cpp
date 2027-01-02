@@ -855,6 +855,8 @@ ContinuationTask<std::optional<ValueId>> ManagedLowerer::lower_machine_instructi
     std::vector<ValueId> operands;
     const Expr* output = nullptr;
     std::uint64_t zero_inputs{};
+    std::uint16_t type_classes = 0;
+    unsigned accesses = 0;
     for (std::size_t index = 0; index < form->operands.size(); ++index) {
         const auto& field = form->operands[index];
         const auto& argument =
@@ -870,6 +872,7 @@ ContinuationTask<std::optional<ValueId>> ManagedLowerer::lower_machine_instructi
                 co_await lower_designator_address_async(argument);
             if (!designator) co_return std::nullopt;
             operands.push_back(designator->address);
+            type_classes = accesses++ ? 0 : lvalue_classes(designator->type, designator->address);
             continue;
         }
         if (field.allow_register) {
@@ -926,6 +929,7 @@ ContinuationTask<std::optional<ValueId>> ManagedLowerer::lower_machine_instructi
         current_.values[result->value].instruction_form = instruction_form_id(target_, *form);
         current_.values[result->value].undefines_memory = undefines_memory(*form, expression);
         current_.values[result->value].integer = zero_inputs;
+        current_.values[result->value].type_classes = type_classes;
         current_.values[result->value].operands = std::move(operands);
     }
     if (local) {

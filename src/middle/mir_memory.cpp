@@ -1634,9 +1634,29 @@ std::optional<MemoryAccess> AccessAnalysis::sized(MemoryAddress address,
                                                   hir::TypeId type) const {
     const auto size = hir::natural_size(module_, type, target_);
     if (!size || *size == 0) return std::nullopt;
+    return sized(address, *size);
+}
+
+std::optional<AccessAnalysis::FormMemory> AccessAnalysis::form_memory(const ManagedValue& value) const {
+    if (value.kind != ValueKind::MachineInstruction || !target_.form_access_bytes || value.is_volatile_access ||
+        value.undefines_memory) return std::nullopt;
+    const auto bytes = target_.form_access_bytes(instruction_form(target_, value.instruction_form));
+    if (!bytes) return std::nullopt;
+    FormMemory result;
+    if (*bytes) each_form_operand(target_, value, [&](const InstructionOperandEntry& field, ValueId address) {
+        if (!field.allow_memory) return;
+        result.access = sized(decompose(address), *bytes);
+        result.access->point = value.id;
+        result.access->type_classes = value.type_classes;
+        result.store = field.role != InstructionOperandRole::Input;
+    });
+    return result;
+}
+
+MemoryAccess AccessAnalysis::sized(MemoryAddress address, std::uint64_t size) const {
     MemoryAccess access;
     access.address = address;
-    access.size = *size;
+    access.size = size;
     if (!storage_.empty() && address.origin &&
         address.origin->first == MemoryAddress::Base::Slot) {
         access.address.origin->second = storage_[address.origin->second];
@@ -1992,6 +2012,7 @@ bool sink_stores(ManagedFunction& function, const hir::Module& hir_module,
             // Calls, atomics, volatile accesses, machine instructions, traps,
             // and dynamic-stack operations may access any memory or end the
             // program inside the loop.
+            if (const auto form = analysis.form_memory(value); form && !form->access) continue;
             const auto access = load_kind(value.kind) || store_kind(value.kind)
                                     ? analysis.access(value)
                                     : std::nullopt;
@@ -2343,9 +2364,13 @@ bool forward_memory_values(ManagedFunction& function,
                     }
                     state.assign(kept.rbegin(), kept.rend());
                 }
+            } else if (const auto form = analysis.form_memory(value)) {
+                if (form->store) std::erase_if(state, [&](const Available& entry) {
+                    return analysis.may_alias(*form->access, entry.access);
+                });
             } else if (!value.undefines_memory) {
-                // Atomics, volatile accesses, machine instructions, and the
-                // other effects may change any memory.
+                // Atomics, volatile accesses, other machine instructions, and
+                // the other effects may change any memory.
                 state.clear();
             }
             if (state.size() > maximum_available) {
@@ -2796,6 +2821,12 @@ bool eliminate_overwritten_stores(ManagedFunction& function,
                     });
                     continue;
                 }
+                if (const auto form = analysis.form_memory(value)) {
+                    if (form->access && !form->store) std::erase_if(written, [&](const Access& entry) {
+                        return analysis.may_alias(entry, *form->access);
+                    });
+                    continue;
+                }
                 // Other effects may read memory or end its life.
                 written.clear();
             }
@@ -2915,10 +2946,14 @@ std::unordered_map<std::uint32_t, LoadPlacement> invariant_loop_loads(
             const auto access = load_kind(value.kind) || store_kind(value.kind)
                                     ? analysis.access(value)
                                     : std::nullopt;
-            // Atomics, volatile accesses, machine instructions, and the
-            // other effects may write any memory a pointer reaches; a call
-            // what its callee's effects allow.
+            // Atomics, volatile accesses, other machine instructions, and
+            // the other effects may write any memory a pointer reaches; a
+            // call what its callee's effects allow.
             if (value.undefines_memory) continue;
+            if (const auto form = analysis.form_memory(value)) {
+                if (form->store) written.push_back(*form->access);
+                continue;
+            }
             if (!access && value.kind == ValueKind::Call) {
                 calls.push_back(id);
             } else if (!access) {
@@ -3401,8 +3436,10 @@ bool sink_code(ManagedFunction& function, const hir::Module& hir_module,
             return analysis.may_touch(*value.slot, access);
         }
         if (value.kind == ValueKind::Call) return analysis.call_may_write(value, access);
-        // Atomics, volatile accesses, machine instructions, and the other
-        // effects may write anything.
+        if (const auto form = analysis.form_memory(value))
+            return form->store && analysis.may_alias(*form->access, access);
+        // Atomics, volatile accesses, other machine instructions, and the
+        // other effects may write anything.
         return true;
     };
     EffectWalk walk(function);
