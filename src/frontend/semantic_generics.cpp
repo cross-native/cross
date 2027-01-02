@@ -650,6 +650,21 @@ bool match_deduced_type(const TypePtr& formal, const TypePtr& actual,
     return same_type(formal, actual);
 }
 
+// The first name in an argument without a type that is no name here, and why.
+std::optional<std::pair<const Expr*, EvaluationError>> undeclared_name(
+    const Expr& argument, const FunctionDecl* caller, Program& program, const GenericExpansionState& state) {
+    std::optional<std::pair<const Expr*, EvaluationError>> found;
+    const Expr* callee = nullptr;
+    visit_source_expressions(&argument, [&](const Expr& node) {
+        if (node.kind == Expr::Kind::Call) callee = node.left.get();
+        if (found || node.kind != Expr::Kind::Name) return;
+        const auto type = [&](const Expr& name) { return infer_generic_actual(name, caller, program, state, false); };
+        if (auto reason = source_name_error(node, program, caller, type, &node == callee))
+            found.emplace(&node, std::move(*reason));
+    });
+    return found;
+}
+
 bool deduce_generic_arguments(const FunctionDecl& generic,
                               const Expr& call, const FunctionDecl* caller,
                               Program& program,
@@ -707,7 +722,10 @@ bool deduce_generic_arguments(const FunctionDecl& generic,
             if (const auto* literal = first_unrepresentable_literal(argument, program.address_bits))
                 diagnostics.error(literal->location,
                     literal_diagnostic(*literal, source_literal_error(*literal, program.address_bits)));
-            else
+            else if (const auto name = undeclared_name(argument, caller, program, state)) {
+                diagnostics.error(name->first->location, name->second.message);
+                if (!name->second.note.empty()) diagnostics.note(name->first->location, name->second.note);
+            } else
                 diagnostics.error(argument.location,
                                   "cannot determine generic call argument type");
             return false;

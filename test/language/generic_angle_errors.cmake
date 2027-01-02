@@ -11,11 +11,13 @@ endforeach()
 file(MAKE_DIRECTORY "${OUTPUT_DIR}")
 set(cases generic_angle_conflict generic_angle_missing_value
           generic_angle_mixed_declaration generic_angle_assertion
-          generic_angle_shadow_non_generic generic_angle_vector_mismatch)
+          generic_angle_shadow_non_generic generic_angle_vector_mismatch
+          generic_angle_undeclared)
 set(patterns "conflicting deductions" "requires an explicit argument"
              "unknown attribute .generic." "static_assert failed"
              "generic arguments applied to non-generic function"
-             "cannot determine generic call argument type")
+             "cannot determine generic call argument type"
+             "unresolved name 'missing'")
 list(LENGTH cases count)
 math(EXPR last "${count}-1")
 foreach(index RANGE ${last})
