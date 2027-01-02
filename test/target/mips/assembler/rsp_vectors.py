@@ -17,9 +17,9 @@ typedef V U [[aligned(1)]];
 '''
 
 
-def compile_vectors(source, frame=False):
+def compile_vectors(source, frame=False, level='-O2'):
     Path('unit.x').write_text(types + source)
-    flags = ['-mprofile=n64-rsp', '-O2', '-fcheck-machine-writes']
+    flags = ['-mprofile=n64-rsp', level, '-fcheck-machine-writes']
     if not frame:
         flags += ['-Wframe-larger-than=0', '-Werror']
     run(cc, *flags, '-S', 'unit.x', '-o', 'unit.s')
@@ -201,6 +201,27 @@ global void gather(in i16 *p, in i16 *q, in V *dst) {
 }
 ''')
 assert asm.count('\tldv\t') == 4 and '\tvor\t' not in asm, asm
+
+# A callee stores whole vectors through the address of its result, also where
+# scalars that outlive the call lie in front of that object.
+asm = compile_vectors('''
+typedef struct Row { V r[3]; u32 n; } Row;
+[[noinline]] static Row turn(Row q) {
+    Row r;
+    r.r[0] = q.r[1];
+    r.r[1] = q.r[2];
+    r.r[2] = q.r[0];
+    r.n = q.n + 1;
+    return r;
+}
+global u32 keep(Row *p, u32 n, u32 *k) {
+    u32 a = k[0], b = k[1], c = k[2], d = k[3], e = k[4], f = k[5], g = k[6], h = k[7], i = k[8];
+    *p = turn(*p);
+    return a ^ b * c ^ d * e ^ f * g ^ h * i ^ n;
+}
+''', True, '-O1')
+homes = [int(at) for at in re.findall(r'\taddiu\t\$a\d,\$sp,(\d+)\n', asm)]
+assert homes and not any(at % 16 for at in homes), (homes, asm)
 
 asm = compile_vectors('''
 global V broadcast(in i16 x) { return (V)x; }

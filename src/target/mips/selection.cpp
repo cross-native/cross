@@ -608,6 +608,12 @@ void MachineLowerer::create_stack_slots(const mir::ManagedFunction& source) {
         current_.stack_slots.push_back(std::move(save));
     }
 
+    // A callee that gets the address of a record trusts its type's alignment.
+    std::vector<unsigned> alignments(current_.virtual_registers.size());
+    for (const auto& value : source.values)
+        if (const auto id = value_registers_[value.id.value]; id && memory_value(value.type))
+            alignments[id->value] = static_cast<unsigned>(
+                hir::natural_alignment(hir_, value.type, layout).value_or(1));
     for (std::size_t index = 0;
          index < current_.virtual_registers.size(); ++index) {
         const auto mode = current_.virtual_registers[index];
@@ -626,6 +632,7 @@ void MachineLowerer::create_stack_slots(const mir::ManagedFunction& source) {
                      : mode.bits > 32 ? 8U
                                       : 4U;
         spill.alignment = quad ? 16U : spill.size >= 8 ? 8U : 4U;
+        if (aggregate) spill.alignment = std::max(spill.alignment, alignments[index]);
         spill.location = source.location;
         spill.name = "$v" + std::to_string(index);
         spill.spill_for = machine::VirtualRegisterId{
