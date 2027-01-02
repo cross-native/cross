@@ -65,7 +65,7 @@ for name, reference, body in [
     ('constant', None, 'q[0]=(V)0; q[1]=(V)123; q[2]=v[0]*v[1]+v[0][3];'),
     ('gather', None, 'i16 *s=(i16 *)256; a=(V){s[0],s[1],s[2],s[3],s[6],s[7],s[9],s[15]}; q[0]=a;'),
     ('load', (7, 8, 1, 0, 0), 'd[0] = p[0]+p[1];'),
-    ('move', (10, 16, 3, 3, 0), 'a = v[0]; $::_mtc2(p[0],a,4); $::_mfc2(x,a,4); d[1] = x+1;'),
+    ('move', (10, 14, 2, 2, 0), 'a = v[0]; $::_mtc2(p[0],a,4); $::_mfc2(x,a,4); d[1] = x+1;'),
     ('partial', (6, 8, 0, 2, 0), '$::_lsv(a,0,v[0]); $::_lsv(a,2,v[1]); $::_ssv(a,2,q[0]);'),
     ('carry', (8, 13, 0, 6, 0), 'a = v[0]; b = v[1]; $::_vaddc(c,a,b,0); $::_vadd(c,a,b,0); q[1] = c;'),
     ('compare', (11, 14, 2, 2, 0),
@@ -95,11 +95,13 @@ global void run() {
             check(source, None, flag)
 
 
-# With both schedulers disabled the fourth load targets v8 just
-# before VMOV. The pair decoder sees v8 for lane zero. It skips the
-# pair but has no effect on the readiness of the actual input v6.
+# With both schedulers disabled the fourth load stands just before VMOV.
+# The pair decoder takes the lane for a register from v8 on. Where that is
+# the load's, it skips the pair, but the actual input is as ready as ever.
 selector = Path('selector.x')
-for lane, vector_wait in [(0, 4), (1, 5)]:
+unscheduled = ('-fno-schedule-insns', '-fno-schedule-insns2')
+met = 0
+for lane in range(8):
     selector.write_text('''
 typedef i16 V [[ext_vector_type(8)]];
 global void run() {
@@ -112,4 +114,8 @@ global void run() {
     $::_break();
 }
 '''.replace('LANE', str(lane)))
-    check(selector, (11, 15, 0, vector_wait, 0), '-fno-schedule-insns', '-fno-schedule-insns2')
+    listing = run(cc, *flags, *unscheduled, '-S', selector, '-o', '-')
+    loaded = int(re.findall(r'\tlqv\t\$v(\d+)', listing[:listing.index('\tvmov\t')])[-1])
+    met += loaded == lane + 8
+    check(selector, (11, 15, 0, 4 if loaded == lane + 8 else 5, 0), *unscheduled)
+assert met == 1

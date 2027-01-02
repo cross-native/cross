@@ -28,6 +28,30 @@ inline std::optional<unsigned> rsp_resource(const InstructionEntry& form,
     return index;
 }
 
+// The low accumulator among the units of rsp_resource.
+constexpr unsigned rsp_low = 1U << 2;
+
+// A vector of zeros from VXOR, which writes the low accumulator, or from
+// eight transfers where a sum needs that.
+inline bool zero_vector(const machine::Instruction& word) {
+    return decode_opcode(word.opcode) == Opcode::RspSplat && !word.may_load &&
+        word.uses.front().kind == machine::RegisterKind::Physical && !word.uses.front().id;
+}
+
+// The clocks of a zero vector or of a copy inside a sum: each lane passes
+// through one scalar register, whose load a copy waits for.
+inline unsigned lane_transfers(const machine::Instruction& word) {
+    return zero_vector(word) ? 8 : 32;
+}
+
+// Whether an operation that writes the carry and the "not equal" flags of
+// the RSP (VCO) always leaves them clear.
+inline bool clears_carry(const InstructionEntry& form) {
+    const auto op = form.assembly_mnemonic;
+    return std::ranges::find(form.implicit_writes, "vco") != form.implicit_writes.end() &&
+        op != "vaddc" && op != "vsubc" && op != "vch" && op != "ctc2";
+}
+
 machine::Operand register_operand(machine::Register value);
 
 machine::Operand immediate_operand(std::uint64_t low, std::uint64_t high,

@@ -17,6 +17,7 @@
 #include "target/mips/access_order.hpp"
 #include "target/mips/conversions.hpp"
 #include "target/mips/function_plan.hpp"
+#include "target/mips/issue.hpp"
 #include "target/mips/lowering_jobs.hpp"
 #include "target/mips/machine_description.hpp"
 
@@ -576,6 +577,10 @@ private:
 
     bool scheduling_barrier(const machine::Instruction& instruction) const;
 
+    std::pair<unsigned, unsigned> implicit_units(const machine::Instruction& instruction) const;
+
+    ValueIssue issue_facts(const machine::Instruction& instruction) const;
+
     static bool fixed_operation(Opcode opcode);
 
     unsigned estimated_latency(const machine::Instruction& instruction,
@@ -633,6 +638,10 @@ private:
         std::vector<std::uint32_t> read_after;
         // The region's definitions that update a loop PHI, with each PHI.
         std::unordered_multimap<std::uint32_t, std::uint32_t> phi_updates;
+        // The accumulator parts and flags of the RSP that code after it reads.
+        unsigned units_after{};
+        // In a loop of one block, what each PHI takes from the pass before.
+        std::unordered_map<std::uint32_t, std::uint32_t> carried;
     };
 
     static std::vector<std::uint64_t> block_weights(
@@ -662,6 +671,13 @@ private:
     static void bind_adjacent_conditions(machine::Function& function,
                                          const std::vector<std::size_t>& released);
 
+    std::vector<ValueIssue> allocated_issue(const machine::Function& function, std::span<const machine::Instruction> code,
+                                            const std::vector<bool>& silent) const;
+    std::uint64_t pair_clocks(const machine::Function& function) const;
+    unsigned units_needed(const std::vector<unsigned>& entry, const machine::Block& block, std::size_t from) const;
+    std::vector<unsigned> units_on_entry(const machine::Function& function) const;
+    static bool place_loop_steps(machine::Function& function);
+    bool place_vector_copies(machine::Function& function) const;
     bool form_hilo_reductions(machine::Function& function) const;
 
     bool schedule_instructions(machine::Function& function);
@@ -960,6 +976,8 @@ private:
     // schedules save, weighted by how often their blocks run.
     std::uint64_t region_weight_{1};
     std::uint64_t latency_gain_{};
+    // The registers of each bank that the RSP's schedule leaves to the allocator.
+    std::size_t spared_colors_{};
     std::unordered_map<std::uint32_t, machine::PhysicalRegisterId>
         hard_slots_;
     // The home of the hidden pointer to the function's result object.

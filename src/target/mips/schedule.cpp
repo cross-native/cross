@@ -28,9 +28,11 @@
 #include <initializer_list>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <ranges>
 #include <span>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -277,6 +279,8 @@ bool MachineLowerer::scheduling_barrier(const machine::Instruction& instruction)
     // registry instruction forms, keeps its order with loads and other
     // such operations through dependencies instead.
     if (ordered_stores_ && ordered_store(instruction)) return false;
+    if (instruction.kind == machine::InstructionKind::ImplicitDef && latency_schedules_ && !naked_ &&
+        subtarget_.has_feature(Feature::Rsp) && instruction.defs.front().kind == machine::RegisterKind::Virtual) return false;
     if (instruction.opcode == Opcode::RspSplat && instruction.operands.empty() &&
         latency_schedules_ && !naked_ && pair_schedule(subtarget_) &&
         instruction.uses.front().kind == machine::RegisterKind::Physical && !instruction.uses.front().id &&
@@ -662,58 +666,198 @@ bool MachineLowerer::faultless_load(const machine::Instruction& value) const {
 
 namespace {
 
-// The same pipe clock as the final pass, with SSA producers in place
-// of physical registers. A tied partial write orders with the preserved
-// input, but only its explicit sources have to be ready.
-struct ValueIssue {
-    IssueClass kind{IssueClass::Alu};
-    unsigned latency{}, interval{}, reads{}, writes{}, repeats{1};
-    bool load{}, store{}, copy{};
-    std::vector<std::size_t> inputs;
-};
-
-class ValueClock {
+// The accumulator and the flags hold one value at a time. Where a value is
+// read, no other writer may stand between its writer and its last reader;
+// a result that nothing reads goes wherever no such value lives. Most sums
+// clear the carry, each as the one before: those share one value.
+class ImplicitValues {
 public:
-    ValueClock(const Subtarget& cpu, std::span<const ValueIssue> ops)
-        : pipes_(cpu), ops_(ops), ready_(ops.size()), last_(ops.size()) {}
-
-    IssueTime start(std::size_t i) const {
-        const auto& op = ops_[i];
-        if (op.copy) return {pipes_.cycle()};
-        unsigned ready = 0;
-        for (auto input : op.inputs) ready = std::max(ready, ready_[input]);
-        const bool conflict = last_ < ops_.size() &&
-            ((ops_[last_].writes & (op.reads | op.writes)) || std::ranges::find(op.inputs, last_) != op.inputs.end());
-        return pipes_.start(op.kind, ready, conflict, op.store);
+    // `after` holds what the code behind the region reads.
+    ImplicitValues(std::span<const ValueIssue> ops, unsigned after) : ops_(ops), held_(ops.size()), made_(ops.size()) {
+        std::vector<std::pair<std::size_t, std::size_t>> copies;
+        for (unsigned unit = 0; unit < rsp_resources.size(); ++unit) {
+            const auto bit = 1U << unit;
+            auto current = add(unit, {});
+            bool clear = false;
+            for (std::size_t i = 0; i < ops.size(); ++i) {
+                const bool clears = ops[i].clears & bit;
+                if ((ops[i].reads & bit) || (clear && clears)) {
+                    values_[current].readers.push_back(i);
+                    held_[i].push_back(current);
+                }
+                if (ops[i].spoils & bit) copies.emplace_back(i, current);
+                if (!(ops[i].writes & bit) || (clear && clears)) continue;
+                clear = clears;
+                current = add(unit, i);
+                made_[i].push_back(current);
+            }
+            values_[current].outlives = after & bit;
+        }
+        // A copy between two readers of a value keeps it at its own cost.
+        for (const auto [i, current] : copies) {
+            const auto& value = values_[current];
+            if (!value.outlives && std::ranges::none_of(value.readers, [i](auto reader) { return reader > i; }))
+                made_[i].push_back(add(value.unit, i));
+            else kept_.push_back(i);
+        }
     }
 
-    void issue(std::size_t i) {
-        const auto& op = ops_[i];
-        if (op.copy) {
-            for (auto input : op.inputs) ready_[i] = std::max(ready_[i], ready_[input]);
-            return;
+    // The copies that must keep what a unit holds.
+    const std::vector<std::size_t>& kept() const { return kept_; }
+
+    // Adds the order that these values impose whatever the schedule.
+    template <typename Edge>
+    void order(std::vector<std::vector<std::size_t>>& successors, Edge edge) const {
+        for (const auto& value : values_) for (const auto reader : value.readers) {
+            if (value.writer) edge(*value.writer, reader);
+            // Of the readers the one that writes the next value comes last.
+            if (std::ranges::any_of(made_[reader], [&](auto v) { return values_[v].unit == value.unit; }))
+                for (const auto other : value.readers) if (other != reader) edge(other, reader);
         }
-        auto time = start(i);
-        if (time.paired) ready_[last_] += time.at + 1 - pipes_.cycle();
-        pipes_.issue(op.kind, time, op.interval, op.load, op.store);
-        for (unsigned n = 1; n < op.repeats; ++n) {
-            time = pipes_.start(op.kind, 0, true, op.store);
-            pipes_.issue(op.kind, time, op.interval, op.load, op.store);
+        // Another writer in front of a value whose reader needs its result,
+        // or behind one that it needs, must not wait for the other's end.
+        for (bool changed = true; changed;) {
+            changed = false;
+            const auto reach = closure(successors);
+            const auto precede = [&](std::size_t a, std::size_t b) {
+                if (a == b || reach[a][b]) return;
+                edge(a, b);
+                changed = true;
+            };
+            for (const auto& value : values_) {
+                if (!value.writer || (value.readers.empty() && !value.outlives)) continue;
+                for (const auto& other : values_) {
+                    if (other.unit != value.unit || !other.writer || other.writer == value.writer) continue;
+                    const auto x = *other.writer, w = *value.writer;
+                    if (x < w) {
+                        if (value.outlives || std::ranges::any_of(value.readers, [&](auto r) { return reach[x][r]; }))
+                            precede(x, w);
+                    } else if (reach[w][x] || std::ranges::any_of(value.readers, [&](auto r) { return reach[r][x]; })) {
+                        for (const auto r : value.readers) precede(r, x);
+                    }
+                }
+            }
         }
-        ready_[i] = time.at + op.latency;
-        last_ = i;
     }
 
-    unsigned cycle() const { return pipes_.cycle(); }
+    // The sums that pass through the accumulator: what each operation of one
+    // adds to the clock of the first. None starts before all that it reads
+    // has started, so that it does not wait with the accumulator in use.
+    struct Sum { std::size_t first{}; std::vector<std::pair<std::size_t, unsigned>> steps; };
+    std::vector<Sum> sums() const {
+        std::vector<std::size_t> first(ops_.size());
+        std::iota(first.begin(), first.end(), 0U);
+        for (std::size_t i = 0; i < ops_.size(); ++i) for (const auto v : held_[i])
+            if (values_[v].unit < 3 && values_[v].writer) first[i] = std::min(first[i], first[*values_[v].writer]);
+        std::map<std::size_t, Sum> result;
+        std::vector<unsigned> at(ops_.size());
+        for (std::size_t i = 0; i < ops_.size(); ++i) {
+            if (first[i] == i) continue;
+            for (const auto v : held_[i])
+                if (values_[v].unit < 3 && values_[v].writer) at[i] = std::max(at[i], at[*values_[v].writer] + 1);
+            for (const auto input : ops_[i].inputs)
+                if (first[input] == first[i]) at[i] = std::max(at[i], at[input] + ops_[input].latency);
+            auto& sum = result[first[i]];
+            sum.first = first[i];
+            sum.steps.emplace_back(i, at[i]);
+        }
+        std::vector<Sum> sums;
+        for (auto& [start, sum] : result) sums.push_back(std::move(sum));
+        return sums;
+    }
+
+    static std::vector<std::vector<bool>> closure(const std::vector<std::vector<std::size_t>>& successors) {
+        std::vector<std::vector<bool>> reach(successors.size(), std::vector<bool>(successors.size()));
+        for (std::size_t i = successors.size(); i-- > 0;) for (const auto next : successors[i]) {
+            reach[i][next] = true;
+            for (std::size_t n = 0; n < reach.size(); ++n) if (reach[next][n]) reach[i][n] = true;
+        }
+        return reach;
+    }
+
+    // What each unit holds while a schedule is built, and its reads to come.
+    struct State { std::array<std::size_t, rsp_resources.size()> value{}; std::array<std::size_t, rsp_resources.size()> left{}; };
+    State start() const {
+        State state;
+        for (std::size_t v = values_.size(); v-- > 0;) if (!values_[v].writer) hold(state, v);
+        return state;
+    }
+    bool blocked(const State& state, std::size_t i) const {
+        return std::ranges::any_of(made_[i], [&](auto v) {
+            const auto unit = values_[v].unit;
+            const bool last = std::ranges::find(held_[i], state.value[unit]) != held_[i].end();
+            return state.left[unit] > (last ? 1U : 0U);
+        });
+    }
+    void issue(State& state, std::size_t i) const {
+        for (const auto v : held_[i]) --state.left[values_[v].unit];
+        for (const auto v : made_[i]) hold(state, v);
+    }
 
 private:
-    PairIssue pipes_;
+    struct Value { unsigned unit{}; std::optional<std::size_t> writer; std::vector<std::size_t> readers; bool outlives{}; };
+
+    std::size_t add(unsigned unit, std::optional<std::size_t> writer) {
+        values_.push_back({unit, writer, {}, false});
+        return values_.size() - 1;
+    }
+    void hold(State& state, std::size_t v) const {
+        state.value[values_[v].unit] = v;
+        state.left[values_[v].unit] = values_[v].readers.size();
+    }
+
     std::span<const ValueIssue> ops_;
-    std::vector<unsigned> ready_;
-    std::size_t last_;
+    std::vector<Value> values_;
+    std::vector<std::vector<std::size_t>> held_, made_;
+    std::vector<std::size_t> kept_;
 };
 
 } // namespace
+
+// The accumulator parts and flags that an operation reads and writes.
+std::pair<unsigned, unsigned> MachineLowerer::implicit_units(const machine::Instruction& word) const {
+    if (word.opcode != Opcode::Machine) return {};
+    const auto& form = subtarget_.target().instructions.at(
+        std::get<machine::ImmediateOperand>(word.operands.front()).value);
+    const auto mask = [&](const auto& names) {
+        unsigned bits = 0;
+        for (const auto name : names) if (auto unit = rsp_resource(form, word, name)) bits |= 1U << *unit;
+        return bits;
+    };
+    return {mask(form.implicit_reads), mask(form.implicit_writes)};
+}
+
+// What the clock of two pipes needs to know of an operation, but its inputs.
+ValueIssue MachineLowerer::issue_facts(const machine::Instruction& word) const {
+    ValueIssue op;
+    op.latency = estimated_latency(word);
+    op.interval = estimated_issue(word);
+    op.copy = word.kind == machine::InstructionKind::Copy || word.kind == machine::InstructionKind::ImplicitDef ||
+        word.opcode == Opcode::Reinterpret;
+    op.load = word.may_load;
+    op.store = word.may_store;
+    if (op.load || op.store) op.kind = IssueClass::Memory;
+    if (word.opcode == Opcode::Machine) {
+        const auto& form = subtarget_.target().instructions.at(
+            std::get<machine::ImmediateOperand>(word.operands.front()).value);
+        if (!op.load && !op.store)
+            op.kind = form.assembly_mnemonic.starts_with('v') ? IssueClass::Cop2 : IssueClass::Move2;
+    } else if (zero_vector(word)) {
+        op.kind = IssueClass::Cop2;
+        op.spoils = rsp_low;
+    } else if (word.opcode == Opcode::RspSplat && !op.load) {
+        op.kind = IssueClass::Move2;
+        op.repeats = 8;
+    } else if (word.opcode == Opcode::RspInsert || word.opcode == Opcode::RspExtract) {
+        op.kind = IssueClass::Move2;
+    }
+    std::tie(op.reads, op.writes) = implicit_units(word);
+    if (word.opcode == Opcode::Machine && clears_carry(subtarget_.target().instructions.at(
+            std::get<machine::ImmediateOperand>(word.operands.front()).value))) op.clears = 1U << 3;
+    if (op.kind == IssueClass::Move2 && PairIssue(subtarget_).cost(IssueClass::MoveAccess))
+        op.load = op.store = true;
+    return op;
+}
 
 bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instructions,
                      std::size_t begin, std::size_t end,
@@ -740,7 +884,6 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
     const bool pairs = latency_schedules_ && !naked_ && subtarget_.has_feature(Feature::Rsp) &&
         pair_schedule(subtarget_);
     std::vector<ValueIssue> issue_ops;
-    std::array<std::optional<std::size_t>, rsp_resources.size()> last_access{};
     if (pairs) issue_ops.resize(count);
     // The region's virtual registers by dense number, so that what the
     // schedules track per value costs the region's size rather than the
@@ -779,6 +922,9 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
     std::vector<std::size_t> indegree(count);
     std::vector<std::size_t> remaining_uses(ids.size());
     std::vector<bool> region_use(ids.size());
+    std::vector<std::vector<std::size_t>> readers(ids.size());
+    if (pairs) for (std::size_t index = 0; index < count; ++index)
+        for (const auto value : reads[index]) readers[value].push_back(index);
     AccessOrder accesses{
         std::span<const machine::Instruction>(instructions.data() + begin,
                                               count),
@@ -803,56 +949,51 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
         });
         if (pairs) {
             const auto& word = instructions[begin + index];
-            auto& op = issue_ops[index];
-            op.latency = estimated_latency(word);
-            op.interval = estimated_issue(word);
-            op.copy = word.kind == machine::InstructionKind::Copy;
-            op.load = word.may_load;
-            op.store = word.may_store;
-            if (op.load || op.store) op.kind = IssueClass::Memory;
-            if (word.opcode == Opcode::Machine) {
-                const auto& form = subtarget_.target().instructions.at(
-                    std::get<machine::ImmediateOperand>(word.operands.front()).value);
-                if (!op.load && !op.store)
-                    op.kind = form.assembly_mnemonic.starts_with('v') ? IssueClass::Cop2 : IssueClass::Move2;
-                const auto mask = [&](const auto& names) {
-                    unsigned bits = 0;
-                    for (const auto name : names)
-                        if (auto unit = rsp_resource(form, word, name)) bits |= 1U << *unit;
-                    return bits;
-                };
-                op.reads = mask(form.implicit_reads);
-                op.writes = mask(form.implicit_writes);
-            } else if (word.opcode == Opcode::RspSplat && !op.load) {
-                if (word.uses.front().kind == machine::RegisterKind::Physical && !word.uses.front().id) {
+            auto& op = issue_ops[index] = issue_facts(word);
+            // A vector whose source lives on needs the copy. Otherwise it
+            // stays in its register, if all that read it come first.
+            if (word.kind == machine::InstructionKind::Copy && word.defs.front().mode.bits == 128 && !reads[index].empty()) {
+                const auto source = reads[index].front();
+                if (readers[source].back() > index ||
+                    std::ranges::find(context.read_after, ids[source]) != context.read_after.end()) {
+                    op.copy = false;
                     op.kind = IssueClass::Cop2;
-                    op.writes = 1U << 2; // VXOR writes ACC_LO.
+                    op.latency = subtarget_.latency(*find_instruction_cost(subtarget_.target(), "vor"));
+                    op.spoils = rsp_low;
                 } else {
-                    op.kind = IssueClass::Move2;
-                    op.repeats = 8;
+                    for (const auto reader : readers[source]) if (reader < index) dependencies.insert(reader);
                 }
-            } else if (word.opcode == Opcode::RspInsert || word.opcode == Opcode::RspExtract) {
-                op.kind = IssueClass::Move2;
             }
-            for (unsigned i = 0; i < last_access.size(); ++i) {
-                if (!((op.reads | op.writes) & (1U << i))) continue;
-                if (last_access[i]) dependencies.insert(*last_access[i]);
-                last_access[i] = index;
-            }
-            if (op.kind == IssueClass::Move2 && PairIssue(subtarget_).cost(IssueClass::MoveAccess))
-                op.load = op.store = true;
             for (std::size_t i = 0; i < word.uses.size(); ++i) {
                 const auto use = word.uses[i];
                 if (use.kind != machine::RegisterKind::Virtual || (word.opcode == Opcode::RspInsert && !i) ||
                     std::ranges::any_of(word.ties, [&](auto tie) { return tie.use == i; })) continue;
                 if (const auto it = definition.find(use.id); it != definition.end())
                     op.inputs.push_back(it->second);
+                else if (const auto phi = context.carried.find(use.id); phi != context.carried.end())
+                    if (const auto update = definition.find(phi->second); update != definition.end())
+                        op.carried.push_back(update->second);
             }
         }
         indegree[index] = dependencies.size();
         for (const auto dependency : dependencies) {
             successors[dependency].push_back(index);
         }
+    }
+    std::optional<ImplicitValues> implicit;
+    std::vector<bool> continues(count);
+    const auto add_edge = [](auto& to, auto& before, std::size_t from, std::size_t node) {
+        if (std::ranges::find(to[from], node) != to[from].end()) return;
+        to[from].push_back(node);
+        ++before[node];
+    };
+    if (pairs) {
+        implicit.emplace(issue_ops, context.units_after);
+        for (const auto i : implicit->kept()) {
+            issue_ops[i].kind = IssueClass::Move2;
+            issue_ops[i].repeats = lane_transfers(instructions[begin + i]);
+        }
+        implicit->order(successors, [&](std::size_t from, std::size_t to) { add_edge(successors, indegree, from, to); });
     }
     // A value that code after this region reads remains live when the
     // local schedule ends. Account for one sentinel use so pressure
@@ -1075,7 +1216,7 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
     // no use of a result can issue before its definition.
     std::vector<std::size_t> group;
     std::size_t groups{};
-    if (count >= 64) {
+    if (count >= 64 && !pairs) {
         struct Key {
             Opcode opcode;
             bool hilo;
@@ -1094,12 +1235,56 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
         groups = names.size();
     }
     const auto ready_indegree = indegree;
+    // A sum through the accumulator may also wait until all that it reads
+    // is on its way, and start as late as that arrives. `awaited` holds
+    // what the later operations of a first one read, and when.
+    auto gathered = successors;
+    auto gathered_indegree = indegree;
+    std::vector<std::vector<std::pair<std::size_t, unsigned>>> awaited(pairs ? count : 0);
+    if (pairs) {
+        const auto reach = ImplicitValues::closure(successors);
+        for (const auto& [first, steps] : implicit->sums()) for (const auto& [step, at] : steps) {
+            continues[step] = true;
+            for (std::size_t from = 0; from < count; ++from)
+                if (from != first && !reach[first][from] && std::ranges::find(successors[from], step) != successors[from].end())
+                    add_edge(gathered, gathered_indegree, from, first);
+            for (const auto input : issue_ops[step].inputs)
+                if (input != first && !reach[first][input]) awaited[first].emplace_back(input, at);
+        }
+    }
     const auto ready_uses = remaining_uses;
-    // `peaks`, when given, replaces the schedulable peaks per bank.
+    // How long before the end each operation starts at the latest when two
+    // pipes are filled from there in the reverse order of a plan. Unlike the
+    // longest path this counts the work that waits for the same pipe.
+    const auto late_starts = [&](const std::vector<std::size_t>& plan) {
+        std::vector<unsigned> height(count);
+        std::array<std::vector<bool>, 2> busy;
+        for (auto it = plan.rbegin(); it != plan.rend(); ++it) {
+            const auto& op = issue_ops[*it];
+            unsigned at = 0;
+            for (const auto next : successors[*it]) {
+                const bool reads = std::ranges::find(issue_ops[next].inputs, *it) != issue_ops[next].inputs.end();
+                at = std::max(at, height[next] + (op.copy ? 0U : reads ? op.latency : 1U));
+            }
+            if (!op.copy) {
+                auto& pipe = busy[op.kind == IssueClass::Cop2];
+                while (at < pipe.size() && pipe[at]) ++at;
+                if (pipe.size() <= at) pipe.resize(at + 1);
+                pipe[at] = true;
+            }
+            height[*it] = at;
+        }
+        return height;
+    };
+    auto height = critical_height;
+    // `peaks`, when given, replaces the schedulable peaks per bank. A `trial`
+    // shakes the priorities a little; its odd ones gather sums.
     const auto greedy = [&](bool latency, bool avoid_waits,
-                            const std::array<unsigned, 4>* peaks = nullptr)
+                            const std::array<unsigned, 4>* peaks = nullptr, unsigned trial = 0, unsigned reserved = 0)
         -> std::optional<std::vector<std::size_t>> {
-        auto pending = ready_indegree;
+        const bool gathers = pairs && trial % 2;
+        const auto& followers = gathers ? gathered : successors;
+        auto pending = gathers ? gathered_indegree : ready_indegree;
         auto uses_left = ready_uses;
         std::vector<bool> emitted(count);
         // Ties are broken by the original index, independently of
@@ -1107,7 +1292,7 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
         std::vector<std::size_t> ready;
         const bool by_pressure = compact && !latency;
         const auto priority = [&](std::size_t index) {
-            return static_cast<int>(critical_height[index]) * (by_pressure ? 1 : 2) +
+            return static_cast<int>(height[index]) * (by_pressure ? 1 : 2) +
                 (prefer_early[index] ? (by_pressure ? 1 : 4) : 0);
         };
         const auto lower = [&](std::size_t a, std::size_t b) {
@@ -1179,7 +1364,12 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
         // ready and prefers ready work that does not wait for one.
         std::vector<unsigned> ready_at(count);
         std::optional<ValueClock> clock;
-        if (pairs) clock.emplace(subtarget_, issue_ops);
+        ImplicitValues::State held;
+        if (pairs) {
+            clock.emplace(subtarget_, issue_ops);
+            held = implicit->start();
+        }
+        std::vector<std::size_t> open;
         unsigned cycle{};
         const auto wait = [&](std::size_t index) {
             unsigned start = cycle;
@@ -1196,19 +1386,24 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
             return start - cycle;
         };
         while (order.size() != count) {
+            if (pairs) {
+                open.clear();
+                std::ranges::copy_if(ready, std::back_inserter(open), [&](auto i) { return !implicit->blocked(held, i); });
+            }
+            const auto& candidates = pairs ? open : ready;
             std::optional<std::size_t> best;
             int best_score = std::numeric_limits<int>::min();
             unsigned earliest{};
             const bool ready_without_wait = avoid_waits &&
-                std::ranges::any_of(ready, [&](auto index) { return wait(index) == 0; });
+                std::ranges::any_of(candidates, [&](auto index) { return wait(index) == 0; });
             const bool ready_independent_of_transfer = delayed_result &&
-                !std::ranges::all_of(ready, reads_delayed_result);
+                !std::ranges::all_of(candidates, reads_delayed_result);
             const bool ready_non_hilo_writer = hilo_write_gap &&
-                !std::ranges::all_of(ready, starts_hilo_operation);
+                !std::ranges::all_of(candidates, starts_hilo_operation);
             const bool ready_non_hilo_read = hilo_result_gap &&
-                !std::ranges::all_of(ready, reads_split_hilo);
+                !std::ranges::all_of(candidates, reads_split_hilo);
             const bool ready_non_multiply = separate_multiplies && after_multiply &&
-                std::ranges::any_of(ready, [&](auto index) { return opcode_at(index) != Opcode::Fmul; });
+                std::ranges::any_of(candidates, [&](auto index) { return opcode_at(index) != Opcode::Fmul; });
             const auto floating_bank = static_cast<std::size_t>(
                 machine::VirtualRegisterClass::Floating);
             const auto integer_bank = static_cast<std::size_t>(
@@ -1219,12 +1414,12 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
             const auto floating_limit = std::max(
                 peaks ? (*peaks)[floating_bank] : schedulable_fpr_peak,
                 scheduled_live_counts[floating_bank]);
-            const bool ready_within_pressure_budget = std::ranges::any_of(ready, [&](auto index) {
+            const bool ready_within_pressure_budget = std::ranges::any_of(candidates, [&](auto index) {
                 const auto projected = projected_pressure(index);
                 return projected[integer_bank] <= integer_limit &&
                        projected[floating_bank] <= floating_limit;
             });
-            for (const auto index : ready) {
+            for (const auto index : candidates) {
                 const auto& candidate = instructions[begin + index];
                 int pressure_delta{};
                 for (const auto value : writes[index]) {
@@ -1270,17 +1465,34 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
                 }
                 unsigned at = 0;
                 if (clock) {
-                    at = clock->start(index).at;
+                    const auto time = clock->start(index);
+                    at = time.at;
+                    if (gathers) for (const auto [input, later] : awaited[index])
+                        at = std::max(at, clock->ready(input) - std::min(clock->ready(input), later));
+                    // A partner that is not ready holds up the word before it.
+                    at = 2 * at + (time.paired && at >= clock->cycle());
                     score = priority(index) + (latency ? 0 : pressure_delta);
+                    // Some steps of pointers and counters wait for such a place.
+                    if ((reserved >> index % 16 & 1) && issue_ops[index].kind == IssueClass::Alu &&
+                        !issue_ops[index].copy && successors[index].empty()) {
+                        at = std::max(at, 2 * clock->cycle());
+                        score -= 10000;
+                    }
+                    if (trial > 1)
+                        score += static_cast<int>((static_cast<unsigned>(index) * 2654435761U ^ trial / 2 * 2246822519U) * 3266489917U >> 28);
+                    if (continues[index]) score += 10000;
                 } else if (ready_without_wait) {
                     score -= 1000 * static_cast<int>(wait(index));
                 }
                 const auto projected = projected_pressure(index);
-                if (ready_within_pressure_budget &&
-                    (projected[integer_bank] > integer_limit ||
-                     projected[floating_bank] > floating_limit)) {
+                const bool exceeds = projected[integer_bank] > integer_limit || projected[floating_bank] > floating_limit;
+                if (ready_within_pressure_budget && exceeds) {
                     if (clock) continue;
                     score -= 10000;
+                } else if (clock && exceeds) {
+                    // Nothing fits: end values first.
+                    score += 1000 * pressure_delta;
+                    at = 0;
                 }
                 const auto opcode = decode_opcode(candidate.opcode);
                 if (opcode == Opcode::Constant ||
@@ -1301,7 +1513,10 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
             // A missing ready node means a malformed dependence graph; keep
             // the original order and let the verifier diagnose the function.
             if (!best) return std::nullopt;
-            if (clock) clock->issue(*best);
+            if (clock) {
+                clock->issue(*best);
+                implicit->issue(held, *best);
+            }
             const auto start = cycle + wait(*best);
             ready_at[*best] =
                 start + latency_of(*best);
@@ -1362,7 +1577,7 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
                 queue.pop_back();
                 if (!queue.empty()) ready.push_back(queue.front());
             }
-            for (const auto successor : successors[*best])
+            for (const auto successor : followers[*best])
                 if (--pending[successor] == 0) admit(successor);
         }
         return order;
@@ -1424,7 +1639,11 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
         if (pairs) {
             ValueClock clock(subtarget_, issue_ops);
             for (auto i : plan) clock.issue(i);
-            return clock.cycle();
+            if (context.carried.empty()) return clock.cycle();
+            const auto pass = clock.cycle();
+            clock.repeat();
+            for (auto i : plan) clock.issue(i);
+            return clock.cycle() - pass;
         }
         std::vector<unsigned> ready(count);
         unsigned next_issue{};
@@ -1601,46 +1820,97 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
             const auto available = room > through ? room - through : 0U;
             fitting[bank] = pairs && bank < 2 ? available : std::max(original_pressure.peak[bank], available);
         }
-        // The last candidate keeps to those peaks where it can.
-        using Candidate = std::pair<bool, const std::array<unsigned, 4>*>;
-        for (const auto& [light, peaks] : std::array<Candidate, 3>{
-                 {{true, nullptr}, {false, nullptr}, {false, &fitting}}}) {
-            if (pairs && peaks) continue;
-            const auto alternative = greedy(light, true, pairs ? &fitting : peaks);
-            if (!alternative || *alternative == original) continue;
-            const auto peak = measure_pressure(*alternative).peak;
-            bool fits = true;
-            unsigned added{};
-            for (std::size_t bank = 0; bank < peak.size(); ++bank) {
-                if (peak[bank] > original_pressure.peak[bank]) {
-                    added += peak[bank] - original_pressure.peak[bank];
-                }
-                fits = fits && peak[bank] <= fitting[bank];
+        // The last candidate keeps to those peaks where it can. For two
+        // pipes, tighter limits on the way and shaken priorities count too.
+        struct Candidate { bool light; const std::array<unsigned, 4>* peaks; unsigned trial; };
+        std::vector<Candidate> candidates{{true, nullptr, 0}, {false, nullptr, 0}, {false, &fitting, 0}};
+        std::array<std::array<unsigned, 4>, 5> limits{};
+        if (pairs) {
+            candidates.clear();
+            const auto trials = std::clamp<std::size_t>((region_weight_ > 1 ? 400'000U : 50'000U) / (count * count), 2, 16);
+            for (unsigned tighter = 0; tighter < limits.size(); ++tighter) {
+                limits[tighter] = fitting;
+                for (auto& limit : limits[tighter]) limit -= std::min(limit, 2 * tighter);
+                for (unsigned trial = 0; trial < trials; ++trial)
+                    for (const bool light : {true, false}) candidates.push_back({light, &limits[tighter], trial});
             }
-            const auto cycles = estimated_cycles(*alternative);
-            bool shortens_operand_wait = false;
-            if (loaded_hilo_operand) {
-                const auto waits = load_waits(*alternative);
-                bool adds_wait = false;
-                for (std::size_t index = 0; index < count; ++index) {
-                    adds_wait = adds_wait || waits[index] > kept_waits[index];
-                    shortens_operand_wait = shortens_operand_wait ||
-                        (waits[index] < kept_waits[index] &&
-                         split_hilo_start(opcode_at(index)));
+        }
+        for (unsigned round = 0; round < (pairs ? 6U : 1U); ++round) {
+            if (round) height = late_starts(best ? *best : original);
+            for (const auto& [light, peaks, trial] : candidates) {
+                const auto alternative = greedy(light, true, peaks, trial);
+                if (!alternative || *alternative == original) continue;
+                const auto peak = measure_pressure(*alternative).peak;
+                bool fits = true;
+                unsigned added{};
+                for (std::size_t bank = 0; bank < peak.size(); ++bank) {
+                    if (peak[bank] > original_pressure.peak[bank]) {
+                        added += peak[bank] - original_pressure.peak[bank];
+                    }
+                    fits = fits && peak[bank] <= fitting[bank];
                 }
-                if (adds_wait) continue;
+                const auto cycles = estimated_cycles(*alternative);
+                bool shortens_operand_wait = false;
+                if (loaded_hilo_operand) {
+                    const auto waits = load_waits(*alternative);
+                    bool adds_wait = false;
+                    for (std::size_t index = 0; index < count; ++index) {
+                        adds_wait = adds_wait || waits[index] > kept_waits[index];
+                        shortens_operand_wait = shortens_operand_wait ||
+                            (waits[index] < kept_waits[index] &&
+                             split_hilo_start(opcode_at(index)));
+                    }
+                    if (adds_wait) continue;
+                }
+                const bool repaid = !pairs && added <= 1 && cycles < original_cycles &&
+                    region_weight_ * (original_cycles - cycles) >
+                        preserved_register_cycles &&
+                    (loads_before_store(*alternative) || shortens_operand_wait);
+                if ((fits || repaid) &&
+                    transfer_nops(*alternative) <= transfer_nops(original) &&
+                    hilo_stalls(*alternative) <= hilo_stalls(original) &&
+                    (cycles < best_cycles || (!best && sinks_pointer_update && cycles == best_cycles))) {
+                    best = alternative;
+                    best_cycles = cycles;
+                    best_repaid = !fits;
+                }
             }
-            const bool repaid = !pairs && added <= 1 && cycles < original_cycles &&
-                region_weight_ * (original_cycles - cycles) >
-                    preserved_register_cycles &&
-                (loads_before_store(*alternative) || shortens_operand_wait);
-            if ((fits || repaid) &&
-                transfer_nops(*alternative) <= transfer_nops(original) &&
-                hilo_stalls(*alternative) <= hilo_stalls(original) &&
-                (cycles < best_cycles || (!best && sinks_pointer_update && cycles == best_cycles))) {
-                best = alternative;
-                best_cycles = cycles;
-                best_repaid = !fits;
+        }
+        // Two pipes leave many orders that a list does not find. Move one
+        // priority at a time and keep what is no slower.
+        if (pairs && count > 3) {
+            auto current = late_starts(best ? *best : original);
+            auto reached = std::numeric_limits<unsigned>::max();
+            std::uint32_t random = 1;
+            const auto draw = [&](unsigned range) {
+                random ^= random << 13;
+                random ^= random >> 17;
+                random ^= random << 5;
+                return random % range;
+            };
+            const auto steps = std::clamp<std::size_t>(15'000'000U / (count * count), 20, 1000);
+            for (std::size_t step = 0; step < steps + steps / 2; ++step) {
+                height = current;
+                if (step) {
+                    auto& moved = height[draw(static_cast<unsigned>(count))];
+                    const auto by = draw(17);
+                    moved = by < 8 ? moved - std::min(moved, 8U - by) : moved + by - 7U;
+                }
+                const auto& peaks = limits[draw(3)];
+                const auto gathers = draw(2);
+                const auto reserved = step < steps ? 0U : draw(1U << 16);
+                const auto plan = greedy(true, true, &peaks, gathers, reserved);
+                if (!plan) continue;
+                const auto cycles = estimated_cycles(*plan);
+                if (cycles > reached) continue;
+                const auto peak = measure_pressure(*plan).peak;
+                if (peak[0] > fitting[0] || peak[1] > fitting[1]) continue;
+                reached = cycles;
+                current = height;
+                if (cycles < best_cycles) {
+                    best = plan;
+                    best_cycles = cycles;
+                }
             }
         }
         if (!best) return false;
@@ -1859,10 +2129,15 @@ void MachineLowerer::bind_adjacent_conditions(machine::Function& function,
 // more moves, in which case it keeps them in the blocks that cost
 // nothing more (allocate_schedule).
 bool MachineLowerer::schedule_instructions(machine::Function& function) {
-    if (!options_.schedule_insns) return false;
-    bool changed = false;
+    bool placed = false;
+    if (subtarget_.has_feature(Feature::Rsp) && !naked_) {
+        placed = place_loop_steps(function);
+        placed = place_vector_copies(function) || placed;
+    }
+    if (!options_.schedule_insns) return placed;
+    bool changed = placed;
     if (options_.cprop_registers && options_.optimize_for == OptimizationGoal::Speed) {
-        changed = native::share_phi_views(function, phi_instruction, [&](const auto& op) {
+        changed |= native::share_phi_views(function, phi_instruction, [&](const auto& op) {
             return allocation_constraints(function, op).same_bits &&
                 op.uses.front().mode.bits < op.defs.front().mode.bits;
         });
@@ -1873,9 +2148,13 @@ bool MachineLowerer::schedule_instructions(machine::Function& function) {
     schedule_fallback_.reset();
     ordered_stores_ = false;
     latency_schedules_ = false;
-    const auto unfused = release_condition_registers(function);
-    changed = schedule_regions(function) || changed;
-    bind_adjacent_conditions(function, unfused);
+    // The first pass knows one pipe. The order of the source is a better
+    // start for two, and the one to beat.
+    if (naked_ || !subtarget_.has_feature(Feature::Rsp) || !pair_schedule(subtarget_)) {
+        const auto unfused = release_condition_registers(function);
+        changed = schedule_regions(function) || changed;
+        bind_adjacent_conditions(function, unfused);
+    }
     if (!options_.register_allocation) return changed;
     auto fallback = function;
     // Lone scaled indices split into a shift and an add, which delay

@@ -11,6 +11,7 @@
 #include "target/mips/allocation.hpp"
 #include "target/mips/features.hpp"
 #include "target/mips/function_plan.hpp"
+#include "target/mips/issue.hpp"
 #include "target/mips/machine.hpp"
 #include "target/mips/machine_description.hpp"
 #include "target/mips/machine_lowerer.hpp"
@@ -53,6 +54,129 @@ bool MachineLowerer::latency_pass(machine::Function& function,
     latency_schedules_ = false;
     latency_blocks_.clear();
     return latency;
+}
+
+// The accumulator parts and flags that the code of a block from `from` on
+// needs, if each block needs `entry` at its start.
+unsigned MachineLowerer::units_needed(const std::vector<unsigned>& entry, const machine::Block& block,
+                                      std::size_t from) const {
+    unsigned live = 0;
+    for (const auto next : block.successors) live |= entry[next.value];
+    for (std::size_t i = block.instructions.size(); i-- > from;) {
+        const auto [reads, writes] = implicit_units(block.instructions[i]);
+        live = (live & ~writes) | reads;
+    }
+    return live;
+}
+
+std::vector<unsigned> MachineLowerer::units_on_entry(const machine::Function& function) const {
+    std::vector<unsigned> entry(function.blocks.size());
+    for (bool again = true; again;) {
+        again = false;
+        for (const auto& block : std::views::reverse(function.blocks)) {
+            const auto live = units_needed(entry, block, 0);
+            again |= live != entry[block.id.value];
+            entry[block.id.value] = live;
+        }
+    }
+    return entry;
+}
+
+// An address that an access shares with the step of its pointer is formed at
+// the access. The step moves behind the last read of the old pointer, so that
+// both can have one register.
+bool MachineLowerer::place_loop_steps(machine::Function& function) {
+    bool changed = false;
+    for (auto& block : function.blocks) {
+        auto& code = block.instructions;
+        std::unordered_map<std::uint32_t, std::uint32_t> phi_of;
+        for (const auto& phi : code) {
+            if (!phi_instruction(phi)) break;
+            for (std::size_t i = 0; i + 1 < phi.operands.size(); i += 2)
+                if (std::get<machine::BlockOperand>(phi.operands[i]).target == block.id)
+                    if (const auto* from = std::get_if<machine::RegisterOperand>(&phi.operands[i + 1]))
+                        phi_of.emplace(from->value.id, phi.defs.front().id);
+        }
+        for (std::size_t i = 0; i < code.size(); ++i) {
+            const auto& step = code[i];
+            if (step.kind != machine::InstructionKind::Target || phi_instruction(step) || step.defs.size() != 1 ||
+                step.may_load || step.may_store || step.has_side_effects || !step.clobbers.empty() ||
+                step.defs.front().kind != machine::RegisterKind::Virtual) continue;
+            const auto phi = phi_of.find(step.defs.front().id);
+            const auto reads = [&](const machine::Instruction& op, std::uint32_t id) {
+                return std::ranges::any_of(op.uses, [&](auto use) {
+                    return use.kind == machine::RegisterKind::Virtual && use.id == id;
+                });
+            };
+            if (phi == phi_of.end() || !reads(step, phi->second)) continue;
+            auto last = i;
+            for (auto at = i + 1; at < code.size() && !reads(code[at], phi->first); ++at)
+                if (reads(code[at], phi->second)) last = at;
+            if (last == i) continue;
+            const auto first = code.begin() + static_cast<std::ptrdiff_t>(i);
+            std::rotate(first, first + 1, code.begin() + static_cast<std::ptrdiff_t>(last) + 1);
+            changed = true;
+            --i;
+        }
+    }
+    return changed;
+}
+
+// Copying a vector takes one word, which writes the low accumulator, or
+// sixteen inside a sum, and a vector of zeros one or eight. They move up to
+// where the sum has not started, a copy only where its source lives on.
+bool MachineLowerer::place_vector_copies(machine::Function& function) const {
+    std::vector<unsigned> reads(function.virtual_registers.size());
+    machine::for_each_instruction(function, [&](const machine::Instruction& op) {
+        for (const auto use : op.uses) if (use.kind == machine::RegisterKind::Virtual) ++reads[use.id];
+    });
+    const auto entry = units_on_entry(function);
+    bool changed = false;
+    for (auto& block : function.blocks) {
+        auto& code = block.instructions;
+        std::vector<bool> needed(code.size());
+        auto live = units_needed(entry, block, code.size());
+        for (std::size_t i = code.size(); i-- > 0;) {
+            const auto [in, out] = implicit_units(code[i]);
+            live = (live & ~out) | in;
+            needed[i] = live & rsp_low;
+        }
+        // The first place for a copy of each value, and its reads so far.
+        std::unordered_map<std::uint32_t, std::size_t> behind;
+        std::unordered_map<std::uint32_t, unsigned> seen;
+        const auto place = [&](std::size_t i) {
+            std::size_t first = 0;
+            if (!zero_vector(code[i])) {
+                if (code[i].kind != machine::InstructionKind::Copy || code[i].defs.front().mode.bits != 128 ||
+                    code[i].uses.front().kind != machine::RegisterKind::Virtual) return i;
+                const auto source = code[i].uses.front().id;
+                if (const auto def = behind.find(source); def != behind.end()) {
+                    if (seen[source] == reads[source]) return i;
+                    first = def->second;
+                }
+            }
+            auto at = i;
+            while (at > first && needed[at] && !phi_instruction(code[at - 1]) && !scheduling_barrier(code[at - 1])) --at;
+            return needed[at] ? i : at;
+        };
+        for (std::size_t i = 0; i < code.size(); ++i) {
+            for (const auto use : code[i].uses) if (use.kind == machine::RegisterKind::Virtual) ++seen[use.id];
+            const auto at = place(i);
+            if (at != i) {
+                const auto begin = code.begin() + static_cast<std::ptrdiff_t>(at);
+                const auto end = code.begin() + static_cast<std::ptrdiff_t>(i);
+                std::rotate(begin, end, end + 1);
+                // The place in front of the copy stays as it was.
+                std::rotate(needed.begin() + static_cast<std::ptrdiff_t>(at), needed.begin() + static_cast<std::ptrdiff_t>(i),
+                            needed.begin() + static_cast<std::ptrdiff_t>(i) + 1);
+                needed[at] = false;
+                for (auto& [id, next] : behind) if (next > at) ++next;
+                changed = true;
+            }
+            for (const auto def : code[at].defs) if (def.kind == machine::RegisterKind::Virtual) behind[def.id] = at + 1;
+        }
+    }
+    return changed;
 }
 
 // Whether the latency pass leaves the block at `index` as it is.
@@ -430,6 +554,31 @@ bool MachineLowerer::allocate_schedule(machine::Function& function) {
             weighted_moves(value) > weighted_moves(fallback) ||
             saves(value) > saves(fallback) + repaid;
     };
+    // On two pipes an order saves many cycles, which pay for a copy or two.
+    // Each try leaves more registers to the allocator.
+    if (subtarget_.has_feature(Feature::Rsp) && pair_schedule(subtarget_)) {
+        const auto traffic = [&](const machine::Function& value) {
+            return frame_access_cycles * frame_accesses(value, block_weights(value)) + weighted_moves(value) + saves(value);
+        };
+        const auto least = traffic(fallback);
+        auto best = pair_clocks(fallback) + least;
+        for (spared_colors_ = 0;;) {
+            const auto added = traffic(function);
+            if (const auto price = pair_clocks(function) + added; price < best) {
+                best = price;
+                fallback = std::move(function);
+            }
+            if (added <= least || (spared_colors_ += 2) > 8) break;
+            function = first;
+            (void)latency_pass(function);
+            (void)carry_operations(function);
+            (void)split_entry_parameters(function);
+            (void)allocate_selected_registers(function);
+        }
+        spared_colors_ = 0;
+        function = std::move(fallback);
+        return changed;
+    }
     if (!costs_more(function, gain)) return changed;
     // Otherwise the blocks where they cost more take back their
     // first-pass orders, and a block that costs more without a latency
@@ -511,11 +660,12 @@ bool MachineLowerer::schedule_regions(machine::Function& function) {
     if (latency_schedules_ && subtarget_.has_feature(Feature::Rsp)) {
         // Allocation compares actual spills, copies and saved registers
         // with the fallback. Let all available colors hide latency.
+        const auto colors = [&](std::size_t count) { return static_cast<unsigned>(count - std::min(count, spared_colors_)); };
         context.volatile_colors[static_cast<unsigned>(machine::VirtualRegisterClass::Integer)] =
-            static_cast<unsigned>(allocatable_gprs(function).size());
+            colors(allocatable_gprs(function).size());
         floating_scratch_channels_ = floating_scratch_channels(function);
         context.volatile_colors[static_cast<unsigned>(machine::VirtualRegisterClass::Floating)] =
-            static_cast<unsigned>(allocatable_fprs().size());
+            colors(allocatable_fprs().size());
         floating_scratch_channels_ = 0;
     }
     const auto bank_of = [&](std::uint32_t id) -> std::optional<std::size_t> {
@@ -638,6 +788,8 @@ bool MachineLowerer::schedule_regions(machine::Function& function) {
             }
         }
     }
+    std::vector<unsigned> units;
+    if (latency_schedules_ && subtarget_.has_feature(Feature::Rsp)) units = units_on_entry(function);
     for (auto& block : function.blocks) {
         if (latency_skips(static_cast<std::size_t>(
                 &block - function.blocks.data()))) {
@@ -697,6 +849,17 @@ bool MachineLowerer::schedule_regions(machine::Function& function) {
                 }
             }
             auto& facts = region_context[region];
+            if (latency_schedules_ && subtarget_.has_feature(Feature::Rsp)) {
+                facts.units_after = units_needed(units, block, last);
+                if (std::ranges::find(block.successors, block.id) != block.successors.end())
+                    for (const auto& phi : block.instructions) {
+                        if (!phi_instruction(phi)) break;
+                        for (std::size_t i = 0; i + 1 < phi.operands.size(); i += 2)
+                            if (std::get<machine::BlockOperand>(phi.operands[i]).target == block.id)
+                                if (const auto* from = std::get_if<machine::RegisterOperand>(&phi.operands[i + 1]))
+                                    facts.carried.emplace(phi.defs.front().id, from->value.id);
+                    }
+            }
             for (const auto id : live) {
                 if (touched.contains(id)) continue;
                 if (const auto bank = bank_of(id)) ++facts.through[*bank];

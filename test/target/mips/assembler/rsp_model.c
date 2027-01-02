@@ -3,44 +3,10 @@
 
 // Scalar reference for the kernels and the random instruction streams.
 // Operate on the same big-endian bytes as the signal processor.
-#include <stdint.h>
-#include <stdio.h>
-#include <string.h>
-
-static uint8_t d[4096];
-
-static unsigned half(unsigned addr) {
-    return d[addr] * 256u + d[addr + 1];
-}
-
-static int sign16(unsigned x) {
-    return (int)(x & 32767) - (int)(x & 32768);
-}
+#include "rsp_vector.h"
 
 static int sample(unsigned start, unsigned i) {
     return sign16(half(start + i * 2));
-}
-
-static uint32_t word(unsigned addr) {
-    return (uint32_t)half(addr) << 16 | half(addr + 2);
-}
-
-static void put(unsigned addr, unsigned value) {
-    d[addr] = value >> 8;
-    d[addr + 1] = value;
-}
-
-static void store(unsigned addr, uint32_t value) {
-    put(addr, value >> 16);
-    put(addr + 2, value);
-}
-
-static int clip(int64_t x) {
-    return x < -32768 ? -32768 : x > 32767 ? 32767 : (int)x;
-}
-
-static int64_t floor_div(int64_t x, int divisor) {
-    return x / divisor - (x % divisor < 0);
 }
 
 static int rounded(int64_t dot) {
@@ -193,129 +159,19 @@ static void divider(void) {
     }
 }
 
-static int element(int e, int i) {
-    if (e < 2) return i;
-    if (e < 4) return (i & 6) + (e & 1);
-    if (e < 8) return (i & 4) + (e & 3);
-    return e - 8;
-}
-
-static int64_t sign48(int64_t x) {
-    const int64_t top = INT64_C(1) << 47;
-    return (x & (top - 1)) - (x & top);
-}
-
 // A stream descriptor contains the six-bit function, source vector,
 // selector and destination lane. Record result and ACC_LO at each step,
 // and all three flag registers, then all three slices of the accumulator.
-static int stream(void) {
-    int64_t acc[8] = {0};
-    unsigned vco = 0, vcc = 0, vce = 0;
-    int r[8];
-    for (int i = 0; i < 8; i++) r[i] = sample(256, i);
+static void stream(void) {
+    V r = vector(256);
     for (int step = 0; step < d[32]; step++) {
         const uint8_t *p = d + 64 + 4*step;
-        unsigned op = p[0], carry = 0, cond = 0, extra = 0;
-        for (int i = 0; i < 8; i++) {
-            unsigned bit = 1u << i;
-            int x = r[i], y = sample(256 + 16*p[1], element(p[2], i));
-            unsigned u = x & 65535, v = y & 65535;
-            int c = !!(vco & bit), ne = !!(vco & (bit << 8));
-            int a, dst, select;
-            if (op < 16) {
-                int64_t term;
-                switch (op & 7) {
-                case 0: case 1: term = 2LL*x*y + (op < 8 ? 32768 : 0); break;
-                case 4: term = u*v >> 16; break;
-                case 5: term = (int64_t)x*v; break;
-                case 6: term = (int64_t)u*y; break;
-                case 7: term = 65536LL*x*y; break;
-                default: return 2;
-                }
-                acc[i] = sign48(term + (op >= 8 ? acc[i] : 0));
-                int64_t middle = floor_div(acc[i], 65536);
-                if (op == 1 || op == 9)
-                    dst = middle < 0 ? 0 : middle > 32767 ? 65535 : middle;
-                else if (op == 4 || op == 6) dst = acc[i] & 65535;
-                else if (op == 12 || op == 14)
-                    dst = middle != clip(middle) ? (middle < 0 ? 0 : 65535) : acc[i] & 65535;
-                else dst = clip(middle);
-            } else {
-                switch (op) {
-                case 16: a = x+y+c; break;
-                case 17: a = x-y-c; break;
-                case 19: a = x < 0 ? -y : x > 0 ? y : 0; break;
-                case 20:
-                    a = x+y;
-                    if (u+v > 65535) carry |= bit;
-                    break;
-                case 21:
-                    a = x-y;
-                    if (u < v) carry |= bit;
-                    if (u != v) carry |= bit << 8;
-                    break;
-                case 32: case 33: case 34: case 35:
-                    select = op == 32 ? x < y || (x == y && c && ne) :
-                             op == 33 ? x == y && !ne :
-                             op == 34 ? x != y || ne : x > y || (x == y && !(c && ne));
-                    if (select) cond |= bit;
-                    a = select ? x : y;
-                    break;
-                case 36: {
-                    // Finish a double-width comparison with unsigned low halves.
-                    int lo = !!(vcc & bit), hi = !!(vcc & (bit << 8));
-                    if (!ne) {
-                        if (c) lo = u+v <= (vce & bit ? 65536u : 0u);
-                        else hi = u >= v;
-                    }
-                    if (lo) cond |= bit;
-                    if (hi) cond |= bit << 8;
-                    a = c ? (lo ? -y : x) : (hi ? y : x);
-                    break;
-                }
-                case 37: case 38: {
-                    int opposite = (x < 0) != (y < 0);
-                    int lo = opposite ? x+y <= (op == 37 ? 0 : -1) : y < 0;
-                    int hi = opposite ? y < 0 : x >= y;
-                    if (op == 37) {
-                        if (opposite) carry |= bit;
-                        if (opposite && x+y == -1) extra |= bit;
-                        else if (opposite ? x+y != 0 : x != y) carry |= bit << 8;
-                    }
-                    if (lo) cond |= bit;
-                    if (hi) cond |= bit << 8;
-                    a = opposite ? (lo ? (op == 37 ? -y : ~y) : x) : (hi ? y : x);
-                    break;
-                }
-                case 39: a = vcc & bit ? x : y; break;
-                case 40: a = x & y; break;
-                case 41: a = ~(x & y); break;
-                case 42: a = x | y; break;
-                case 43: a = ~(x | y); break;
-                case 44: a = x ^ y; break;
-                case 45: a = ~(x ^ y); break;
-                case 51: a = y; break;
-                default: return 3;
-                }
-                acc[i] = acc[i] - (acc[i] & 65535) + (a & 65535);
-                dst = op == 51 && i != p[3] ? x : op <= 19 ? clip(a) : a;
-            }
-            r[i] = sign16(dst);
-            put(1536 + step*32 + i*2, dst);
-            put(1552 + step*32 + i*2, acc[i]);
-        }
-        if (op == 16 || op == 17 || op == 20 || op == 21 ||
-            (op >= 32 && op <= 39)) vco = carry;
-        if (op >= 32 && op <= 38) vcc = cond;
-        if (op >= 36 && op <= 38) vce = extra;
-        put(512 + 6*step, vco);
-        put(514 + 6*step, vcc);
-        put(516 + 6*step, vce);
+        r = operate(p[0], r, r, vector(256 + 16*p[1]), p[2], p[3]);
+        put_vector(1536 + 32*step, r);
+        put_vector(1552 + 32*step, slice(10));
+        for (int i = 0; i < 3; i++) put(512 + 6*step + 2*i, flags(i));
     }
-    for (int i = 0; i < 8; i++)
-        for (int j = 0; j < 3; j++)
-            put(3584 + 16*j + 2*i, (uint64_t)acc[i] >> (32 - j*16));
-    return 0;
+    for (int i = 0; i < 3; i++) put_vector(3584 + 16*i, slice(8 + i));
 }
 
 int main(int argc, char **argv) {
@@ -333,8 +189,7 @@ int main(int argc, char **argv) {
         for (unsigned i = 0; i < word(24); i++) mix(320 + 16*i, 2048 + 64*i);
     } else if (!strcmp(argv[1], "matrix")) matrix();
     else if (!strcmp(argv[1], "divider")) divider();
-    else if (!strcmp(argv[1], "stream")) {
-        if (stream()) return 2;
-    } else return 3;
+    else if (!strcmp(argv[1], "stream")) stream();
+    else return 3;
     return fwrite(d, 1, sizeof d, stdout) != sizeof d;
 }

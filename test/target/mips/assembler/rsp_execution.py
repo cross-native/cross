@@ -322,11 +322,13 @@ if mode == 'execute':
 for kernel in ('RESAMPLE', 'PREDICT', 'MIX'):
     asm = build(here / 'rsp_blocks.x', defines=['-D' + kernel], data_limit=16)
     assert '\tmfc2\t' not in asm and '\tmtc2\t' not in asm
-    # The first issue after a taken branch waits only for the branch.
-    # Count down by one iteration or up by the size of the four buses.
-    assert re.search(r'# clock 2 (?:pair 1 )?wait 1 branch$', asm, re.M), kernel
+    # What the loop waits for at its head counts in its clocks. Count down
+    # by one iteration or up by the size of the four buses.
+    clocks = [int(n) for n in re.findall(r'wait 1 branch.*?# block \d+ total (\d+) clocks', asm, re.S)]
+    assert min(clocks) <= {'RESAMPLE': 85, 'PREDICT': 27, 'MIX': 16}[kernel], (kernel, clocks)
     step = '64' if kernel == 'MIX' else '-1'
-    assert re.search(r'\tbne\t(\$\w+),.*\n\taddiu\t\1,\1,' + step + r'\s', asm), kernel
+    counters = re.findall(r'\taddiu\t(\$\w+),\1,' + step + r'\s', asm)
+    assert any(f'\tbne\t{reg},' in asm for reg in counters), kernel
     if mode == 'execute':
         rng = random.Random(0x6405)
         pool = Path('dmem').read_bytes()

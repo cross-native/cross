@@ -288,9 +288,11 @@ std::optional<machine::BlockId> MachineLowerer::slot_fallthrough(
 // A loop's test, and what else its latch computes, joins the block
 // that falls into it when that block waits for HI or LO, or loads and
 // the latch branches back to its loop's header, so that they may run
-// during the wait (speed goals, -fschedule-insns).
+// during the wait (speed goals, -fschedule-insns). On the RSP every latch
+// joins, since its words run beside vector operations in any order.
 bool MachineLowerer::merge_tails(machine::Function& function) {
-    if (!options_.schedule_insns || release6(subtarget_) ||
+    const bool pairs = subtarget_.has_feature(Feature::Rsp);
+    if ((!options_.schedule_insns && !pairs) || release6(subtarget_) ||
         options_.optimize_for != OptimizationGoal::Speed) {
         return false;
     }
@@ -311,7 +313,7 @@ bool MachineLowerer::merge_tails(machine::Function& function) {
                                   [&](machine::BlockId successor) {
                                       return successor.value == *header;
                                   });
-        return std::any_of(
+        return (latch && pairs) || std::any_of(
             head.instructions.begin(), head.instructions.end(),
             [&](const machine::Instruction& value) {
                 return (latch && value.may_load) || hilo_split(value).has_value();

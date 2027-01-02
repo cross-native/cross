@@ -26,6 +26,7 @@
 #include <limits>
 #include <optional>
 #include <ranges>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -51,6 +52,105 @@ bool whole_floating_pieces(const std::vector<ValuePiece>& pieces,
                                : piece.value_bit_offset == 0 &&
                                      piece.value_bits == bits;
                        });
+}
+
+} // namespace
+
+namespace {
+
+// A vector of the RSP that is written in parts is one register all along
+// where nothing else reads what an earlier part left. A copy between two
+// parts would take sixteen transfers inside a sum. Maps such a result to
+// the first part. A value that may live over a call is saved by itself.
+std::unordered_map<std::uint32_t, std::uint32_t> partial_writes(const machine::Function& function) {
+    const auto call = [](const machine::Instruction& op) { return op.kind == machine::InstructionKind::Call; };
+    const bool calls = std::ranges::any_of(function.blocks, [&](const auto& block) {
+        return std::ranges::any_of(block.instructions, call);
+    });
+    const auto count = function.virtual_registers.size();
+    std::vector<unsigned> reads(count), written(count);
+    std::vector<bool> crosses(count);
+    unsigned stretch = 0;
+    for (const auto& block : function.blocks) {
+        ++stretch;
+        for (const auto& op : block.instructions) {
+            for (const auto use : op.uses) if (use.kind == machine::RegisterKind::Virtual) {
+                ++reads[use.id];
+                if (calls && written[use.id] != stretch) crosses[use.id] = true;
+            }
+            if (call(op)) ++stretch;
+            for (const auto def : op.defs) if (def.kind == machine::RegisterKind::Virtual) written[def.id] = stretch;
+        }
+    }
+    std::unordered_map<std::uint32_t, std::uint32_t> first;
+    for (const auto& block : function.blocks) {
+        std::unordered_set<std::uint32_t> here;
+        for (const auto& op : block.instructions) {
+            const auto join = [&](machine::Register from, machine::Register to) {
+                if (from.kind != machine::RegisterKind::Virtual || to.kind != machine::RegisterKind::Virtual ||
+                    to.mode.bits != 128 || from.mode.bits != 128 || reads[from.id] != 1 || !here.contains(from.id) ||
+                    crosses[from.id] || crosses[to.id]) return;
+                const auto known = first.find(from.id);
+                first.emplace(to.id, known == first.end() ? from.id : known->second);
+            };
+            if (op.kind == machine::InstructionKind::Copy && op.defs.size() == 1 && op.uses.size() == 1)
+                join(op.uses.front(), op.defs.front());
+            for (const auto tie : op.ties) join(op.uses[tie.use], op.defs[tie.definition]);
+            if (!phi_instruction(op)) for (const auto def : op.defs)
+                if (def.kind == machine::RegisterKind::Virtual) here.insert(def.id);
+        }
+    }
+    return first;
+}
+
+// Names each of these parts after the first one.
+void join_parts(machine::Function& function, const std::unordered_map<std::uint32_t, std::uint32_t>& first) {
+    const auto rename = [&](machine::Register& value) {
+        if (value.kind != machine::RegisterKind::Virtual) return;
+        if (const auto it = first.find(value.id); it != first.end()) value.id = it->second;
+    };
+    for (auto& block : function.blocks) for (auto& op : block.instructions) {
+        for (auto& def : op.defs) rename(def);
+        for (auto& use : op.uses) rename(use);
+        for (auto& operand : op.operands)
+            if (auto* value = std::get_if<machine::RegisterOperand>(&operand)) rename(value->value);
+    }
+}
+
+// The RSP never issues two writes of one register together. A result that
+// nothing reads, as of most steps of a sum, takes one of the function's
+// registers that is free there and that the words around it do not write.
+void spread_unread_results(machine::Function& function, const native::RegisterFile& file,
+                           const native::AllocationProblem& problem) {
+    auto& colors = function.virtual_register_assignments;
+    std::vector<bool> read(colors.size());
+    std::set<std::uint32_t> used;
+    machine::for_each_instruction(function, [&](const machine::Instruction& op) {
+        for (const auto use : op.uses) if (use.kind == machine::RegisterKind::Virtual) read[use.id] = true;
+        for (const auto def : op.defs)
+            if (def.kind == machine::RegisterKind::Virtual && colors[def.id]) used.insert(colors[def.id]->value);
+    });
+    for (const auto& block : function.blocks) {
+        const auto& code = block.instructions;
+        for (std::size_t n = 0; n < code.size(); ++n) {
+            if (decode_opcode(code[n].opcode) != Opcode::Machine || code[n].defs.size() != 1 ||
+                code[n].defs[0].kind != machine::RegisterKind::Virtual || code[n].defs[0].mode.bits != 128 ||
+                !code[n].ties.empty()) continue;
+            const auto id = code[n].defs[0].id;
+            if (read[id] || !colors[id]) continue;
+            std::set<std::uint32_t> taken;
+            for (const auto other : problem.values[id].neighbors) if (colors[other]) taken.insert(colors[other]->value);
+            for (auto m = n - std::min<std::size_t>(n, 2); m < std::min(n + 3, code.size()); ++m) if (m != n)
+                for (const auto def : code[m].defs)
+                    if (def.kind == machine::RegisterKind::Virtual && colors[def.id]) taken.insert(colors[def.id]->value);
+            for (const auto candidate : problem.values[id].candidates)
+                if (used.contains(candidate.first) && !taken.contains(candidate.first) &&
+                    !file.intersects(problem.values[id].forbidden, candidate)) {
+                    colors[id] = machine::PhysicalRegisterId{candidate.first};
+                    break;
+                }
+        }
+    }
 }
 
 } // namespace
@@ -347,6 +447,14 @@ bool MachineLowerer::allocate_registers(machine::Function& function, bool separa
     if (count == 0) return false;
 
     auto file = register_file(function);
+    // The parts of one vector have one name until each has its register.
+    std::unordered_map<std::uint32_t, std::uint32_t> parts;
+    std::vector<machine::Block> separate;
+    if (subtarget_.has_feature(Feature::Rsp) && !naked_) parts = partial_writes(function);
+    if (!parts.empty()) {
+        separate = function.blocks;
+        join_parts(function, parts);
+    }
     auto prepared = build_home_allocation(function, file, separate_call_views);
     auto& problem = prepared.problem;
     if (!naked_) for (std::uint32_t id = 0; id < count; ++id) {
@@ -1152,6 +1260,13 @@ bool MachineLowerer::allocate_registers(machine::Function& function, bool separa
         }
         policy.split_cost = {};
     }
+
+    if (!parts.empty()) {
+        function.blocks = std::move(separate);
+        for (const auto [part, whole] : parts)
+            function.virtual_register_assignments[part] = function.virtual_register_assignments[whole];
+    }
+    if (subtarget_.has_feature(Feature::Rsp) && !naked_) spread_unread_results(function, file, problem);
 
     // F0 is normally kept out of the palette because several complex
     // expansions use it as a fixed scratch. In a fully colored leaf that

@@ -6,7 +6,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <span>
+#include <vector>
 
 namespace cross::mips::detail {
 
@@ -113,6 +115,72 @@ private:
     unsigned next_{}, last_{}, interval_{}, blocked_{}, load_{};
     bool open_{}, store_{}, slot_{}, single_{};
     IssueClass first_{};
+};
+
+// The same pipe clock as the final pass, with SSA producers in place
+// of physical registers. A tied partial write orders with the preserved
+// input, but only its explicit sources have to be ready.
+struct ValueIssue {
+    IssueClass kind{IssueClass::Alu};
+    unsigned latency{}, interval{}, reads{}, writes{}, clears{}, repeats{1};
+    // Units that the operation writes unless the code needs them.
+    unsigned spoils{};
+    bool load{}, store{}, copy{};
+    std::vector<std::size_t> inputs;
+    // In a loop of one block, inputs from the pass before.
+    std::vector<std::size_t> carried;
+};
+
+class ValueClock {
+public:
+    ValueClock(const Subtarget& cpu, std::span<const ValueIssue> ops)
+        : pipes_(cpu), ops_(ops), ready_(ops.size()), last_(ops.size()) {}
+
+    IssueTime start(std::size_t i) const {
+        const auto& op = ops_[i];
+        if (op.copy) return {pipes_.cycle()};
+        unsigned ready = 0;
+        for (auto input : op.inputs) ready = std::max(ready, ready_[input]);
+        if (!earlier_.empty()) for (auto input : op.carried) ready = std::max(ready, earlier_[input]);
+        const bool conflict = last_ < ops_.size() &&
+            ((ops_[last_].writes & (op.reads | op.writes)) || std::ranges::find(op.inputs, last_) != op.inputs.end());
+        return pipes_.start(op.kind, ready, conflict, op.store);
+    }
+
+    void issue(std::size_t i) {
+        const auto& op = ops_[i];
+        if (op.copy) {
+            for (auto input : op.inputs) ready_[i] = std::max(ready_[i], ready_[input]);
+            return;
+        }
+        auto time = start(i);
+        if (time.paired) ready_[last_] += time.at + 1 - pipes_.cycle();
+        pipes_.issue(op.kind, time, op.interval, op.load, op.store);
+        for (unsigned n = 1; n < op.repeats; ++n) {
+            time = pipes_.start(op.kind, 0, true, op.store);
+            pipes_.issue(op.kind, time, op.interval, op.load, op.store);
+        }
+        ready_[i] = time.at + op.latency;
+        last_ = i;
+    }
+
+    unsigned cycle() const { return pipes_.cycle(); }
+    unsigned ready(std::size_t i) const { return ready_[i]; }
+
+    // The next pass of a loop, behind a branch and its slot.
+    void repeat() {
+        for (const auto kind : {IssueClass::Branch, IssueClass::Alu})
+            pipes_.issue(kind, pipes_.start(kind, 0, true, false), 1, false, false);
+        pipes_.taken(0);
+        earlier_ = ready_;
+        last_ = ops_.size();
+    }
+
+private:
+    PairIssue pipes_;
+    std::span<const ValueIssue> ops_;
+    std::vector<unsigned> ready_, earlier_;
+    std::size_t last_;
 };
 
 } // namespace cross::mips::detail

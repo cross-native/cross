@@ -1464,12 +1464,21 @@ std::optional<MachineLowerer::AllocatedSchedule> MachineLowerer::plan_allocated_
         }
         return nops;
     };
+    // Two pipes count by their own clock.
+    std::vector<ValueIssue> issue_ops;
+    if (subtarget_.has_feature(Feature::Rsp) && pair_schedule(subtarget_))
+        issue_ops = allocated_issue(function, std::span(code).subspan(begin, count), silent);
     // The cycles and NOPs of `order`. The instructions that leave for
     // the branch's slots run after it reads; the compare slot takes a
     // cycle, and a NOP when it stays empty, and an instruction in the
     // delay slot takes its cycle there, since a branch often fills that
     // slot from elsewhere.
     const auto simulate = [&](const std::vector<std::size_t>& order) {
+        if (!issue_ops.empty()) {
+            ValueClock clock(subtarget_, issue_ops);
+            for (const auto node : order) clock.issue(node);
+            return std::pair<double, double>{clock.cycle(), 0};
+        }
         std::vector<bool> leaves(count);
         unsigned left = slots;
         bool loaded = false;
@@ -1703,6 +1712,77 @@ std::optional<MachineLowerer::AllocatedSchedule> MachineLowerer::plan_allocated_
         }
     }
     return result;
+}
+
+// What the clock of two pipes needs to know of allocated code, of which
+// `silent` instructions emit nothing. A loop of one block also reads what
+// its last pass left.
+std::vector<ValueIssue> MachineLowerer::allocated_issue(const machine::Function& function,
+    std::span<const machine::Instruction> code, const std::vector<bool>& silent) const {
+    const auto storage = [&](machine::Register reg) {
+        return reg.kind == machine::RegisterKind::Physical ? std::optional{machine::PhysicalRegisterId{reg.id}}
+                                                           : machine::storage_register(function, reg.id);
+    };
+    std::vector<ValueIssue> ops;
+    std::unordered_map<std::uint32_t, std::size_t> last;
+    std::vector<std::pair<std::size_t, std::uint32_t>> early;
+    for (std::size_t node = 0; node < code.size(); ++node) {
+        const auto& word = code[node];
+        auto& op = ops.emplace_back(issue_facts(word));
+        op.copy = silent[node];
+        if (!op.copy && word.kind == machine::InstructionKind::Copy && !op.load && !op.store)
+            op.kind = word.defs.front().mode.bits == 128 ? IssueClass::Cop2 : IssueClass::Alu;
+        for (std::size_t i = 0; i < word.uses.size(); ++i) {
+            if (std::ranges::any_of(word.ties, [&](auto tie) { return tie.use == i; })) continue;
+            const auto reg = storage(word.uses[i]);
+            if (!reg) continue;
+            if (const auto it = last.find(reg->value); it != last.end()) op.inputs.push_back(it->second);
+            else early.emplace_back(node, reg->value);
+        }
+        for (const auto def : word.defs) if (const auto reg = storage(def)) last[reg->value] = node;
+    }
+    for (const auto [node, reg] : early)
+        if (const auto it = last.find(reg); it != last.end()) ops[node].carried.push_back(it->second);
+    return ops;
+}
+
+// The clocks that an allocated function takes on two pipes, each block
+// weighted by how often it runs, apart from its frame accesses.
+std::uint64_t MachineLowerer::pair_clocks(const machine::Function& function) const {
+    const auto weights = block_weights(function);
+    const auto entry = units_on_entry(function);
+    std::uint64_t total = 0;
+    for (const auto& block : function.blocks) {
+        if (!block.reachable) continue;
+        const auto& code = block.instructions;
+        std::vector<bool> silent(code.size());
+        for (std::size_t i = 0; i < code.size(); ++i)
+            silent[i] = phi_instruction(code[i]) || code[i].kind == machine::InstructionKind::Branch ||
+                code[i].kind == machine::InstructionKind::ConditionalBranch ||
+                code[i].kind == machine::InstructionKind::Return || emits_nothing(function, code[i]);
+        auto ops = allocated_issue(function, code, silent);
+        auto live = units_needed(entry, block, code.size());
+        for (std::size_t i = code.size(); i-- > 0;) {
+            const bool zero = zero_vector(code[i]);
+            if ((live & rsp_low) && !silent[i] && (zero || (code[i].kind == machine::InstructionKind::Copy &&
+                                                             code[i].defs.front().mode.bits == 128))) {
+                ops[i].kind = IssueClass::Move2;
+                ops[i].repeats = lane_transfers(code[i]);
+            }
+            live = (live & ~ops[i].writes) | ops[i].reads;
+        }
+        ValueClock clock(subtarget_, ops);
+        const auto pass = [&] { for (std::size_t i = 0; i < ops.size(); ++i) clock.issue(i); };
+        pass();
+        auto clocks = clock.cycle();
+        if (std::ranges::find(block.successors, block.id) != block.successors.end()) {
+            clock.repeat();
+            pass();
+            clocks = clock.cycle() - clocks;
+        }
+        total += weights[block.id.value] * clocks;
+    }
+    return total;
 }
 
 } // namespace detail

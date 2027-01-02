@@ -85,14 +85,22 @@ for args, products in [([], 5), (['-funroll-factor=2'], 3), (['-fno-unroll-loops
     assert sum(w.startswith('vmulf') for w in body(loop, *args)) == products, args
 
 # Pay one NOP on entry only if a backedge saves a cycle. The decrement
-# can issue with VXOR at an even word, but never at an odd target.
+# can issue with VXOR at an even word, but never at an odd target. The
+# last VXOR takes the slot of the branch, which issues with the second.
 align = Path('align.x')
-for initial, expected in [('++n;', ['addiu', 'nop', 'vxor']), ('', ['vxor'])]:
+loop_words = ['addiu', 'vxor', 'vxor', 'bne', 'vxor']
+for initial, expected in [('++n;', ['addiu', 'nop', *loop_words]), ('', loop_words)]:
     align.write_text('''
 typedef i16 V [[ext_vector_type(8)]];
-global V start(in V x, in V y, in u32 n) {
+global V start(in V x, in V y, in V z, in V w, in u32 n) {
     ''' + initial + '''
-    do { $::_vxor(x,x,y,0); } while (--n);
+    do {
+        $::_vxor(x,x,w,0);
+        $::_vxor(y,y,w,0);
+        $::_vxor(z,z,w,0);
+    } while (--n);
+    $::_vxor(x,x,y,0);
+    $::_vxor(x,x,z,0);
     return x;
 }
 ''')
@@ -101,13 +109,13 @@ global V start(in V x, in V y, in u32 n) {
     assert code == body(align, '-g')
     if initial:
         Path('timing.xm').write_text(model.replace('taken.pair-align=3', 'taken.pair-align=0'))
-        assert body(align, option)[1].startswith('vxor')
+        assert [w.split()[0] for w in body(align, option)[:6]] == ['addiu', *loop_words]
         listed = body(align, '-fasm-clocks')
         assert '# block 1 total 2 clocks' in listed
         assert '# block 2 total 4 clocks' in listed
         assert listed[3].endswith('# clock 2 pair 1 wait 1 branch'), listed
         assert listed[4].endswith('# clock 2 pair 2')
-        assert listed[6].startswith('nop') and listed[6].endswith('# clock 4')
+        assert listed[7].startswith('vxor') and listed[7].endswith('# clock 4')
         assert listed == body(align, '-g', '-fasm-clocks')
 
 if runner := os.getenv('CROSS_RSP_RUNNER'):

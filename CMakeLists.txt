@@ -830,6 +830,19 @@ if(BUILD_TESTING)
             ARCHS mips
             LABELS feature.model feature.optimization feature.delay_slots feature.codegen isa.rsp check.compile
             ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_SOURCE_DIR}/model/rsp.ld")
+        cross_target_tests(cross_rsp_chains "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/rsp_chains.py"
+            ARCHS mips
+            LABELS feature.optimization feature.delay_slots feature.vectors feature.warnings isa.rsp check.compile
+            ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as>)
+        cross_target_tests(cross_rsp_random_code "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/rsp_random.py"
+            ARCHS mips
+            LABELS feature.codegen feature.optimization feature.vectors isa.rsp check.compile
+            ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_SOURCE_DIR}/model/rsp.ld" compile)
+        cross_target_tests(cross_rsp_random "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/rsp_random.py"
+            ARCHS mips
+            LABELS feature.codegen feature.optimization feature.vectors isa.rsp check.run
+            SKIP_RETURN_CODE 77
+            ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_SOURCE_DIR}/model/rsp.ld" execute)
         cross_target_tests(cross_rsp_contract "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/rsp_contract.py"
             ARCHS mips
             LABELS feature.codegen feature.linker feature.abi isa.rsp check.compile
