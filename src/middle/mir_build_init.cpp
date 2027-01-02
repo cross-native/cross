@@ -512,7 +512,7 @@ std::vector<ManagedLowerer::InitializerGap> ManagedLowerer::initializer_gaps(con
                                               std::uint64_t size, unsigned alignment) {
     const auto& cpu = current_.processor(subtarget_);
     const auto period = std::max({alignment, cpu.integer_register_bits() / 8U,
-                                  preferred_vector_bits(cpu, options_, false, 64) / 8U});
+                                  transfer_vector(cpu, options_, true).bytes});
     const auto keep = (straight_unit_limit(options_) + 4ULL) * period;
     if (!std::has_single_bit(period) || size <= keep) return {};
     const auto sample = plan_memory_units(2ULL * period, std::nullopt, alignment,
@@ -731,7 +731,7 @@ std::vector<bool> ManagedLowerer::store_initializer_image(ValueId base, std::uin
     const auto byte_pointer = current_.values[base.value].type;
     const auto unit_value = [&](const MemoryUnit& unit, hir::TypeId type) {
         if (unit.vector) {
-            const auto lanes = constant(0, *hir_.builtin(BuiltinType::U64), location);
+            const auto lanes = constant(0, *hir_.type(type).element, location);
             const auto splat = add_value(ValueKind::Splat, type, location);
             current_.values[splat.value].operands.push_back(lanes);
             return splat;

@@ -20,6 +20,7 @@
 #include "target/subtarget.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <charconv>
 #include <cstdint>
 #include <limits>
@@ -50,6 +51,47 @@ unsigned preferred_vector_bits(const Subtarget& subtarget,
         result = std::max(result, width.bits);
     }
     return result;
+}
+
+unsigned register_lane_bytes(const Subtarget& subtarget, unsigned bytes) {
+    const auto select = subtarget.target().select_vector;
+    for (unsigned lane = 8; select && bytes != 0 && lane != 0; lane /= 2)
+        if (select(subtarget, lane * 8U, bytes / lane, false)) return lane;
+    return 0;
+}
+
+TransferVector transfer_vector(const Subtarget& subtarget, const CompilerOptions& options, bool fill) {
+    TransferVector vector;
+    for (unsigned lane = 64; lane >= 8 && vector.bytes == 0; lane /= 2)
+        vector.bytes = preferred_vector_bits(subtarget, options, false, lane) / 8U;
+    const auto lane = register_lane_bytes(subtarget, vector.bytes);
+    if (fill && !lane) return {};
+    vector.in_register = lane != 0;
+    if (lane) vector.lane_bytes = lane;
+    return vector;
+}
+
+VectorHome vector_home(const hir::Module& module, const Subtarget& subtarget, hir::TypeId vector) {
+    const auto& type = module.type(vector);
+    const auto select = subtarget.target().select_vector;
+    if (!select || !select(subtarget, type_bits(module, *type.element), type.lanes,
+                           floating_type(module, *type.element))) return VectorHome::Divided;
+    const auto bits = type_bits(module, vector);
+    const bool fits = type.lanes >= 2 && std::has_single_bit(bits) &&
+        std::ranges::any_of(subtarget.vector_widths(), [&](const VectorWidthEntry& width) {
+            return width.bits >= bits && (width.integer_feature.empty() || width.floating_feature.empty() ||
+                subtarget.has_feature(width.integer_feature) || subtarget.has_feature(width.floating_feature));
+        });
+    return fits ? VectorHome::Register : VectorHome::Registers;
+}
+
+bool vectors_convert(const hir::Module& module, const Subtarget& subtarget, hir::TypeId left, hir::TypeId right) {
+    const auto& a = module.type(left);
+    const auto& b = module.type(right);
+    if (type_bits(module, left) != type_bits(module, right)) return false;
+    if (a.lanes == b.lanes && module.type(*a.element).builtin == module.type(*b.element).builtin) return true;
+    const auto home = vector_home(module, subtarget, left);
+    return home != VectorHome::Registers && home == vector_home(module, subtarget, right);
 }
 
 namespace {
@@ -202,7 +244,7 @@ bool peel_packed_loop(ManagedFunction& function, hir::Module& module,
         if (options.tree_fre) {
             eliminate_fully_redundant_expressions(trial, module, subtarget, options, byte_pointers);
             const auto room = call_register_room(trial, module, subtarget, options);
-            if (forward_memory_values(trial, module, subtarget.target(), nullptr, &room))
+            if (forward_memory_values(trial, module, subtarget, nullptr, &room))
                 eliminate_fully_redundant_expressions(trial, module, subtarget, options, byte_pointers);
         }
         eliminate_dead_values(trial, module, options.floating_environment);

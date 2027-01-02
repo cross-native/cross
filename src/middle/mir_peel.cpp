@@ -1772,7 +1772,7 @@ std::pair<bool, bool> clean_early_peel_trial(
         };
     }
     const auto room = call_register_room(trial, module, subtarget, options);
-    if (forward_memory_values(trial, module, subtarget.target(), nullptr, &room, nullptr, forwarded))
+    if (forward_memory_values(trial, module, subtarget, nullptr, &room, nullptr, forwarded))
         eliminate_fully_redundant_expressions(trial, module, subtarget, options, byte_pointers);
     return {check_floats && float_ops() < before, serves_exit};
 }

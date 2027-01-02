@@ -203,7 +203,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             refresh_debug_bindings(function);
             if (copies && options.tree_fre) {
                 const auto room = call_register_room(function, hir_context, cpu, options);
-                (void)forward_memory_values(function, hir_context, cpu.target(), nullptr,
+                (void)forward_memory_values(function, hir_context, cpu, nullptr,
                                             &room);
                 refresh_debug_bindings(function);
             }
@@ -384,7 +384,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     const auto forward_memory = [&](ManagedFunction& function) {
         const auto& cpu = function.processor(subtarget);
         const auto room = call_register_room(function, hir_module, cpu, options);
-        if (!forward_memory_values(function, hir_module, cpu.target(), group_effects, &room,
+        if (!forward_memory_values(function, hir_module, cpu, group_effects, &room,
                                    &options.floating_environment)) return PassResult::unchanged();
         (void)bind_calls(function);
         return options.tree_ccp && propagate_constants(function) && fold_constant_branches(function)

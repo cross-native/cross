@@ -869,6 +869,11 @@ if(BUILD_TESTING)
             LABELS feature.codegen feature.vectors isa.rsp check.run
             SKIP_RETURN_CODE 77
             ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_SOURCE_DIR}/model/rsp.ld")
+        cross_target_tests(cross_rsp_records "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/rsp_records.py"
+            ARCHS mips
+            LABELS feature.codegen feature.vectors feature.records feature.sra isa.rsp check.run
+            SKIP_RETURN_CODE 77
+            ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_SOURCE_DIR}/model/rsp.ld")
         cross_target_tests(cross_rsp_vectors "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/rsp_vectors.py"
             ARCHS mips
             LABELS feature.codegen feature.abi feature.vectors isa.rsp check.compile
@@ -20193,6 +20198,13 @@ if(BUILD_TESTING)
     add_native_matrix_runtime(record_parts record-parts middle "middle;feature.optimization;feature.sra;feature.records")
     add_native_matrix_runtime(record_parts record-parts middle "middle;feature.optimization;feature.sra;feature.records" Os)
     add_native_matrix_runtime(record_parts record-parts middle "middle;feature.optimization;feature.sra;feature.records" -fno-tree-sra)
+    add_native_matrix_runtime(vector_records vector-records middle "middle;feature.optimization;feature.sra;feature.records;feature.vector")
+    add_native_matrix_runtime(vector_records vector-records middle "middle;feature.optimization;feature.sra;feature.records;feature.vector" Os)
+    add_native_matrix_runtime(vector_records vector-records middle "middle;feature.optimization;feature.sra;feature.records;feature.vector" -fno-tree-sra)
+    cross_target_tests(cross_vector_records_codegen "${CMAKE_SOURCE_DIR}/test/middle/vector_records.py"
+        ARCHS x86_64 aarch64 arm powerpc riscv mips
+        LABELS check.compile middle backend.native feature.optimization feature.sra feature.records feature.vector opt.O2
+        ARGS $<TARGET_FILE:cross_cc>)
     # Without dead code elimination nothing else drops what a pass replaced.
     add_native_matrix_runtime(member_ranges member-ranges middle "middle;feature.optimization;feature.records"
         -fno-tree-dce -fno-tree-fre -fno-tree-cfg-cleanup -fno-tree-loop-rotate)

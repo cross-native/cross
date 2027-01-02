@@ -375,6 +375,27 @@ bool expand_wide_integers(ManagedFunction& function, hir::Module& hir_module,
 [[nodiscard]] unsigned preferred_vector_bits(const Subtarget& subtarget,
                                              const CompilerOptions& options,
                                              bool floating, unsigned element_bits);
+// The widest integer lanes with which one register holds so many bytes, or 0.
+[[nodiscard]] unsigned register_lane_bytes(const Subtarget& subtarget, unsigned bytes);
+// The widest vector that copies memory, if any. Its lanes are doublewords
+// unless the target keeps only narrower ones in one register. Without such a
+// register the vector leaves for scalar ones at once, and a fill, whose value
+// would first have to enter it, has none.
+struct TransferVector {
+    unsigned bytes{};
+    unsigned lane_bytes{8};
+    bool in_register{};
+};
+[[nodiscard]] TransferVector transfer_vector(const Subtarget& subtarget, const CompilerOptions& options,
+                                             bool fill = false);
+// Where the values of a vector type live: in one register, in several, or in
+// those of the lanes, into which lowering divides them.
+enum class VectorHome : std::uint8_t { Divided, Register, Registers };
+[[nodiscard]] VectorHome vector_home(const hir::Module& module, const Subtarget& subtarget, hir::TypeId vector);
+// Whether a value of one vector type can have the other type of the same size
+// without a way through memory.
+[[nodiscard]] bool vectors_convert(const hir::Module& module, const Subtarget& subtarget,
+                                   hir::TypeId left, hir::TypeId right);
 
 // A group whose first lane comes from the previous group and whose
 // remaining lanes are the prefix of the current group.
@@ -428,6 +449,10 @@ struct MemoryUnit {
     unsigned bytes{};
     bool vector{};
     bool floating{};
+    // The lanes of a vector that only moves memory, or the vector that the
+    // function keeps in these bytes.
+    unsigned lane_bytes{8};
+    std::optional<hir::TypeId> field{};
 };
 
 enum class MemoryUnitUse { Transfer, ScalarTransfer, Initializer };
@@ -701,7 +726,7 @@ struct CallRegisterRoom {
 // direct load substitution, before compaction renumbers the values.
 [[nodiscard]] bool forward_memory_values(ManagedFunction& function,
                                          const hir::Module& hir_module,
-                                         const TargetInfo& target,
+                                         const Subtarget& subtarget,
                                          const GroupEffects* effects = nullptr,
                                          const CallRegisterRoom* room = nullptr,
                                          const floating::Environment* environment = nullptr,

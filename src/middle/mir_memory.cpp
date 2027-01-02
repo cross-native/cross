@@ -3,6 +3,7 @@
 
 #include "common/workers.hpp"
 #include "middle/mir_transform.hpp"
+#include "target/subtarget.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -1794,6 +1795,16 @@ std::optional<unsigned> reinterpretable_bits(const hir::Module& module,
     }
 }
 
+// Whether a value of type `from` can serve a load of type `to` of its bytes.
+bool reinterpretable(const hir::Module& module, const Subtarget& subtarget, hir::TypeId from, hir::TypeId to) {
+    const auto vector = [&](hir::TypeId id) {
+        return module.type(id).kind == hir::Type::Kind::Vector && !module.type(id).scalable;
+    };
+    if (vector(from) && vector(to)) return vectors_convert(module, subtarget, from, to);
+    const auto bits = reinterpretable_bits(module, to);
+    return bits && reinterpretable_bits(module, from) == bits;
+}
+
 // Type- or path-based disambiguation only preserves reads through the
 // original view. An unrestricted entry still describes its physical bytes.
 bool covers_bytes(const Available& entry, const Access& access) {
@@ -2042,12 +2053,12 @@ bool AccessAnalysis::clobbers_call_inputs(const ManagedValue& op,
 
 bool forward_memory_values(ManagedFunction& function,
                            const hir::Module& hir_module,
-                           const TargetInfo& target,
+                           const Subtarget& subtarget,
                            const GroupEffects* effects,
                            const CallRegisterRoom* room,
                            const floating::Environment* environment,
                            const std::function<void(BlockId, ValueId, ValueId)>& forwarded) {
-    const AccessAnalysis analysis(function, hir_module, target, effects);
+    const AccessAnalysis analysis(function, hir_module, subtarget.target(), effects);
     std::vector<std::optional<Access>> accesses(function.values.size());
     std::unordered_set<std::uint32_t> zero_units;
     bool undefines_memory = false;
@@ -2087,6 +2098,21 @@ bool forward_memory_values(ManagedFunction& function,
     };
     std::unordered_set<std::uint32_t> removed;
     std::vector<View> views;
+    // The value whose bits an SSA value, or a view yet to be added, passes on.
+    const auto origin = [&](ValueId id) {
+        for (;;) {
+            id = replacements.resolve(id);
+            if (id.value >= function.values.size()) {
+                const auto& view = views[id.value - function.values.size()];
+                if (!view.source) return id;
+                id = *view.source;
+                continue;
+            }
+            const auto& value = function.values[id.value];
+            if (value.kind != ValueKind::Cast || value.cast != CastOperation::Reinterpret) return id;
+            id = value.operands.front();
+        }
+    };
     const auto fixed_store = [&](const Available& entry) {
         const auto& access = entry.access;
         return access.address.base != Address::Base::Value && !access.address.index &&
@@ -2104,13 +2130,11 @@ bool forward_memory_values(ManagedFunction& function,
                         return serves(entry, *access) &&
                                function.values[entry.value.value].type == value.type;
                     });
-                const auto bits = reinterpretable_bits(hir_module, value.type);
-                const auto view = !bits ? state.end() : std::find_if(
+                const auto view = std::find_if(
                     state.begin(), state.end(), [&](const Available& entry) {
                         return serves(entry, *access) &&
-                               reinterpretable_bits(
-                                   hir_module,
-                                   function.values[entry.value.value].type) == bits;
+                               reinterpretable(hir_module, subtarget,
+                                               function.values[entry.value.value].type, value.type);
                     });
                 if (rewrite && found != state.end() &&
                     !shared_argument(id, replacements.resolve(found->value))) {
@@ -2156,8 +2180,7 @@ bool forward_memory_values(ManagedFunction& function,
                 if (rewrite && !undefines_memory &&
                     std::any_of(state.begin(), state.end(), [&](const Available& entry) {
                         return same_bytes(entry.access, *access) && !entry.typed &&
-                               !entry.pathed &&
-                               replacements.resolve(entry.value) == replacements.resolve(stored);
+                               !entry.pathed && origin(entry.value) == origin(stored);
                     })) {
                     removed.insert(id.value);
                 }

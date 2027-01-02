@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "middle/abi_value.hpp"
+#include "middle/mir_cleanup.hpp"
 #include "middle/mir_transform.hpp"
 #include "middle/mir_vector_lowering.hpp"
 #include "middle/mir_vector_unit.hpp"
@@ -857,6 +858,54 @@ bool complementary_masks(ManagedFunction& f, ManagedValue& root) {
     return false;
 }
 
+// A packed unit without registers of its own puts a vector from another block
+// together again. Two doublewords are ready for that, narrower lanes are not,
+// so a phi carries the former and its readers see them as the vector.
+void carry_doublewords(ManagedFunction& f, hir::Module& m, const Subtarget& target) {
+    const auto pair = m.vector_of(*m.builtin(BuiltinType::U64), 2);
+    std::vector<BlockId> home(f.values.size());
+    for (const auto& block : f.blocks)
+        for (const auto id : block.values) home[id.value] = block.id;
+    const auto append = [&](ManagedValue v, const ManagedValue& like) {
+        v.id = {static_cast<std::uint32_t>(f.values.size())};
+        v.location = like.location;
+        v.inline_site = like.inline_site;
+        f.values.push_back(std::move(v));
+        return f.values.back().id;
+    };
+    for (auto& block : f.blocks) {
+        std::vector<ValueId> views;
+        // An edge from this block adds to its values.
+        for (std::size_t i = 0; i < block.values.size(); ++i) {
+            const auto id = block.values[i];
+            const auto phi = f.values[id.value];
+            if (phi.kind != K::Phi) break;
+            if (!split(m, target, phi.type) || type_bits(m, phi.type) != 128) continue;
+            const auto lane = *m.type(phi.type).element;
+            if (is_floating(m, lane) || type_bits(m, lane) >= 64) continue;
+            ManagedValue carried;
+            carried.kind = K::Phi;
+            carried.type = pair;
+            for (const auto& edge : phi.incoming) {
+                // Where the value is made, it still is in one register.
+                const auto source = append(make_cast(f, m, pair, C::Reinterpret, edge.value), phi);
+                f.blocks[home[edge.value.value].value].values.push_back(source);
+                carried.incoming.push_back({edge.predecessor, source});
+            }
+            views.push_back(id);
+            const auto words = append(std::move(carried), phi);
+            block.values[i] = words;
+            auto& view = f.values[id.value];
+            view.kind = K::Cast;
+            view.cast = C::Reinterpret;
+            view.operands = {words};
+            view.incoming.clear();
+        }
+        const auto first = std::ranges::find_if(block.values, [&](ValueId id) { return f.values[id.value].kind != K::Phi; });
+        block.values.insert(first, views.begin(), views.end());
+    }
+}
+
 bool use_scalar_lanes(const ManagedFunction& function, const hir::Module& module,
                       const Subtarget& subtarget, const CompilerOptions& options) {
     if (subtarget.target().legalize_vector_arithmetic) {
@@ -868,7 +917,7 @@ bool use_scalar_lanes(const ManagedFunction& function, const hir::Module& module
             std::ranges::all_of(function.values, [&](const auto& v) {
                 return !fixed(module, v.type) ||
                     (is_floating(module, *module.type(v.type).element) && v.kind != K::Parameter &&
-                     v.kind != K::Call && v.kind != K::Phi && v.kind != K::MachineInstruction);
+                     v.kind != K::Call && v.kind != K::MachineInstruction);
             });
     }
     // Without a vector interface or arithmetic, reading scalar lanes
@@ -1079,10 +1128,14 @@ void lower_fixed_vectors(ManagedFunction& function, hir::Module& module,
             if (!slot.is_volatile && !slot.address_taken && !slot.physical_location &&
                 split(module, subtarget, slot.type)) cells.push_back(slot.id);
         if (!cells.empty()) promote_scalar_slots(function, module, cells);
+        // Readers of one vector under several names then share its parts.
+        propagate_trivial_copies(function, module);
     }
     if (options.vector_combine && options.tree_dce && packed_vector_unit(subtarget) &&
         combine_lane_lists(function, module, subtarget, options))
         remove_dead_values(function, module, options.floating_environment);
+    if (packed_vector_unit(subtarget) && subtarget.selected_integer_bits() == 64)
+        carry_doublewords(function, module, subtarget);
     VectorLowering(function, module, subtarget).run(nullptr, scalar, &options);
 }
 

@@ -271,7 +271,7 @@ bool copy_loaded_loop_test(ManagedFunction& function, const ManagedModule& modul
             served.emplace_back(b, issue + delay(trial.values[load.value]));
         };
         const auto room = call_register_room(trial, hir_module, subtarget, options);
-        (void)forward_memory_values(trial, hir_module, target, effects, &room, nullptr, forwarded);
+        (void)forward_memory_values(trial, hir_module, subtarget, effects, &room, nullptr, forwarded);
         if (served.empty()) continue;
         if (options.tree_dce) eliminate_dead_values(trial, hir_module, options.floating_environment);
         const auto frequency = block_frequencies(module, function, hir_module, 1U << 20);
@@ -370,7 +370,7 @@ bool schedule_loop_test_loads(ManagedModule& module, hir::Module& hir_module,
                                                   subtarget.target(), options);
                 const auto room = call_register_room(function, hir_module,
                                                      cpu, options);
-                (void)forward_memory_values(function, hir_module, subtarget.target(),
+                (void)forward_memory_values(function, hir_module, subtarget,
                                             effects ? &*effects : nullptr, &room);
             }
             simplify_rotated_loop(function, hir_module, cpu, options, false);

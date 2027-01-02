@@ -660,16 +660,18 @@ void propagate_phi_scc_copies(ManagedFunction& function) {
 } // namespace
 
 // Bits that pass through a type of the other register bank, as a union's
-// members do, need no moves there and back.
+// members do, need no moves there and back, and a vector that returns to its
+// type is the same one.
 bool uncross_cast(ManagedValue& value, const ManagedFunction& function, const hir::Module& module) {
     if (value.kind != ValueKind::Cast || value.cast != CastOperation::Reinterpret) return false;
     const bool floating = floating_type(module, value.type);
+    const bool vector = vector_type(module, value.type);
     bool crossed = false;
     for (auto source = value.operands.front();;) {
         const auto& step = function.values[source.value];
         if (floating_type(module, step.type) != floating) {
             crossed = true;
-        } else if (crossed) {
+        } else if (crossed || (vector && step.type == value.type && source != value.operands.front())) {
             value.operands.front() = source;
             return true;
         }

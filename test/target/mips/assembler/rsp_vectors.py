@@ -223,6 +223,39 @@ global u32 keep(Row *p, u32 n, u32 *k) {
 homes = [int(at) for at in re.findall(r'\taddiu\t\$a\d,\$sp,(\d+)\n', asm)]
 assert homes and not any(at % 16 for at in homes), (homes, asm)
 
+# A record of two vectors is two registers, through a function that takes and
+# returns it as well, and its copies in memory take vector registers.
+asm = compile_vectors('''
+typedef struct Pair { V hi, lo; } Pair;
+[[always_inline]] static inline Pair step(Pair v, V rate) {
+    Pair r;
+    V t;
+    $::_vmudl(t, v.lo, rate, 9);
+    $::_vmadm(t, v.hi, rate, 9);
+    $::_vmadn(t, v.lo, rate, 8);
+    r.lo = t;
+    $::_vmadh(t, v.hi, rate, 8);
+    r.hi = t;
+    return r;
+}
+global void ramp(V *to, const Pair *from, const V *rate, i32 n) {
+    Pair v = *from;
+    V r = *rate;
+    do {
+        *to++ = v.hi;
+        v = step(v, r);
+    } while (--n != 0);
+}
+global void copy(Pair *to, const Pair *from) { *to = *from; }
+global void clear(Pair *to) { *to = (Pair){}; }
+''')
+body = {name: [op for op in re.findall(r'^\t([a-z]\w*)', text, re.M) if op not in ('jr', 'nop')]
+        for name, text in re.findall(r'^(\w+):\n(.*?)^\.end', asm, re.M | re.S)}
+assert sorted(body['ramp']) == sorted(
+    ['lqv'] * 3 + ['sqv', 'vmudl', 'vmadm', 'vmadn', 'vmadh', 'addiu', 'addiu', 'bne']), asm
+assert body['copy'] == ['lqv', 'lqv', 'sqv', 'sqv'], asm
+assert body['clear'] == ['vxor', 'sqv', 'sqv'], asm
+
 asm = compile_vectors('''
 global V broadcast(in i16 x) { return (V)x; }
 ''')

@@ -4,6 +4,7 @@
 #include "middle/abi_value.hpp"
 #include "middle/mir_call_fields.hpp"
 #include "middle/mir_transform.hpp"
+#include "middle/mir_types.hpp"
 #include "middle/mir_share.hpp"
 #include "middle/mir_profile.hpp"
 
@@ -47,9 +48,9 @@ std::vector<MemoryUnit> plan_memory_units(std::uint64_t size,
     };
     std::vector<Width> widths;
     const auto register_bytes = std::max(1U, subtarget.integer_register_bits() / 8U);
-    const auto vector_bytes = use != MemoryUnitUse::ScalarTransfer
-        ? preferred_vector_bits(subtarget, options, false, 64) / 8U : 0U;
-    for (auto bytes = vector_bytes; bytes >= 16 && bytes > register_bytes; bytes /= 2)
+    const auto vector = use == MemoryUnitUse::ScalarTransfer ? TransferVector{}
+                                                             : transfer_vector(subtarget, options, !load_alignment);
+    for (auto bytes = vector.bytes; bytes >= 2 * vector.lane_bytes && bytes > register_bytes; bytes /= 2)
         widths.push_back({bytes, true});
     for (auto bytes = register_bytes; bytes >= 1; bytes /= 2) widths.push_back({bytes, false});
 
@@ -83,7 +84,7 @@ std::vector<MemoryUnit> plan_memory_units(std::uint64_t size,
         }
         // One byte at a time always has a sequence.
         const auto chosen = best.value_or(Width{1, false});
-        units.push_back({offset, chosen.bytes, chosen.vector});
+        units.push_back({offset, chosen.bytes, chosen.vector, false, vector.lane_bytes});
         offset += chosen.bytes;
     }
     return units;
@@ -111,15 +112,14 @@ hir::TypeId memory_unit_type(hir::Module& module, const MemoryUnit& unit) {
         const auto type = unit.bytes == 4 ? BuiltinType::F32 : BuiltinType::F64;
         return module.add_qualifiers(*module.builtin(type), false, false, true);
     }
-    if (unit.vector) {
-        return module.add_qualifiers(
-            module.vector_of(*module.builtin(BuiltinType::U64), unit.bytes / 8U),
-            false, false, true);
-    }
-    const auto builtin = unit.bytes == 1 ? BuiltinType::U8
-        : unit.bytes == 2 ? BuiltinType::U16
-        : unit.bytes == 4 ? BuiltinType::U32 : BuiltinType::U64;
-    return module.add_qualifiers(*module.builtin(builtin), false, false, true);
+    const auto integer = [&](unsigned bytes) {
+        return *module.builtin(bytes == 1 ? BuiltinType::U8 : bytes == 2 ? BuiltinType::U16
+            : bytes == 4 ? BuiltinType::U32 : BuiltinType::U64);
+    };
+    const auto type = unit.field ? *unit.field
+        : unit.vector ? module.vector_of(integer(unit.lane_bytes), unit.bytes / unit.lane_bytes)
+                      : integer(unit.bytes);
+    return module.add_qualifiers(type, false, false, true);
 }
 
 namespace {
@@ -218,6 +218,81 @@ bool scalar_record_access(const ManagedFunction& function, const ManagedValue& v
     const bool splat = store_kind(value.kind) && zero_splat(function, value.operands[stored_operand(value)]);
     return ((scalar && memory->size <= 8) || splat) && std::has_single_bit(memory->size) &&
         static_cast<std::uint64_t>(memory->address.offset) + memory->size <= size;
+}
+
+// Whether an access reads or writes a whole vector in a record of `size`
+// bytes, which then lives in a cell of its own.
+bool vector_field_access(const hir::Module& module, hir::TypeId type,
+                         const std::optional<MemoryAccess>& memory, std::uint64_t size) {
+    return vector_type(module, type) && !module.type(type).is_atomic && memory && !memory->address.index &&
+        memory->address.offset >= 0 && memory->size &&
+        static_cast<std::uint64_t>(memory->address.offset) + memory->size <= size;
+}
+
+// The vector itself, without the qualifiers or the alignment of one access.
+hir::TypeId plain_vector(hir::Module& module, hir::TypeId type) {
+    const auto element = *module.type(type).element;
+    const auto lanes = module.type(type).lanes;
+    return module.vector_of(module.unqualified(element), lanes);
+}
+
+// The vectors that an object of the type declares, each as the unit that moves
+// it. Long arrays of them end the list early.
+void vector_members(hir::Module& module, const TargetInfo& target, hir::TypeId id, std::uint64_t offset,
+                    std::vector<MemoryUnit>& members) {
+    const auto type = module.type(id);
+    if (type.kind == hir::Type::Kind::Record && type.record) {
+        const auto fields = module.record(*type.record).members;
+        for (const auto& member : fields)
+            if (!member.bit_width) vector_members(module, target, member.type, offset + member.offset, members);
+    } else if (type.kind == hir::Type::Kind::Array && type.element) {
+        const auto stride = hir::layout_size(module, *type.element, target).value_or(0);
+        for (std::uint64_t i = 0; stride && i < type.lanes && members.size() <= 64; ++i) {
+            const auto before = members.size();
+            vector_members(module, target, *type.element, offset + i * stride, members);
+            if (members.size() == before) break;
+        }
+    } else if (vector_type(module, id) && !type.is_atomic) {
+        const auto bytes = hir::natural_size(module, id, target).value_or(0);
+        members.push_back({offset, static_cast<unsigned>(bytes), true, false, 8, plain_vector(module, id)});
+    }
+}
+
+// The declared vectors of each slot's record, listed when first asked for.
+class DeclaredVectors {
+public:
+    DeclaredVectors(const ManagedFunction& function, hir::Module& module, const TargetInfo& target)
+        : function_(function), module_(module), target_(target), members_(function.slots.size()) {}
+
+    const std::vector<MemoryUnit>& of(SlotId slot) {
+        auto& members = members_[slot.value];
+        if (!members) vector_members(module_, target_, function_.slots[slot.value].type, 0, members.emplace());
+        return *members;
+    }
+
+    // Scalars that a copy moves together are no vector's lanes.
+    bool contains(SlotId slot, std::uint64_t offset, std::uint64_t bytes) {
+        return std::ranges::any_of(of(slot), [&](const MemoryUnit& member) {
+            return member.offset == offset && member.bytes == bytes;
+        });
+    }
+
+private:
+    const ManagedFunction& function_;
+    hir::Module& module_;
+    const TargetInfo& target_;
+    std::vector<std::optional<std::vector<MemoryUnit>>> members_;
+};
+
+// Whether an object of the type has a vector that the target takes apart.
+bool divides_vectors(const hir::Module& module, const Subtarget& subtarget, hir::TypeId id) {
+    const auto& type = module.type(id);
+    if (type.kind == hir::Type::Kind::Record && type.record)
+        return std::ranges::any_of(module.record(*type.record).members, [&](const auto& member) {
+            return divides_vectors(module, subtarget, member.type);
+        });
+    if (type.kind == hir::Type::Kind::Array && type.element) return divides_vectors(module, subtarget, *type.element);
+    return vector_type(module, id) && vector_home(module, subtarget, id) == VectorHome::Divided;
 }
 
 unsigned natural_alignment_of(const hir::Module& module, hir::TypeId type,
@@ -802,6 +877,8 @@ private:
     std::optional<ValueId> join_address(const Join& join, std::uint64_t held, const UseLists& uses,
                                         std::unordered_set<std::uint32_t>& removed) {
         const auto phi = function_.values[join.phi.value];
+        // One address joins where a vector would in every lane.
+        if (divides_vectors(module_, subtarget_, phi.type)) held = 0;
         const auto space = [&](const ManagedValue& load) {
             return load.operands.empty() ? 0U
                 : module_.type(function_.values[load.operands[0].value].type).address_space;
@@ -1063,8 +1140,8 @@ private:
         if (extents.empty())
             return plan_memory_units(size, load_alignment, store_alignment, subtarget_, options, use);
         const auto register_bytes = std::max(1U, subtarget_.integer_register_bits() / 8U);
-        const auto vector_bytes = use == MemoryUnitUse::ScalarTransfer
-            ? 0U : preferred_vector_bits(subtarget_, options, false, 64) / 8U;
+        const auto widest = use == MemoryUnitUse::ScalarTransfer ? TransferVector{}
+                                                                 : transfer_vector(subtarget_, options);
         std::vector<MemoryUnit> units;
         unsigned matched = 0;
         for (std::uint64_t offset = 0; offset < size;) {
@@ -1079,13 +1156,13 @@ private:
                     floats(subtarget_, width, aligned_at(store_alignment, offset));
                 const bool vector = !floating && bytes > register_bytes;
                 const bool movable = floating || (std::has_single_bit(bytes) &&
-                    (!vector || (bytes >= 16 && bytes <= vector_bytes)) &&
+                    (!vector || (bytes >= 2 * widest.lane_bytes && bytes <= widest.bytes)) &&
                     subtarget_.memory_access_instructions(
                         options, {width, aligned_at(load_alignment, offset), false, vector}) &&
                     subtarget_.memory_access_instructions(
                         options, {width, aligned_at(store_alignment, offset), true, vector}));
                 if (whole && movable) {
-                    units.push_back({offset, width, vector, floating});
+                    units.push_back({offset, width, vector, floating, widest.lane_bytes});
                     ++matched;
                     offset += bytes;
                     continue;
@@ -1111,11 +1188,26 @@ private:
     // function reads and writes in it and in the other such records that
     // it shares copies with. Something else may read it whole.
     struct LocalRecord {
-        bool splits{}, written{}, whole{};
+        bool splits{}, written{}, whole{}, passed{}, parted{};
         std::vector<MemoryUnit> fields;
+        // Where in memory the record came from and went to, and the scalars
+        // that loops write.
+        std::vector<MemoryAddress> came, went;
+        std::vector<std::uint64_t> counted;
 
-        // Wide units suit a record that only passes through.
-        bool by_field() const { return splits && !fields.empty() && (written || !whole); }
+        // A copy back to where the record came from stores only what changed.
+        bool moves() const {
+            return passed || parted || !std::ranges::all_of(went, [&](const MemoryAddress& place) {
+                return std::ranges::find(came, place) != came.end();
+            });
+        }
+
+        // Wide units suit a record that only passes through, but would take
+        // apart or put together the vectors that the function uses.
+        bool by_field() const {
+            return splits && !fields.empty() &&
+                (written || !whole || std::ranges::any_of(fields, &MemoryUnit::vector));
+        }
     };
 
     struct Candidate {
@@ -1128,7 +1220,8 @@ private:
     // More fields than any register file holds leave the record in memory.
     static bool add_field(LocalRecord& local, const MemoryUnit& field) {
         if (!local.splits || std::ranges::any_of(local.fields, [&](const MemoryUnit& other) {
-                return field.offset == other.offset && field.bytes == other.bytes && field.floating == other.floating;
+                return field.offset == other.offset && field.bytes == other.bytes &&
+                    field.floating == other.floating && field.vector == other.vector;
             })) return false;
         if (local.fields.size() == 64) local.splits = false;
         else local.fields.push_back(field);
@@ -1143,9 +1236,13 @@ private:
     }
 
     std::vector<LocalRecord> local_records(const AccessAnalysis& analysis, std::span<const Candidate> copies,
-                                           const std::vector<std::optional<BlockId>>& placed) const {
+                                           const std::vector<std::optional<BlockId>>& placed,
+                                           const std::array<unsigned, 2>& limits,
+                                           const DominatorTree& dominators) const {
         std::vector<LocalRecord> locals(function_.slots.size());
         if (!function_.labels.empty()) return locals;
+        std::optional<LoopForest> loops;
+        DeclaredVectors declared(function_, module_, target_);
         for (const auto& slot : function_.slots)
             locals[slot.id.value].splits = local_scalar_record(module_, slot, analysis);
         std::unordered_set<std::uint32_t> copied;
@@ -1163,13 +1260,27 @@ private:
             const bool store = store_kind(value.kind);
             const auto type = store ? function_.values[value.operands[stored_operand(value)].value].type : value.type;
             const auto size = module_.record(*module_.type(function_.slots[access->address.id].type).record).size;
+            const bool vector = vector_field_access(module_, type, access, size) &&
+                declared.contains(SlotId{access->address.id}, static_cast<std::uint64_t>(access->address.offset), access->size);
             if (record(type)) {
+                // A call or a return takes it, or a call gives it.
                 local.whole = local.whole || !store;
-            } else if (!scalar_record_access(function_, value, module_, type, access, size)) {
+                local.passed = true;
+            } else if (!vector && !scalar_record_access(function_, value, module_, type, access, size)) {
                 local.splits = false;
             } else if (!store || !zero_splat(function_, value.operands[stored_operand(value)])) {
-                add_field(local, field_unit(static_cast<std::uint64_t>(access->address.offset), access->size, type));
+                const auto offset = static_cast<std::uint64_t>(access->address.offset);
+                auto field = field_unit(offset, access->size, type);
+                if (vector) {
+                    field.vector = true;
+                    field.field = plain_vector(module_, type);
+                }
+                add_field(local, field);
                 local.written = local.written || store;
+                if (store && !vector) {
+                    if (!loops) loops.emplace(function_, dominators);
+                    if (loops->innermost_loop(*placed[value.id.value])) local.counted.push_back(offset);
+                }
             }
         }
         struct Side { std::uint32_t slot; std::uint64_t offset; };
@@ -1183,13 +1294,20 @@ private:
         for (const auto& candidate : copies) {
             const auto& load = function_.values[candidate.copy.load.value];
             const auto source = analysis.access(load);
-            if (!source || source->address.base != MemoryAddress::Base::Slot) continue;
             const auto from = side(source);
             for (const auto store : candidate.copy.stores) {
-                const auto to = side(analysis.access(function_.values[store.value]));
-                if (from && to && locals[to->slot].splits)
+                const auto dest = analysis.access(function_.values[store.value]);
+                const auto to = side(dest);
+                if (!source || source->address.base != MemoryAddress::Base::Slot) {
+                    if (source && to && to->offset == 0) locals[to->slot].came.push_back(source->address);
+                } else if (from && to && locals[to->slot].splits) {
                     flows.push_back({*from, *to, module_.record(*module_.type(load.type).record).size});
-                else locals[source->address.id].whole = true;
+                } else {
+                    auto& local = locals[source->address.id];
+                    local.whole = true;
+                    if (dest && from && from->offset == 0) local.went.push_back(dest->address);
+                    else local.parted = true;
+                }
             }
         }
         // Both sides of a copy, which can be parts of one record, need the
@@ -1214,6 +1332,19 @@ private:
                 field.offset = field.offset - from.offset + to.offset;
                 changed = add_field(target, field) || changed;
             }
+            const auto add = [&](auto& list, const auto& one) {
+                if (std::ranges::find(list, one) != list.end()) return;
+                list.push_back(one);
+                changed = true;
+            };
+            const auto counted = locals[from.slot].counted;
+            for (const auto at : counted)
+                if (at >= from.offset && at < from.offset + bytes) add(target.counted, at - from.offset + to.offset);
+            merge(target.parted, locals[from.slot].parted || from.offset != to.offset);
+            if (from.slot != to.slot) {
+                for (const auto& place : locals[from.slot].came) add(target.came, place);
+                for (const auto& place : locals[from.slot].went) add(target.went, place);
+            }
             return changed;
         };
         std::erase_if(flows, [&](const Flow& flow) { return !locals[flow.from.slot].splits; });
@@ -1223,6 +1354,37 @@ private:
                 changed = share(flow.to, flow.from, flow.bytes) || changed;
                 changed = share(flow.from, flow.to, flow.bytes) || changed;
             }
+        }
+        // What a record moves to another place includes every lane. One that
+        // is read or replaced then costs less inside its vector than the
+        // pieces around it, unless a loop keeps it.
+        for (const auto& slot : function_.slots) {
+            auto& local = locals[slot.id.value];
+            if (!local.splits || !local.whole || !local.moves()) continue;
+            for (const auto& member : declared.of(slot.id)) {
+                if (vector_home(module_, subtarget_, *member.field) == VectorHome::Divided) continue;
+                const auto inside = [&](std::uint64_t at) { return at >= member.offset && at < member.offset + member.bytes; };
+                unsigned lanes = 0;
+                for (const auto& field : local.fields)
+                    if (!field.vector && inside(field.offset)) lanes += field.bytes;
+                if (lanes != 0 && lanes < member.bytes && std::ranges::none_of(local.counted, inside))
+                    add_field(local, member);
+            }
+        }
+        // Lanes narrower than a word cost more than words where they only
+        // pass through: a call would put them together and take them apart,
+        // and a copy of more lanes than the registers hold spills them.
+        for (auto& local : locals) {
+            std::array<unsigned, 2> lanes{};
+            for (const auto& field : local.fields) {
+                if (!field.vector || vector_home(module_, subtarget_, *field.field) != VectorHome::Divided) continue;
+                const auto element = *module_.type(*field.field).element;
+                if (type_bits(module_, element) < subtarget_.integer_register_bits())
+                    lanes[limits[1] && floating_type(module_, element)] += module_.type(*field.field).lanes;
+            }
+            if ((local.passed && lanes[0] + lanes[1] != 0) ||
+                (local.whole && (lanes[0] > 2 * limits[0] || lanes[1] > 2 * limits[1])))
+                local.splits = false;
         }
         return locals;
     }
@@ -1267,12 +1429,17 @@ private:
         std::vector<MemoryUnit> units;
         std::array<unsigned, 2> counts{};
         std::uint64_t offset = 0;
+        // Beside a vector in a register the other bytes may have one too.
+        const bool registers = std::ranges::any_of(fields, [&](const MemoryUnit& field) {
+            return field.vector && vector_home(module_, subtarget_, *field.field) != VectorHome::Divided;
+        });
+        const auto use = registers ? MemoryUnitUse::Transfer : MemoryUnitUse::ScalarTransfer;
         const auto ordinary = [&](std::uint64_t until) {
             for (auto unit : plan_memory_units(until - offset, aligned_at(load_alignment, offset),
-                    aligned_at(store_alignment, offset), subtarget_, options_, MemoryUnitUse::ScalarTransfer)) {
+                    aligned_at(store_alignment, offset), subtarget_, options_, use)) {
                 unit.offset += offset;
                 units.push_back(unit);
-                ++counts[0];
+                ++counts[unit.vector];
             }
             offset = until;
         };
@@ -1303,7 +1470,13 @@ private:
             const auto from = aligned_at(load_alignment, offset), to = aligned_at(store_alignment, offset);
             field.floating = field.floating && floating_cost(subtarget_, field.bytes, from) &&
                 floating_cost(subtarget_, field.bytes, to);
-            if (field.floating || (field.bytes <= register_bytes &&
+            if (field.vector) {
+                // Lowering splits the vectors that the target cannot hold,
+                // like those of plain variables.
+                units.push_back(field);
+                offset += field.bytes;
+                ++counts[1];
+            } else if (field.floating || (field.bytes <= register_bytes &&
                     subtarget_.memory_access_instructions(options_, {field.bytes, from, false, false}) &&
                     subtarget_.memory_access_instructions(options_, {field.bytes, to, true, false}))) {
                 units.push_back(field);
@@ -1494,7 +1667,8 @@ private:
                 if (valid && !copy.stores.empty()) candidates.push_back(std::move(candidate));
             }
         }
-        const auto locals = local_records(analysis, candidates, placed);
+        const auto locals = local_records(analysis, candidates, placed, limits, dominators);
+        const bool vector_registers = transfer_vector(subtarget_, options_).in_register;
         for (auto& candidate : candidates) {
             auto& copy = candidate.copy;
             const auto& casts = candidate.casts;
@@ -1533,14 +1707,32 @@ private:
                     const auto dest = analysis.access(function_.values[store.value]);
                     return local(dest) && scalar_reads[dest->address.id];
                 });
+            // Without a register of its own a vector moves only memory, and
+            // not what a call passes.
+            const auto passed = [&](const std::optional<MemoryAccess>& access) {
+                return access && access->address.base == MemoryAddress::Base::Slot && locals[access->address.id].passed;
+            };
+            const auto use = scalar_copy || (!vector_registers && (passed(source) ||
+                    std::ranges::any_of(copy.stores, [&](ValueId store) {
+                        return passed(analysis.access(function_.values[store.value]));
+                    })))
+                ? MemoryUnitUse::ScalarTransfer : MemoryUnitUse::Transfer;
             // Two words stored separately cannot forward to a wider read.
             // Split where one instruction moves both. At speed split also
             // where integer operations can read spills, and in dispatchers
             // where scalar_copy above excludes the whole function. Two
             // word-sized members then keep their own units across handler
-            // entries and partial updates.
+            // entries and partial updates. Vectors that the function uses
+            // are not words.
             const auto& costs = target_.cost_model;
-            const bool pair = word_pair(value.type) &&
+            const auto vectors = [&](const std::optional<MemoryAccess>& access) {
+                return access && access->address.base == MemoryAddress::Base::Slot &&
+                    std::ranges::any_of(locals[access->address.id].fields, &MemoryUnit::vector);
+            };
+            const bool pair = word_pair(value.type) && !vectors(source) &&
+                std::ranges::none_of(copy.stores, [&](ValueId store) {
+                    return vectors(analysis.access(function_.values[store.value]));
+                }) &&
                 ((costs.word_pair_access && options_.peephole2) ||
                  (options_.optimize_for == OptimizationGoal::Speed &&
                   (costs.integer_spill_operand || !function_.labels.empty())));
@@ -1554,10 +1746,9 @@ private:
             const bool split = !copy.units.empty();
             if (!split) copy.units = source && source->address.base == MemoryAddress::Base::Slot
                 ? source_units(block, position, *source, size, load_alignment,
-                               store_alignment, analysis, options_, scalar_copy
-                                   ? MemoryUnitUse::ScalarTransfer : MemoryUnitUse::Transfer)
+                               store_alignment, analysis, options_, use)
                 : plan_memory_units(size, load_alignment, store_alignment,
-                                    subtarget_, options_);
+                                    subtarget_, options_, use);
             bool recent = false;
             if (managed && !split && source && (source->address.base != MemoryAddress::Base::Slot ||
                 source->address.index) && options_.optimize_for == OptimizationGoal::Speed && options_.tree_fre &&
@@ -1812,13 +2003,15 @@ private:
         return at >= unit.bytes ? 0U : at;
     }
 
-    ValueId load_unit(ValueId address, hir::TypeId type, unsigned alignment) {
+    ValueId load_unit(ValueId address, const MemoryUnit& unit, unsigned alignment) {
         ManagedValue load;
         load.kind = ValueKind::PointerLoad;
-        load.type = type;
+        load.type = memory_unit_type(module_, unit);
         load.operands = {address};
         load.memory_alignment = alignment;
-        return chained(std::move(load));
+        const auto loaded = chained(std::move(load));
+        // Hand on a vector in the type that the function's other accesses have.
+        return unit.field ? reinterpret(loaded, *unit.field) : loaded;
     }
 
     void store_unit(ValueId address, ValueId source, unsigned alignment) {
@@ -1957,11 +2150,12 @@ private:
                     std::vector<std::pair<const MemoryUnit*, ValueId>> values;
                     for (std::uint64_t step = 0; step < members; ++step) {
                         const auto& at = copy.units[run.first + first + begin + step];
-                        values.push_back({&at, filled ? *filled : load_unit(unit_pointer(source, at.offset, type), type,
-                                                         unit_alignment(load, record_type, at))});
+                        values.push_back({&at, filled ? *filled : load_unit(
+                            unit_pointer(source, at.offset, memory_unit_type(module_, at)), at,
+                            unit_alignment(load, record_type, at))});
                     }
                     for (const auto& [at, value] : values)
-                        store_unit(unit_pointer(destination, at->offset, type), value,
+                        store_unit(unit_pointer(destination, at->offset, memory_unit_type(module_, *at)), value,
                                    unit_alignment(store, record_type, *at));
                 }
             };
@@ -1991,7 +2185,7 @@ private:
                     std::vector<ValueId> values;
                     for (std::uint64_t step = 0; step < pass_units; ++step) {
                         values.push_back(filled ? *filled : load_unit(
-                            step == 0 ? from_pass : indexed(from_pass, constant(step)), type, from));
+                            step == 0 ? from_pass : indexed(from_pass, constant(step)), unit, from));
                     }
                     for (std::uint64_t step = 0; step < pass_units; ++step) {
                         store_unit(step == 0 ? to_pass : indexed(to_pass, constant(step)),
@@ -2011,7 +2205,7 @@ private:
                 for (std::uint64_t step = 0; step < pass_units; ++step) {
                     const auto index = step == 0
                         ? first : binary(BinaryOperation::Add, uptr_, first, constant(step));
-                    values.push_back(filled ? *filled : load_unit(indexed(source_run, index), type, from));
+                    values.push_back(filled ? *filled : load_unit(indexed(source_run, index), unit, from));
                 }
                 for (std::uint64_t step = 0; step < pass_units; ++step) {
                     const auto index = step == 0
@@ -2027,7 +2221,7 @@ private:
     ValueId broadcast_byte(ValueId byte, const MemoryUnit& unit) {
         const auto type = memory_unit_type(module_, unit);
         const auto scalar = unit.vector ? *module_.type(type).element : type;
-        const auto bytes = unit.vector ? 8U : unit.bytes;
+        const auto bytes = unit.vector ? unit.lane_bytes : unit.bytes;
         const auto op = bytes == 1 ? CastOperation::Reinterpret : CastOperation::ZeroExtend;
         auto result = add(make_cast(function_, module_, scalar, op, byte));
         if (bytes > 1) {
@@ -2115,7 +2309,7 @@ private:
                 ManagedValue store;
                 store.memory_alignment = destination_alignment;
                 const auto widest = std::max(subtarget_.integer_register_bits() / 8U,
-                    preferred_vector_bits(subtarget_, options, false, 64) / 8U);
+                    transfer_vector(subtarget_, options, set).bytes);
                 if (amount.integer > static_cast<std::uint64_t>(straight_unit_limit(options)) * widest) {
                     // Plan one repeating group, rather than a range-sized list.
                     const auto unit = plan_memory_units(widest,
@@ -2127,8 +2321,9 @@ private:
                     const auto passes = amount.integer / span;
                     const auto rest = amount.integer % span;
                     Copy group;
+                    group.units.assign(members, unit);
                     for (unsigned at = 0; at < members; ++at)
-                        group.units.push_back({static_cast<std::uint64_t>(at) * unit.bytes, unit.bytes, unit.vector});
+                        group.units[at].offset = static_cast<std::uint64_t>(at) * unit.bytes;
                     const auto tail = [&] {
                         Copy copy;
                         copy.units = plan_memory_units(rest,
@@ -2192,7 +2387,7 @@ private:
                         return size <= alignment ? 0U : alignment;
                     };
                     const auto data = filled ? *filled :
-                        load_unit(address(source), type, assumed(from_alignment));
+                        load_unit(address(source), unit, assumed(from_alignment));
                     store_unit(address(destination), data, assumed(to_alignment));
                 });
             };
@@ -2305,7 +2500,7 @@ private:
         auto& units = unit_values_[value.id.value];
         for (const auto& unit : copy.units) {
             const auto type = memory_unit_type(module_, unit);
-            units.push_back(load_unit(unit_pointer(bytes, unit.offset, type), type,
+            units.push_back(load_unit(unit_pointer(bytes, unit.offset, type), unit,
                                       unit_alignment(value, value.type, unit)));
         }
     }
@@ -3507,36 +3702,40 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
             if (argument.slot) eligible[argument.slot->value] = true;
         }
     }
-    // Keep an exact vector field as a single cell when the whole record
-    // travels in one SIMD register. A second layout that divides that object
-    // into smaller pieces makes the slot ineligible for this vector path.
-    struct VectorCell {
+    // A vector that an access or a register piece moves whole keeps one cell.
+    // Scalar accesses of its bytes read or replace lanes.
+    struct VectorField {
         unsigned bytes{};
-        bool other_layout{};
-        std::optional<hir::TypeId> whole;
+        std::optional<hir::TypeId> type;
         std::optional<hir::TypeId> lane;
     };
-    std::vector<VectorCell> vectors(original_slots);
-    const auto mark_vector = [&](SlotId slot, std::uint64_t offset, std::span<const RecordRegisterPiece> pieces) {
-        auto& plan = vectors[slot.value];
-        const auto size = module.record(*module.type(function.slots[slot.value].type).record).size;
-        const auto wide = std::ranges::find_if(pieces, [&](const RecordRegisterPiece& piece) {
-            return module.type(piece.type).kind == hir::Type::Kind::Vector;
-        });
-        if (wide == pieces.end()) {
-            plan.other_layout = true;
-        } else if (pieces.size() != 1 || offset != 0 || wide->offset != 0 || wide->bytes != size) {
-            eligible[slot.value] = false;
-        } else {
-            plan.bytes = wide->bytes;
+    std::vector<std::map<std::uint64_t, VectorField>> vectors(original_slots);
+    const auto vector_field = [&](SlotId slot, std::uint64_t offset, unsigned bytes) -> VectorField& {
+        auto& field = vectors[slot.value][offset];
+        if (field.bytes && field.bytes != bytes) eligible[slot.value] = false;
+        field.bytes = bytes;
+        return field;
+    };
+    // The first vector that the bytes from `first` to `end` touch.
+    const auto touched = [&](SlotId slot, std::uint64_t first, std::uint64_t end) {
+        auto& fields = vectors[slot.value];
+        auto field = fields.upper_bound(first);
+        if (field != fields.begin() && std::prev(field)->first + std::prev(field)->second.bytes > first) --field;
+        return field != fields.end() && field->first < end ? field : fields.end();
+    };
+    struct Words { SlotId slot; std::uint64_t first, end; };
+    std::vector<Words> words;
+    const auto mark_pieces = [&](SlotId slot, std::uint64_t offset, std::span<const RecordRegisterPiece> pieces) {
+        for (const auto& piece : pieces) {
+            const auto at = offset + piece.offset;
+            if (vector_type(module, piece.type)) (void)vector_field(slot, at, piece.bytes);
+            else words.push_back({slot, at, at + piece.bytes});
         }
     };
-    for (const auto& [id, returned] : returns) mark_vector(returned.slot, returned.offset, return_pieces);
-    for (const auto& [id, received] : calls) mark_vector(received.slot, 0, received.pieces);
+    for (const auto& [id, returned] : returns) mark_pieces(returned.slot, returned.offset, return_pieces);
+    for (const auto& [id, received] : calls) mark_pieces(received.slot, 0, received.pieces);
     for (const auto& [id, sent] : arguments)
-        if (sent.slot) for (const auto& use : sent.arguments) mark_vector(*sent.slot, sent.offset, use.pieces);
-    for (std::size_t i = 0; i < original_slots; ++i)
-        if (vectors[i].bytes && vectors[i].other_layout) eligible[i] = false;
+        if (sent.slot) for (const auto& use : sent.arguments) mark_pieces(*sent.slot, sent.offset, use.pieces);
 
     struct Access {
         SlotId slot;
@@ -3544,6 +3743,7 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
         unsigned bytes;
         hir::TypeId type;
         bool store;
+        bool zero;
     };
     std::vector<std::optional<Access>> accesses(original_values);
     std::vector<bool> used(original_slots);
@@ -3585,51 +3785,72 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
         const auto type = store ? function.values[value.operands[stored_operand(value)].value].type
                                 : value.type;
         const auto size = module.record(*module.type(function.slots[address.id].type).record).size;
-        const bool zero = store && zero_splat(function, value.operands[stored_operand(value)]);
-        auto& vector = vectors[address.id];
-        if (vector.bytes) {
-            const auto& field = module.type(type);
-            const bool contained = memory && !memory->address.index && memory->address.offset >= 0 &&
-                static_cast<std::uint64_t>(memory->address.offset) + memory->size <= size && !field.is_atomic;
-            if (!contained) {
-                eligible[address.id] = false;
-                continue;
-            }
-            if (memory->size == size && (field.kind == hir::Type::Kind::Vector || zero)) {
-                if (!zero) {
-                    if (vector.whole && module.type(*vector.whole).element != field.element)
-                        eligible[address.id] = false;
-                    vector.whole = type;
-                }
-            } else if (!store && field.kind == hir::Type::Kind::Builtin &&
-                       std::has_single_bit(memory->size) && memory->size <= 8 &&
-                       static_cast<std::uint64_t>(memory->address.offset) % memory->size == 0) {
-                if (vector.lane && module.type(*vector.lane).builtin != field.builtin)
-                    eligible[address.id] = false;
-                vector.lane = *module.builtin(field.builtin);
-            } else {
-                eligible[address.id] = false;
-            }
-        } else if (!scalar_record_access(function, value, module, type, memory, size)) {
+        const bool vector = vector_field_access(module, type, memory, size);
+        if (!vector && !scalar_record_access(function, value, module, type, memory, size)) {
             eligible[address.id] = false;
             continue;
         }
-        accesses[value.id.value] = Access{SlotId{address.id},
-            static_cast<std::uint64_t>(memory->address.offset),
-            static_cast<unsigned>(memory->size), type, store};
+        const Access access{SlotId{address.id}, static_cast<std::uint64_t>(memory->address.offset),
+            static_cast<unsigned>(memory->size), type, store,
+            store && zero_splat(function, value.operands[stored_operand(value)])};
+        accesses[value.id.value] = access;
         used[address.id] = true;
-        const auto& access = *accesses[value.id.value];
+        if (!vector || access.zero) continue;
+        auto& field = vector_field(access.slot, access.offset, access.bytes);
+        // Registers that hold the record pass the vector on as it is.
+        if (abi && field.type && module.type(*field.type).element != module.type(plain_vector(module, type)).element)
+            eligible[address.id] = false;
+        if (!field.type) field.type = plain_vector(module, type);
+        if (!vectors_convert(module, subtarget, type, *field.type)) eligible[address.id] = false;
+    }
+    for (std::size_t slot = 0; slot < original_slots; ++slot) {
+        std::uint64_t end = 0;
+        for (const auto& [offset, field] : vectors[slot]) {
+            if (offset < end) eligible[slot] = false;
+            end = offset + field.bytes;
+        }
+    }
+    for (const auto& word : words)
+        if (touched(word.slot, word.first, word.end) != vectors[word.slot.value].end()) eligible[word.slot.value] = false;
+    DeclaredVectors declared(function, module, target);
+    for (std::size_t id = 0; id < original_values; ++id) {
+        auto& access = accesses[id];
+        if (!access || !eligible[access->slot.value]) continue;
+        auto& fields = vectors[access->slot.value];
+        if (access->store && !fields.empty()) {
+            // Initializers clear a vector in words where no register is wider.
+            const auto& value = function.values[id];
+            const auto& word = function.values[value.operands[stored_operand(value)].value];
+            access->zero |= word.kind == ValueKind::ConstantInteger && !word.integer && !word.integer_high;
+        }
+        const auto end = access->offset + access->bytes;
+        const auto first = touched(access->slot, access->offset, end);
+        for (auto field = first; field != fields.end() && field->first < end; ++field) {
+            const auto from = std::max(field->first, access->offset);
+            const auto bytes = std::min(field->first + field->second.bytes, end) - from;
+            if (bytes == field->second.bytes && (access->zero || vector_type(module, access->type))) continue;
+            // What is left moves a lane of the vector.
+            const auto lane = access->zero ? unsigned_cell_type(module, static_cast<unsigned>(bytes))
+                                           : module.unqualified(access->type);
+            const bool moves = std::has_single_bit(bytes) && bytes <= 8 && bytes < field->second.bytes &&
+                (access->zero || bytes == access->bytes) &&
+                field->second.bytes % bytes == 0 && (from - field->first) % bytes == 0 &&
+                (abi || declared.contains(access->slot, field->first, field->second.bytes));
+            auto& same = field->second.lane;
+            if (!moves || (abi && (access->store || (same && *same != lane)))) eligible[access->slot.value] = false;
+            same = lane;
+        }
         // A zero fill writes every cell it covers without changing how the
         // field accesses can be represented.
-        if (vector.bytes || (abi && zero && access.bytes == size &&
-                             module.type(type).kind == hir::Type::Kind::Vector)) continue;
-        auto& width = widths[address.id][access.offset];
-        width.widest = std::max(width.widest, access.bytes);
-        width.narrowest = width.narrowest == 0 ? access.bytes : std::min(width.narrowest, access.bytes);
-        if (floating_copy_type(module, type) &&
-            (abi || (floating_cost && !access.store &&
-                floating_cost(subtarget, access.bytes, access.bytes)))) {
-            width.floating = *module.builtin(access.bytes == 4 ? BuiltinType::F32 : BuiltinType::F64);
+        if (first != fields.end() || (access->zero && (!fields.empty() || (abi && access->bytes ==
+                module.record(*module.type(function.slots[access->slot.value].type).record).size)))) continue;
+        auto& width = widths[access->slot.value][access->offset];
+        width.widest = std::max(width.widest, access->bytes);
+        width.narrowest = width.narrowest == 0 ? access->bytes : std::min(width.narrowest, access->bytes);
+        if (floating_copy_type(module, access->type) &&
+            (abi || (floating_cost && !access->store &&
+                floating_cost(subtarget, access->bytes, access->bytes)))) {
+            width.floating = *module.builtin(access->bytes == 4 ? BuiltinType::F32 : BuiltinType::F64);
         }
     }
     if (local_only) {
@@ -3678,15 +3899,14 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
     }
     for (std::size_t index = 0; index < original_slots; ++index) {
         eligible[index] = eligible[index] && used[index];
-        const auto& vector = vectors[index];
-        if (vector.whole && vector.lane &&
-            module.type(*module.type(*vector.whole).element).builtin != module.type(*vector.lane).builtin)
-            eligible[index] = false;
+        if (abi)
+            for (const auto& [offset, field] : vectors[index])
+                if (field.type && field.lane && *module.type(*field.type).element != *field.lane) eligible[index] = false;
     }
     if (std::none_of(eligible.begin(), eligible.end(), [](bool x) { return x; }) &&
         std::ranges::none_of(arguments, [](const auto& item) { return !item.second.slot; })) return false;
 
-    struct Cell { SlotId slot; std::uint64_t offset; unsigned bytes; bool floating; };
+    struct Cell { SlotId slot; std::uint64_t offset; unsigned bytes; bool floating; bool vector{}; };
     std::vector<std::vector<Cell>> cells(original_slots);
     std::vector<SlotId> vector_cells;
     std::unordered_map<std::uint32_t, DebugVariableId> variables;
@@ -3699,21 +3919,6 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
         if (!eligible[index]) continue;
         const auto source = function.slots[index];
         const auto size = module.record(*module.type(source.type).record).size;
-        const auto& vector = vectors[index];
-        if (vector.bytes) {
-            const auto lane = vector.lane.value_or(unsigned_type(8));
-            const auto lane_bytes = hir::natural_size(module, lane, target).value();
-            ManagedSlot cell;
-            cell.id = SlotId{static_cast<std::uint32_t>(function.slots.size())};
-            cell.location = source.location;
-            cell.type = vector.whole ? *vector.whole : module.vector_of(lane, static_cast<std::uint32_t>(vector.bytes / lane_bytes));
-            vector_cells.push_back(cell.id);
-            cells[index].push_back({cell.id, 0, vector.bytes, false});
-            if (const auto variable = variables.find(static_cast<std::uint32_t>(index)); variable != variables.end())
-                add_debug_fragment(function, variable->second, cell.type, 0, vector.bytes, cell.id);
-            function.slots.push_back(std::move(cell));
-            continue;
-        }
         std::vector<std::pair<std::uint64_t, Widths>> extents(
             widths[index].begin(), widths[index].end());
         std::sort(extents.begin(), extents.end(), [](const auto& left, const auto& right) {
@@ -3721,7 +3926,24 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
         });
         std::size_t next_extent = 0;
         std::uint64_t covered = 0;
+        auto vector = vectors[index].begin();
         for (std::uint64_t offset = 0; offset < size;) {
+            if (vector != vectors[index].end() && vector->first == offset) {
+                const auto& field = (vector++)->second;
+                const auto lane = field.lane.value_or(unsigned_type(8));
+                ManagedSlot cell;
+                cell.id = SlotId{static_cast<std::uint32_t>(function.slots.size())};
+                cell.location = source.location;
+                cell.type = field.type ? *field.type : module.vector_of(lane, static_cast<std::uint32_t>(
+                    field.bytes / hir::natural_size(module, lane, target).value()));
+                vector_cells.push_back(cell.id);
+                cells[index].push_back({cell.id, offset, field.bytes, false, true});
+                if (const auto variable = variables.find(static_cast<std::uint32_t>(index)); variable != variables.end())
+                    add_debug_fragment(function, variable->second, cell.type, offset, field.bytes, cell.id);
+                function.slots.push_back(std::move(cell));
+                offset += field.bytes;
+                continue;
+            }
             // Keep the units the accesses already move. Combining narrower
             // units would add packing and unpacking around every copy.
             const auto* whole = covered <= offset && next_extent < extents.size() &&
@@ -3865,9 +4087,9 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
         // Unassigned bytes (including padding) may start at zero. Full writes
         // replace this value; partial writes can then merge without an
         // uninitialized read of the rest of the register unit.
-        for (const auto& cell : cells[slot]) {
-            append(list, anchor, store(cell, cell_zero(list, anchor, cell)));
-        }
+        // Lanes need no such start: a vector without a value has any.
+        for (const auto& cell : cells[slot])
+            if (!cell.vector) append(list, anchor, store(cell, cell_zero(list, anchor, cell)));
     };
     for (auto& block : function.blocks) {
         std::vector<ValueId> values;
@@ -3964,11 +4186,13 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
             };
             const auto pack_pieces = [&](SlotId slot, std::uint64_t offset,
                                          std::span<const RecordRegisterPiece> pieces) {
-                if (vectors[slot.value].bytes)
-                    return std::vector{add(load(cells[slot.value].front()))};
                 std::vector<ValueId> operands;
                 for (const auto& piece : pieces) {
                     const auto start = offset + piece.offset;
+                    if (vector_type(module, piece.type)) {
+                        operands.push_back(add(load(*std::ranges::find(cells[slot.value], start, &Cell::offset))));
+                        continue;
+                    }
                     const auto stop = start + piece.bytes;
                     const auto width = std::bit_ceil(piece.bytes + piece.low_padding_bits / 8U);
                     const auto& source_cells = cells[slot.value];
@@ -4067,8 +4291,10 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
                 for (std::size_t i = 0; i < write.pieces.size(); ++i) {
                     ManagedValue capture;
                     capture.kind = ValueKind::RecordResultPiece;
-                    capture.type = vectors[write.slot.value].bytes
-                        ? function.slots[cells[write.slot.value].front().slot.value].type : write.pieces[i].type;
+                    const auto& piece = write.pieces[i];
+                    capture.type = vector_type(module, piece.type)
+                        ? function.slots[std::ranges::find(cells[write.slot.value], piece.offset, &Cell::offset)->slot.value].type
+                        : piece.type;
                     capture.operands = {write.call};
                     capture.integer = i;
                     carriers.push_back(add(std::move(capture)));
@@ -4130,35 +4356,43 @@ bool scalarize_records(ManagedFunction& function, hir::Module& module, const Sub
                 continue;
             }
             const auto access = *accesses[id.value];
-            const bool zero = access.store && zero_splat(function, original.operands[stored_operand(original)]);
-            if (vectors[access.slot.value].bytes) {
-                const auto& cell = cells[access.slot.value].front();
-                const auto type = function.slots[cell.slot.value].type;
-                if (access.store) {
-                    const auto input = zero ? cell_zero(values, original, cell)
-                        : cast(original.operands[stored_operand(original)], type, CastOperation::Reinterpret);
-                    add(store(cell, input));
-                } else {
-                    auto input = add(load(cell));
-                    if (access.bytes != cell.bytes) {
-                        ManagedValue lane;
-                        lane.kind = ValueKind::ExtractElement;
-                        lane.type = *module.type(type).element;
-                        lane.operands = {input, add(constant(*module.builtin(BuiltinType::Uptr),
-                                                            access.offset / access.bytes))};
-                        input = add(std::move(lane));
-                    }
-                    replacements.add(id, cast(input, access.type, CastOperation::Reinterpret));
-                }
-                removed.insert(id.value);
-                continue;
-            }
+            const bool zero = access.zero;
             std::optional<ValueId> assembled;
             std::optional<ValueId> source;
             for (const auto& cell : cells[access.slot.value]) {
                 const auto first = std::max(cell.offset, access.offset);
                 const auto end = std::min(cell.offset + cell.bytes, access.offset + access.bytes);
                 if (first >= end) continue;
+                if (cell.vector) {
+                    const auto whole = function.slots[cell.slot.value].type;
+                    const auto input = access.store ? original.operands[stored_operand(original)] : ValueId{};
+                    if (end - first == cell.bytes) {
+                        if (!access.store) assembled = add(load(cell));
+                        else if (zero) add(store(cell, cell_zero(values, original, cell)));
+                        else add(store(cell, cast(input, whole, CastOperation::Reinterpret)));
+                        continue;
+                    }
+                    // View the vector in lanes of the access.
+                    const auto bytes = static_cast<unsigned>(end - first);
+                    const auto& scalar = module.type(access.type);
+                    const bool same = !zero && module.unqualified(access.type) == *module.type(whole).element;
+                    const auto lane = same || (!zero && floating_copy_type(module, access.type))
+                        ? *module.builtin(scalar.builtin) : unsigned_type(bytes);
+                    const auto view = same ? whole : module.vector_of(lane, cell.bytes / bytes);
+                    auto vector = cast(add(load(cell)), view, CastOperation::Reinterpret);
+                    const auto index = add(constant(*module.builtin(BuiltinType::Uptr), (first - cell.offset) / bytes));
+                    ManagedValue part;
+                    part.kind = access.store ? ValueKind::InsertElement : ValueKind::ExtractElement;
+                    part.type = access.store ? view : lane;
+                    part.operands = {vector, index};
+                    if (access.store)
+                        part.operands.push_back(zero ? add(constant(lane, 0))
+                                                     : cast(input, lane, CastOperation::Reinterpret));
+                    vector = add(std::move(part));
+                    if (access.store) add(store(cell, cast(vector, whole, CastOperation::Reinterpret)));
+                    else assembled = vector;
+                    continue;
+                }
                 if (cell.floating) {
                     if (zero) {
                         auto bits = constant(function.slots[cell.slot.value].type, 0);
