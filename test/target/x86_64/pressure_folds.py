@@ -27,8 +27,9 @@ for fixture in (tests / "backend/native/scratch_colors.x",
                 tests / "target/x86_64/sse_reload.x",
                 tests / "language/semantics/memory_intrinsics.x", Path(__file__).with_suffix(".x")):
     source = directory / fixture.name
-    source.write_text(fixture.read_text() +
-                      '\n[[abi("sysv_abi")]] global u32 check_pressure() { return (u32)test_entry(); }\n')
+    # A cold function in front of its call would leave its loops rolled.
+    text = fixture.read_text().replace("[[noinline]] static i32 check_copy(", "[[noinline, hot]] static i32 check_copy(")
+    source.write_text(text + '\n[[abi("sysv_abi")]] global u32 check_pressure() { return (u32)test_entry(); }\n')
     flags = {"scratch_colors": ["-g"], "loop_operand_folds": ["-march=x86-64-v3"],
              "sse_reload": [f"-ffixed-xmm{i}" for i in range(6, 16)],
              # Its loops have to stay scalar.

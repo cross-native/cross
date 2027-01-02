@@ -724,7 +724,7 @@ each path and the number of instructions copied per function (see
 | `-ftree-loop-distribute-patterns` | O2 O3 Os Oz | Recognize fills, bit counts and bounded searches and replace loops with inline operations. No library call is introduced. |
 | `-ftree-loop-rotate` | O2 O3 Os Oz | Test continuation at the bottom of the loop. A guard can skip the first pass. Size goals avoid adding the guard. |
 | `-funroll-factor=N` 1..16 | 2 / 4 O2 O3 / AArch64 6 | Maximum number of original iterations per unrolled iteration. |
-| `-funroll-loops` | O2 O3 | Run several iterations per test. This saves branches and exposes independent work at the cost of larger code and sometimes a remainder loop. The RSP limits the group by the vector load and computation latency that independent iterations can cover. |
+| `-funroll-loops` | O2 O3 | Run several iterations per test. This saves branches and exposes independent work at the cost of larger code and sometimes a remainder loop. The RSP limits the group by the vector load and computation latency that independent iterations can cover. Loops of `[[cold]]` functions, and with a sample profile those of functions without samples, stay as they are. |
 | `-funroll-register-pressure` | O2 O3 Os Oz | Limit unrolling by the registers the copies need in each register bank. Turning it off can increase spills. |
 
 Array extents and signed overflow are separate assumptions here.

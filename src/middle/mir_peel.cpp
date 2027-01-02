@@ -2070,6 +2070,7 @@ bool peel_loops_completely(ManagedFunction& function, const ManagedModule& manag
                            ScalarPeelPhase phase, std::uint64_t growth_entry_threshold) {
     bool changed = false;
     const auto fetch = loop_instruction_budget(subtarget, options).fetch;
+    const bool cold = hir_module.function(function.source).temperature == hir::FunctionTemperature::Cold;
     while (true) {
         const DominatorTree dominators(function);
         const LoopForest forest(function, dominators);
@@ -2124,8 +2125,8 @@ bool peel_loops_completely(ManagedFunction& function, const ManagedModule& manag
                 if (batch) break;
                 continue;
             }
-            if (managed.sample_profile && growth_entry_threshold && peel->early.empty() &&
-                peel->growth > fetch && (batch || rarely_entered(loop))) {
+            if ((cold || (managed.sample_profile && growth_entry_threshold)) && peel->early.empty() &&
+                peel->growth > fetch && (cold || batch || rarely_entered(loop))) {
                 if (batch) break;
                 continue;
             }

@@ -19989,6 +19989,11 @@ if(BUILD_TESTING)
     foreach(level O0 O2 Os)
         add_native_matrix_runtime(restrict_pointers restrict-pointers middle "middle;feature.optimization" ${level} -fno-eval-calls)
     endforeach()
+    add_native_matrix_runtime(cold_loops cold-loops middle "middle;feature.optimization;feature.loop" O2 -fno-eval-calls)
+    cross_target_tests(cross_cold_loops "${CMAKE_SOURCE_DIR}/test/middle/cold_loops.py"
+        ARCHS mips
+        LABELS check.codegen middle feature.optimization feature.loop
+        ARGS $<TARGET_FILE:cross_cc>)
     cross_target_tests(cross_restrict_pointers "${CMAKE_SOURCE_DIR}/test/middle/restrict_pointers.py"
         ARCHS x86_64 mips
         LABELS check.codegen middle feature.optimization

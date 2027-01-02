@@ -955,10 +955,15 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             [&, growth_entry_threshold](ManagedFunction& function,
                 FunctionAnalysisManager& analyses) {
                 const auto& cpu = function.processor(subtarget);
+                // Copies only cost a cold function its place in the cache,
+                // and so they do one that the sampling run never observed.
+                if (hir_module.function(function.source).temperature == hir::FunctionTemperature::Cold)
+                    return PassResult::unchanged();
                 const auto& forest = analyses.loops();
                 if (!forest.canonical_loops().empty()) {
                     const auto& dominators = analyses.dominators();
                     const auto counts = sample_block_counts(module, function, hir_module);
+                    if (module.sample_profile && counts.empty()) return PassResult::unchanged();
                     unroll_loops(function, hir_module, options, cpu, forest, dominators, counts,
                                  growth_entry_threshold);
                 }
