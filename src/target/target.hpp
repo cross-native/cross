@@ -391,6 +391,9 @@ enum class InstructionLabelScope { AnyVisible, SameFunction };
 
 struct InstructionOperandEntry {
     InstructionOperandRole role{InstructionOperandRole::Input};
+    // An operand of role InOut whose earlier value only stays in the part
+    // that the instruction does not write.
+    bool keeps{};
     bool allow_register{};
     bool allow_immediate{};
     unsigned register_bits{};

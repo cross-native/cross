@@ -1443,6 +1443,12 @@ InstructionOperandRole operand_role(const ModelInstruction& entry, unsigned inde
     return written ? InstructionOperandRole::Output : InstructionOperandRole::Input;
 }
 
+// Whether a form keeps a part of operand `index` and reads nothing else of it.
+bool keeps_operand(const ModelInstruction& entry, unsigned index) {
+    return std::find(entry.keeps.begin(), entry.keeps.end(), index) != entry.keeps.end() &&
+        !names_operand(entry.reads, index);
+}
+
 // Why an encoded entry gives no built-in form, completing "has no built-in
 // form: "; empty when it gives forms.
 std::string builtin_unavailability(const TargetInfo& target, const ModelInstruction& entry) {
@@ -1632,11 +1638,13 @@ void add_builtin_forms(const TargetInfo& target, std::string_view name,
                     if (entry.x86) {
                         field = entry.x86->operands[slot].field;
                         field.role = operand_role(entry, static_cast<unsigned>(slot), count);
+                        field.keeps = keeps_operand(entry, static_cast<unsigned>(slot));
                         positions[slot] = static_cast<unsigned>(form.operands.size());
                         form.operands.push_back(std::move(field));
                         continue;
                     }
                     field.role = operand_role(entry, static_cast<unsigned>(slot), count);
+                    field.keeps = keeps_operand(entry, static_cast<unsigned>(slot));
                     field.operand_type = type.id;
                     switch (type.kind) {
                     case OperandKind::Register: {

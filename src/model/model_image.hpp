@@ -198,7 +198,7 @@ private:
     RECORD(CpuMemory, name, source_line, size, address, code, data)
     RECORD(CpuInstructionEntry, name, line, instruction, latency, issue, available, minimum_latency,
            minimum_issue)
-    RECORD(InstructionOperandEntry, role, allow_register, allow_immediate, register_bits, immediate_bits,
+    RECORD(InstructionOperandEntry, role, keeps, allow_register, allow_immediate, register_bits, immediate_bits,
            immediate_signed, allow_label, patchable, register_class, assembly_indirect, allow_memory,
            memory_bits, allow_atomic_memory, register_storage, patch_types, immediate_range,
            immediate_minimum, immediate_maximum, patch_address, patch_supports_symbol_relocation,

@@ -1292,8 +1292,9 @@ each function with the assignment proof that also checks `out` parameters
 ([spec.md](spec.md#assignment-of-objects)), before optimization, so `-O` does
 not change what they report. A read at a run-time index is reported only when
 no path assigns any part of the object. A store at a run-time index counts as
-assigning the whole object, as does passing its address to a call or storing
-the address in memory, and copying a whole record or array reads none of its
+assigning the whole object, as does passing its address to a call, storing
+the address in memory, or a built-in that keeps a part of its result operand,
+and copying a whole record or array reads none of its
 scalars. Like C# and Java, the proof evaluates no condition other than a
 translation-time constant, so an object that only a loop assigns is reported
 by `-Wmaybe-uninitialized` even when the loop always runs. A register object

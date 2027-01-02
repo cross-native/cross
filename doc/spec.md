@@ -610,6 +610,9 @@ assigned when it starts.
   passing it or an enclosing object as an `out` argument, or by a store
   through a pointer that the function derived from the object's address. A
   union is assigned by any member.
+- A `$::_mnemonic` form assigns its output operand as a whole. A part that
+  the instruction keeps, as a load into some lanes of a vector does, is not
+  read.
 - Where control flow joins, a leaf is assigned if it is assigned on every path
   into the join.
 

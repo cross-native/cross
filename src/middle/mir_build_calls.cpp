@@ -886,6 +886,9 @@ ContinuationTask<std::optional<ValueId>> ManagedLowerer::lower_machine_instructi
             if (field.role == InstructionOperandRole::Output) continue;
             const auto value = co_await lower_expression_async(argument);
             if (!value) co_return std::nullopt;
+            // The part of its output that a form keeps is not read.
+            if (field.keeps && load_kind(current_.values[value->value].kind))
+                current_.values[value->value].partial_update_read = true;
             operands.push_back(*value);
             continue;
         }
