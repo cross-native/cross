@@ -1177,6 +1177,7 @@ void FunctionPlanner::emit_successor_delay_instruction(
     if (value.frame_effect) emit_frame_instruction(function, value, false);
     else if (value.kind == machine::InstructionKind::Copy) emit_copy(function, value);
     else issue_target(function, value);
+    if (auto* word = std::get_if<IssuedInstruction>(&plan_.hazards.records().back())) word->of_target = true;
     // The target retains its transfer and the padding after its resume
     // label. The textual fallthrough of an unconditional or annulled
     // edge does not execute the copied transfer.

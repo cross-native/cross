@@ -117,6 +117,8 @@ struct IssuedInstruction {
     machine::BlockId block;
     unsigned width{1};
     WordFlow flow{WordFlow::Next};
+    // In a delay slot, a copy of the word in front of the branch's target.
+    bool of_target{};
     HazardGap padding{HazardGap::None};
 
     bool nop() const { return opcode == InstructionCostId{Instruction::Nop}; }

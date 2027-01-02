@@ -1311,13 +1311,16 @@ void align_paired_loops(HazardPass& hazards, const Subtarget& cpu, const EdgeCou
 
 // Order the words between labels, transfers, and words with other effects
 // by the tuned CPU's costs where the last of them then issues sooner. By
-// now frames, expansions, and slots are final. Only ordinary reads can pass one
-// another. With `ordered_traps` all accesses also keep their order
-// relative to operations that may trap.
+// now frames and expansions are final, and so are slots but the empty ones,
+// which take a word on two pipes where that saves a clock. Only ordinary reads
+// can pass one another. With `ordered_traps` all accesses also keep their
+// order relative to operations that may trap.
 template<bool Pairs, class Clock>
 static void schedule_words(HazardPass& hazards, const Subtarget& subtarget, bool ordered_traps, Clock initial) {
     const auto words = hazards.records();
-    const auto get = [&](std::size_t i) { return std::get_if<IssuedInstruction>(&words[i]); };
+    std::vector<bool> emptied(words.size());
+    std::map<std::size_t, std::string> heads;
+    const auto get = [&](std::size_t i) { return emptied[i] ? nullptr : std::get_if<IssuedInstruction>(&words[i]); };
     // A write that later words must stay clear of, or the reader of one.
     const auto guarded = [](const IssuedInstruction& word) {
         return !word.effects.resources.empty() || word.effects.in(HazardEvent::Cache);
@@ -1370,7 +1373,23 @@ static void schedule_words(HazardPass& hazards, const Subtarget& subtarget, bool
         while (end < words.size() && movable[end] && end - begin < native::ScheduleGraph::capacity &&
                get(end)->directive_offset == get(begin)->directive_offset) ++end;
         const auto count = static_cast<unsigned>(end - begin);
-        if (count < 2) continue;
+        // The slot of the transfer behind them may take one of them if it is
+        // empty, or if it holds a copy of the word in front of its target,
+        // `head`, where the branch would then go.
+        bool fills = false;
+        std::optional<std::size_t> head;
+        if (Pairs && subtarget.has_feature(Feature::Rsp) && kept.empty() && end + 1 < words.size()) {
+            const auto *transfer = get(end), *next = get(end + 1);
+            fills = transfer && next && slot[end + 1] &&
+                (transfer->flow == WordFlow::Conditional || transfer->flow == WordFlow::Jump);
+            if (fills && !next->nop()) {
+                const auto target = layout ? layout->target(*transfer) : std::nullopt;
+                const auto* first = target && *target > 0 && *target < end ? get(*target - 1) : nullptr;
+                fills = first && next->of_target && first->mnemonic == next->mnemonic && first->operands == next->operands;
+                if (fills) head = *target - 1;
+            }
+        }
+        if (count < 2 && !fills) continue;
 
         // The words that run right before and after these.
         auto entry = initial;
@@ -1402,101 +1421,165 @@ static void schedule_words(HazardPass& hazards, const Subtarget& subtarget, bool
         std::vector<IssuedOp> ops;
         ops.reserve(count);
         for (auto i = begin; i < end; ++i) ops.push_back(issued_op<Pairs>(subtarget, *get(i), ordered_traps));
-        const auto finish = [&](std::span<const unsigned> order) {
-            auto clock = entry;
-            for (const auto i : order) clock.issue(ops[i]);
-            for (const auto& op : after) clock.issue(op);
-            if constexpr (Pairs) {
-                if (taken) {
-                    clock.taken(layout->pc[*taken]);
-                    // Include enough of the successor for a late result
-                    // in the slot and a missed first pair to matter.
-                    unsigned issued = 0;
-                    for (auto i = *taken; i < words.size() && issued < 8; ++i) {
-                        if (std::holds_alternative<LayoutDirective>(words[i])) break;
-                        if (!get(i)) continue;
-                        if (i >= begin && i < end) clock.issue(ops[order[i - begin]]);
-                        else clock.issue(issued_op<true>(subtarget, *get(i), ordered_traps));
-                        ++issued;
-                        if (slot[i]) break;
+        struct Plan {
+            unsigned before{}, cycles{};
+            std::vector<unsigned> order;
+        };
+        // The best order found of `ops` in front of `after`, with its clocks
+        // and those of the order they are in.
+        const auto solve = [&](const std::vector<IssuedOp>& ops, const std::vector<IssuedOp>& after, bool fewer,
+                               std::optional<std::size_t> taken) {
+            const auto count = static_cast<unsigned>(ops.size());
+            const auto finish = [&](std::span<const unsigned> order) {
+                auto clock = entry;
+                for (const auto i : order) clock.issue(ops[i]);
+                for (const auto& op : after) clock.issue(op);
+                if constexpr (Pairs) {
+                    if (taken) {
+                        clock.taken(layout->pc[*taken]);
+                        // Include enough of the successor for a late result
+                        // in the slot and a missed first pair to matter.
+                        unsigned issued = 0;
+                        for (auto i = *taken; i < words.size() && issued < 8; ++i) {
+                            if (std::holds_alternative<LayoutDirective>(words[i])) break;
+                            if (!get(i) || (i < end && i >= begin + count)) continue;
+                            if (i >= begin && i < end) clock.issue(ops[order[i - begin]]);
+                            else clock.issue(issued_op<true>(subtarget, *get(i), ordered_traps));
+                            ++issued;
+                            if (slot[i]) break;
+                        }
                     }
                 }
-            }
-            return clock.cycle();
-        };
-        std::vector<unsigned> best(count);
-        std::iota(best.begin(), best.end(), 0U);
-        const auto original = finish(best);
-        auto busy = entry.cycle();
-        for (const auto* list : {&ops, &after})
-            for (const auto& op : *list) busy += op.memory ? 1U : op.issue;
-        if constexpr (Pairs) {
-            if (original <= (count + after.size() + 1) / 2) continue;
-        } else if (original == busy) continue;
-
-        native::ScheduleGraph graph;
-        for (auto j = count; j-- > 0;) {
-            const auto& b = ops[j];
+                return clock.cycle();
+            };
+            Plan plan;
+            plan.order.resize(count);
+            std::iota(plan.order.begin(), plan.order.end(), 0U);
+            plan.before = plan.cycles = finish(plan.order);
+            auto busy = entry.cycle();
+            for (const auto* list : {&ops, &after})
+                for (const auto& op : *list) busy += op.memory ? 1U : op.issue;
             if constexpr (Pairs) {
-                if (count < native::ScheduleGraph::capacity)
-                    for (const auto& consumer : after)
-                        if ((b.itself.writes & consumer.itself.reads).any())
-                            graph.dependence(j, count, b.latency);
+                if (plan.before <= (count + after.size() + 1) / 2 || fewer) return plan;
+            } else if (plan.before == busy) return plan;
+
+            native::ScheduleGraph graph;
+            for (auto j = count; j-- > 0;) {
+                const auto& b = ops[j];
+                if constexpr (Pairs) {
+                    if (count < native::ScheduleGraph::capacity)
+                        for (const auto& consumer : after)
+                            if ((b.itself.writes & consumer.itself.reads).any())
+                                graph.dependence(j, count, b.latency);
+                }
+                for (auto i = j; i-- > 0;) {
+                    const auto& a = ops[i];
+                    if ((a.itself.writes & b.itself.reads).any()) graph.dependence(i, j, a.latency);
+                    const bool loads = Pairs && a.ordinary_load && b.ordinary_load;
+                    if (a.memory && b.memory && !loads) graph.dependence(i, j, a.issue);
+                    else if ((a.ordered && b.ordered && !loads) || (a.all.writes & (b.all.reads | b.all.writes)).any() ||
+                             (a.all.reads & b.all.writes).any()) graph.precede(i, j);
+                }
             }
-            for (auto i = j; i-- > 0;) {
-                const auto& a = ops[i];
-                if ((a.itself.writes & b.itself.reads).any()) graph.dependence(i, j, a.latency);
-                const bool loads = Pairs && a.ordinary_load && b.ordinary_load;
-                if (a.memory && b.memory && !loads) graph.dependence(i, j, a.issue);
-                else if ((a.ordered && b.ordered && !loads) || (a.all.writes & (b.all.reads | b.all.writes)).any() ||
-                         (a.all.reads & b.all.writes).any()) graph.precede(i, j);
+            // Where -mfix4300 separates multiplies, the ends of the region do
+            // not take one that meets an unknown or another multiply.
+            const auto meets = [&](std::size_t i, bool within) {
+                const auto* word = within ? get(i) : nullptr;
+                return !word || word->effects.fp_multiply;
+            };
+            const bool opens = ops.front().multiply || !meets(begin - 1, begin > 0);
+            const bool closes = ops.back().multiply || !meets(end, end < words.size());
+            // Stores that wait for each other leave gaps that only other work
+            // fills, so one order spends none of it before the last of them.
+            for (const bool stores_first : {false, true}) {
+                auto clock = entry;
+                auto stores = std::ranges::count_if(ops, &IssuedOp::store);
+                std::vector<unsigned> order;
+                const bool complete = graph.schedule(count,
+                    [&](unsigned i) {
+                        if constexpr (Pairs)
+                            return std::pair{clock.start(ops[i]), stores_first && !ops[i].memory};
+                        return std::pair{clock.start(ops[i]), stores_first && stores > 1 && !ops[i].store};
+                    },
+                    [&](unsigned i) {
+                        clock.issue(ops[i]);
+                        stores -= ops[i].store;
+                        order.push_back(i);
+                    },
+                    [&](unsigned i) {
+                        return !ops[i].multiply || ((order.empty() ? opens : !ops[order.back()].multiply) &&
+                                                    (order.size() + 1 < count || closes));
+                    });
+                if (const auto cycles = complete ? finish(order) : plan.cycles; cycles < plan.cycles) {
+                    plan.cycles = cycles;
+                    plan.order = std::move(order);
+                }
             }
-        }
-        // Where -mfix4300 separates multiplies, the ends of the region do
-        // not take one that meets an unknown or another multiply.
-        const auto meets = [&](std::size_t i, bool within) {
-            const auto* word = within ? get(i) : nullptr;
-            return !word || word->effects.fp_multiply;
+            return plan;
         };
-        const bool opens = ops.front().multiply || !meets(begin - 1, begin > 0);
-        const bool closes = ops.back().multiply || !meets(end, end < words.size());
-        // Stores that wait for each other leave gaps that only other work
-        // fills, so one order spends none of it before the last of them.
-        auto cost = original;
-        for (const bool stores_first : {false, true}) {
-            auto clock = entry;
-            auto stores = std::ranges::count_if(ops, &IssuedOp::store);
-            std::vector<unsigned> order;
-            const bool complete = graph.schedule(count,
-                [&](unsigned i) {
-                    if constexpr (Pairs)
-                        return std::pair{clock.start(ops[i]), stores_first && !ops[i].memory};
-                    return std::pair{clock.start(ops[i]), stores_first && stores > 1 && !ops[i].store};
-                },
-                [&](unsigned i) {
-                    clock.issue(ops[i]);
-                    stores -= ops[i].store;
-                    order.push_back(i);
-                },
-                [&](unsigned i) {
-                    return !ops[i].multiply || ((order.empty() ? opens : !ops[order.back()].multiply) &&
-                                                (order.size() + 1 < count || closes));
-                });
-            if (const auto cycles = complete ? finish(order) : cost; cycles < cost) {
-                cost = cycles;
-                best = std::move(order);
+        auto best = solve(ops, after, count < 2, taken);
+        // A word that no later one needs can run in the empty slot.
+        std::optional<unsigned> donor;
+        if (fills) {
+            const auto& transfer = after.front().all;
+            auto reads = transfer.reads, writes = transfer.writes;
+            bool memory = false, store = false;
+            for (auto i = count; i-- > 0;) {
+                const auto& op = ops[i];
+                if (op.width == 1 && !(op.all.writes & (reads | writes)).any() && !(op.all.reads & writes).any() &&
+                    !(op.memory && (store || (op.store && memory)))) {
+                    auto rest = ops, behind = after;
+                    rest.erase(rest.begin() + i);
+                    behind[1] = op;
+                    if (auto plan = solve(rest, behind, rest.size() < 2, head ? head : taken); plan.cycles < best.cycles) {
+                        plan.before = best.before;
+                        best = std::move(plan);
+                        donor = i;
+                    }
+                }
+                reads |= op.all.reads;
+                writes |= op.all.writes;
+                memory |= op.memory;
+                store |= op.store;
             }
         }
-        if (cost == original) continue;
+        if (best.cycles == best.before) continue;
         std::vector<IssuedInstruction> ordered;
         ordered.reserve(count);
-        for (const auto i : best) ordered.push_back(std::move(*get(begin + i)));
+        for (const auto i : best.order) ordered.push_back(std::move(*get(begin + i + (donor && i >= *donor))));
+        if (donor && head) {
+            auto& transfer = *get(end);
+            const auto* label = *head ? std::get_if<PlannedLabel>(&words[*head - 1]) : nullptr;
+            const auto name = label ? label->name : transfer.targets.front() + ".head";
+            if (!label) heads.emplace(*head, name);
+            const auto fields = transfer.field_ends.size();
+            transfer.operands.replace(fields > 1 ? transfer.field_ends[fields - 2] + 1 : 0, transfer.operands.npos, name);
+            transfer.field_ends.back() = transfer.operands.size();
+            transfer.targets.front() = name;
+        }
+        if (donor) {
+            auto& filled = *get(end + 1);
+            auto word = std::move(*get(begin + *donor));
+            word.directive_offset = filled.directive_offset;
+            filled = std::move(word);
+            emptied[end - 1] = true;
+        }
         std::ranges::move(ordered, words.begin() + static_cast<std::ptrdiff_t>(begin));
         changed = true;
     }
     if (changed && !kept.empty() &&
         !hazards.verify([](const IssuedInstruction&) { return true; }).empty())
         std::ranges::move(kept, words.begin());
+    if (std::ranges::find(emptied, true) == emptied.end()) return;
+    std::vector<PlannedCode> code;
+    for (std::size_t i = 0; i < words.size(); ++i) {
+        if (const auto head = heads.find(i); head != heads.end()) {
+            const auto& first = std::get<IssuedInstruction>(words[i]);
+            code.push_back(PlannedLabel{head->second, false, first.directive_offset, first.debug_mark});
+        }
+        if (!emptied[i]) code.push_back(std::move(words[i]));
+    }
+    hazards.rebuild(std::move(code));
 }
 
 void schedule_issued_words(HazardPass& hazards, const Subtarget& subtarget, bool ordered_traps) {
