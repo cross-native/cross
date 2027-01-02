@@ -246,6 +246,7 @@ inline std::optional<std::uint32_t> named_relocation(unsigned machine, std::stri
         {"R_MIPS_PC19_S2", 63},
         {"R_MIPS_PCHI16", 64},
         {"R_MIPS_PCLO16", 65},
+        {"R_MIPS_RSP_LO7", 200},
         {"R_MIPS16_26", 100},
         {"R_MIPS16_GPREL", 101},
         {"R_MIPS16_GOT16", 102},

@@ -1359,7 +1359,11 @@ flag registers. Unknown words appear as `.word`.
 
 Displacements are bytes. The signed seven-bit field counts units of
 1, 2, 4 or 8 bytes for byte, short, long or double transfers, 8 for
-packed transfers (`pv`, `uv`), and 16 for the rest.
+packed transfers (`pv`, `uv`), and 16 for the rest. `%lo(symbol)` is a
+displacement too, as in `lqv $v08[0],%lo(weights)($zero)`. It reaches 64
+units from both ends of DMEM, which for `lqv` are the first and the last
+1024 bytes. `ld` reports an address that lies between, or between two
+units. Only Cross's linker knows this relocation, number 200.
 
 The `n64-rsp` profile uses the `x32-rsp` Cross ABI. Selecting
 `-march=rsp` with `x32` also selects this ABI. Define an eight-lane
@@ -1417,6 +1421,17 @@ registers are free, and otherwise loads them where it reads them, as it
 does around calls. A zero vector is a `vxor` where the low accumulator
 is dead and a load elsewhere. Load the linked data image even for code
 without named global objects.
+
+Scalar code names global objects and fixed addresses without a base
+register, also with an index. A whole vector reaches only 1024 bytes
+that way, so the profile selects two [data bases](models.md#data-base-entries)
+with the base `zero`. `rsp-constants` says that `.rodata.cst16` lies in
+the first 1024 bytes of DMEM, and `rsp-sdata` says it of `.sdata`, for
+objects such as `[[section(".sdata")]] global V state;`. The layout
+`model/rsp.ld` places both sections first. A link fails when another
+layout or more constants put one of them higher. Select the entry that
+still holds with `-mdata-bases=NAME`, or `-mdata-bases=none`, and the
+code computes the other addresses with an `addiu`.
 
 Whole vectors use `lqv` and `sqv`. A pointer to a vector typedef with
 `[[aligned(1)]]` selects pairs with `lrv` and `srv` for arbitrary byte

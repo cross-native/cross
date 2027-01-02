@@ -163,8 +163,8 @@ global void run() {
 }
 ''')
 listed = body(bus, '-fasm-clocks')
-assert listed[2].endswith('# clock 6 pair 1 wait 1 vector wait 1 memory wait 1 vector'), listed
-assert listed[3].endswith('# clock 6 pair 2')
+assert listed[1].endswith('# clock 5 pair 1 wait 1 vector wait 1 memory wait 1 vector'), listed
+assert listed[2].endswith('# clock 5 pair 2')
 
 # Identical suffixes at different clocks must still share code. The
 # jump and its filled slot are inserted after local scheduling.

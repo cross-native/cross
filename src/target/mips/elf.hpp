@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 
 namespace cross::mips {
 
@@ -68,6 +69,8 @@ inline constexpr std::uint32_t r_mips_copy = 126;
 inline constexpr std::uint32_t r_mips_jump_slot = 127;
 inline constexpr std::uint32_t r_mips_pc32 = 248;
 inline constexpr std::uint32_t r_mips_eh = 249;
+// Cross's own: the displacement of an RSP vector load or store.
+inline constexpr std::uint32_t r_mips_rsp_lo7 = 200;
 
 // Compressed instruction relocations. Data relocations use the base ABI.
 inline constexpr std::uint32_t r_mips16_26 = 100;
@@ -240,6 +243,26 @@ inline constexpr std::uint32_t jump26_mask = 0x3ffffff;
 constexpr std::uint32_t insert_field(std::uint32_t word, std::uint32_t field,
                                      std::uint32_t mask = 0xffffU) {
     return (word & ~mask) | (field & mask);
+}
+
+// An RSP vector access counts its signed seven-bit displacement in
+// elements, which the format field of its word tells. Addresses are
+// modulo the 4096 bytes of data memory.
+constexpr int rsp_scale(std::uint32_t word) {
+    switch ((word >> 11U) & 31U) {
+    case 0: return 1;
+    case 1: return 2;
+    case 2: return 4;
+    case 3: case 6: case 7: return 8;
+    default: return 16;
+    }
+}
+inline constexpr std::uint32_t rsp_displacement_mask = 127;
+constexpr std::optional<std::uint32_t> rsp_displacement(std::uint32_t word, std::uint64_t address) {
+    const auto offset = static_cast<int>(address & 2047U) - static_cast<int>(address & 2048U);
+    const auto scale = rsp_scale(word);
+    if (offset % scale != 0 || offset < -64 * scale || offset >= 64 * scale) return std::nullopt;
+    return static_cast<std::uint32_t>(offset / scale) & rsp_displacement_mask;
 }
 
 } // namespace cross::mips

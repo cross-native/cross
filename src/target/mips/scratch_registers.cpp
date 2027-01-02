@@ -606,7 +606,7 @@ std::pair<unsigned, unsigned> MachineLowerer::naked_scratches(const machine::Fun
         // A data base addresses an object that is not thread-local.
         const auto* symbol = std::get_if<machine::SymbolOperand>(&value.operands.front());
         const bool tls = symbol && thread_local_object(hir_, *symbol);
-        if (!tls && symbol && object_data_base(hir_, options_, *symbol)) return {};
+        if (!tls && symbol && object_data_base(hir_, options_, *symbol) && !value.may_be_unaligned) return {};
         const bool stage = opcode == Opcode::FglobalLoad || opcode == Opcode::GlobalStore ||
                            opcode == Opcode::FglobalStore;
         return {unsigned(stage) + unsigned(tls), 0U};

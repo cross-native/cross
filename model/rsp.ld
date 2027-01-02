@@ -6,7 +6,7 @@ image imem (.v = 0x1000, .p = 0) {
     assert(.v <= 0x2000, "RSP IMEM exceeds 4096 bytes");
 }
 image dmem (.v = 0, .p = 0) {
-    data { *:*(.rodata* .sdata* .data*) };
+    data { *:*(optional(.rodata.cst16)) *:*(.sdata*) *:*(.rodata* .data*) };
     [[noload]] bss { *:*(.sbss* .bss* optional(COMMON)) };
     assert(.v <= 0x1000, "RSP DMEM exceeds 4096 bytes");
 }

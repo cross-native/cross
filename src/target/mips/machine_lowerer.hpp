@@ -462,6 +462,8 @@ private:
 
     bool fold_data_base_addresses(machine::Function& function);
 
+    bool fold_low_addresses(machine::Function& function) const;
+
     bool absolute_unreachable(const machine::SymbolOperand& symbol) const;
 
     static bool pic_invariant(Opcode opcode);

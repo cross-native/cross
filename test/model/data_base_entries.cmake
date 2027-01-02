@@ -41,7 +41,9 @@ endfunction()
 if(TEST_ARCH STREQUAL "mips")
     run(print-data-bases --print-data-bases)
     expect(print-data-bases "${stdout}"
-        "(^|\n)mips-gp  base: gp  sections: [.]sdata,[.]sbss  max_size: 8  kinds: writable  external: yes  source: shipped:mips[.]xm:[0-9]+\n")
+        "(^|\n)mips-gp  base: gp  sections: [.]sdata,[.]sbss  max_size: 8  kinds: writable  external: yes  source: shipped:mips[.]xm:[0-9]+\n"
+        "\nrsp-constants  base: zero  sections: [.]rodata[.]cst16  max_size: 0  kinds: writable  external: no  source: shipped:mips[.]xm:[0-9]+\n"
+        "\nrsp-sdata  base: zero  sections: [.]sdata  max_size: 0  kinds: writable  external: no  source: shipped:mips[.]xm:[0-9]+\n")
 endif()
 
 set(model "${OUTPUT}/data-bases.xm")
@@ -271,13 +273,13 @@ optimization "o" {
 # The target decides which registers can hold a base; a selected entry
 # whose register cannot, or whose register carries ABI arguments, is
 # reported at its base property.
-expect_rejected(k0 2 "data_base 'd' base register 'k0' cannot hold a data base on mips; it uses 'gp'" [=[
+expect_rejected(k0 2 "data_base 'd' base register 'k0' cannot hold a data base on mips; it uses 'gp', 'zero'" [=[
 data_base "d" {
     base = "k0";
     sections = [".kdata"];
 }
 ]=] -mdata-bases=d)
-expect_rejected(rbx 2 "data_base 'd' base register 'rbx' cannot hold a data base on mips; it uses 'gp'" [=[
+expect_rejected(rbx 2 "data_base 'd' base register 'rbx' cannot hold a data base on mips; it uses 'gp', 'zero'" [=[
 data_base "d" {
     base = "rbx";
     sections = [".kdata"];

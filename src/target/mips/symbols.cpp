@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "target/mips/native_backend.hpp"
+#include "backend/native/literal_pool.hpp"
 #include "middle/mir_share.hpp"
 #include "middle/shrink_wrap.hpp"
 #include "target/mips/bit_operations.hpp"
 #include "target/mips/conversions.hpp"
+#include "target/mips/features.hpp"
 #include "target/mips/function_plan.hpp"
 
 namespace cross::mips {
@@ -70,6 +72,15 @@ bool initial_exec(PicModel pic, const CompilerOptions& options, const hir::Objec
     if (options.pie) return !object.definition;
     if (options.position_independent) return true;
     return !(object.definition && object.linkage != Linkage::Global);
+}
+
+bool low_addresses(const Subtarget& subtarget, const CompilerOptions& options) {
+    return subtarget.has_feature(Feature::Rsp) && options.code_model == CodeModel::Tiny;
+}
+
+bool low_constants(const Subtarget& subtarget, const CompilerOptions& options) {
+    const auto* base = native::merged_data_base(options, 16);
+    return low_addresses(subtarget, options) && base && base->base == "zero";
 }
 
 const hir::Object* pcrel_object(const Subtarget& subtarget, const CompilerOptions& options,

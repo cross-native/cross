@@ -141,8 +141,10 @@ the full 1 MiB copied by IPL3.
 The [RSP](targets.md#nintendo-64-signal-processor) runs a separate program
 in IMEM. Profile `n64-rsp` selects big-endian MIPS, plain symbol names and
 `-mcmodel=tiny`. Code starts at 0x1000 and data at zero, so one signed
-low half suffices for an address. There is no startup code. For example,
-save this program as `add.x`.
+low half suffices for an address. The vector constants of the compiler
+come first in DMEM, followed by `.sdata`, where vector instructions need
+no base register. There is no startup code. For example, save this
+program as `add.x`.
 
 ```text
 global u32 item = 123;
@@ -255,7 +257,9 @@ must finish its use of the accumulator, flags and divider before
 calling. This routine overwrites the accumulator.
 
 Save the following layout as `slot.ld`. The virtual addresses resolve
-the call and the address of `bias`. Both files start at byte zero.
+the call and the address of `bias`. Both files start at byte zero. The
+data lies above the first 1024 bytes of DMEM. Compile a routine that has
+vector constants for such a slot with `-mdata-bases=none`.
 
 ```text
 image imem (.v = 0x1800, .p = 0) {

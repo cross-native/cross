@@ -311,11 +311,11 @@ bool MachineLowerer::select_integer_immediates(machine::Function& function) {
 bool MachineLowerer::unchanging_vector(const machine::Instruction& value) const {
     if (!subtarget_.has_feature(Feature::Rsp) || value.has_side_effects) return false;
     const auto opcode = decode_opcode(value.opcode);
-    if (opcode == Opcode::RspSplat)
-        return !value.operands.empty() ||
-            (value.uses.front().kind == machine::RegisterKind::Physical && !value.uses.front().id);
-    const auto* symbol = opcode == Opcode::FglobalLoad
-        ? std::get_if<machine::SymbolOperand>(&value.operands.front()) : nullptr;
+    const bool fixed = !value.uses.empty() && value.uses.front().kind == machine::RegisterKind::Physical &&
+        !value.uses.front().id;
+    if (opcode == Opcode::RspSplat) return !value.operands.empty() || fixed;
+    const auto* symbol = opcode == Opcode::FglobalLoad ? std::get_if<machine::SymbolOperand>(&value.operands.front())
+        : opcode == Opcode::FpointerLoad && fixed ? low_part_symbol(value) : nullptr;
     return symbol && symbol->object && hir::is_const_storage(hir_, hir_.object(*symbol->object).type);
 }
 

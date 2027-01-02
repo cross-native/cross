@@ -359,10 +359,15 @@ bool MachineLowerer::fold_pointer_offsets(machine::Function& function) {
                 const auto pointer = address.mode.bits == 32
                     ? static_cast<std::uint64_t>(static_cast<std::int32_t>(sum)) : sum;
                 const auto high = pointer - static_cast<std::uint64_t>(low);
+                const bool vector = data.mode.bits == 128 && subtarget_.has_feature(Feature::Rsp);
                 if (high && std::in_range<std::int16_t>(low + tail) &&
                     std::in_range<std::int32_t>(static_cast<std::int64_t>(high))) {
                     const auto bits = address.mode.bits == 32 ? static_cast<std::uint32_t>(high) : high;
                     accesses[address.id].push_back({&instruction, bits, low});
+                } else if (!high && std::in_range<std::int16_t>(low + tail) &&
+                           (!vector || rsp_vector_reach(low, instruction.may_be_unaligned))) {
+                    replacement = machine::Register::physical_register({0}, address.mode);
+                    displacement = static_cast<std::uint64_t>(std::int64_t{low});
                 }
             }
             if (replacement == address) return;
@@ -553,7 +558,8 @@ bool MachineLowerer::displace_indexed_offsets(machine::Function& function) {
 }
 
 // Folds a constant pointer offset into a registry form's memory
-// displacement while the sum stays within the form's field.
+// displacement while the sum stays within the form's field. A constant
+// address is an offset from $zero.
 bool MachineLowerer::fold_form_displacements(
     machine::Instruction& instruction,
     const std::vector<const machine::Instruction*>& definitions) const {
@@ -577,13 +583,13 @@ bool MachineLowerer::fold_form_displacements(
         const auto address = base.value;
         if (address.kind != machine::RegisterKind::Virtual ||
             address.id >= definitions.size() ||
-            !definitions[address.id] ||
-            definitions[address.id]->opcode != Opcode::PointerOffset ||
-            definitions[address.id]->uses.size() != 1) {
+            !definitions[address.id]) {
             continue;
         }
-        const auto* offset = std::get_if<machine::ImmediateOperand>(
-            &definitions[address.id]->operands.back());
+        const auto& definition = *definitions[address.id];
+        const bool fixed = definition.opcode == Opcode::Constant;
+        if (!fixed && (definition.opcode != Opcode::PointerOffset || definition.uses.size() != 1)) continue;
+        const auto* offset = std::get_if<machine::ImmediateOperand>(&definition.operands.back());
         if (!offset) continue;
         const auto sum = static_cast<std::int64_t>(displacement.value) +
                          static_cast<std::int64_t>(offset->value);
@@ -594,7 +600,8 @@ bool MachineLowerer::fold_form_displacements(
               sum / scale > field.memory_offset_maximum) {
             continue;
         }
-        const auto replacement = definitions[address.id]->uses.front();
+        const auto replacement = fixed ? machine::Register::physical_register({0}, address.mode)
+                                       : definition.uses.front();
         const auto use = std::find(instruction.uses.begin(),
                                    instruction.uses.end(), address);
         if (use == instruction.uses.end()) continue;
@@ -854,6 +861,107 @@ bool MachineLowerer::fold_data_base_addresses(machine::Function& function) {
             }
             changed = true;
         }
+    }
+    return changed;
+}
+
+// Where %lo alone is an address, a scalar access adds it to $zero or to
+// an index instead of reading a register for the object. So does a whole
+// vector whose object a data base keeps within its shorter reach. An
+// index adds to a constant address in the same way.
+bool MachineLowerer::fold_low_addresses(machine::Function& function) const {
+    using Instruction = machine::Instruction;
+    const auto virtual_register = [](machine::Register reg) { return reg.kind == machine::RegisterKind::Virtual; };
+    std::vector<const Instruction*> definitions(function.virtual_registers.size());
+    std::vector<std::vector<Instruction*>> readers(definitions.size());
+    for (auto& block : function.blocks) for (auto& value : block.instructions) {
+        for (const auto reg : value.defs)
+            if (virtual_register(reg)) definitions[reg.id] = &value;
+        for (const auto* inputs : {&value.uses, &value.live_across_call})
+            for (const auto reg : *inputs)
+                if (virtual_register(reg)) readers[reg.id].push_back(&value);
+    }
+    const auto zero = machine::Register::physical_register({0}, {static_cast<std::uint16_t>(hir_.address_bits)});
+    const auto pointer_access = [](Opcode opcode) {
+        switch (opcode) {
+        case Opcode::GlobalLoadSigned: return Opcode::PointerLoadSigned;
+        case Opcode::GlobalLoadUnsigned: return Opcode::PointerLoadUnsigned;
+        case Opcode::GlobalStore: return Opcode::PointerStore;
+        case Opcode::FglobalLoad: return Opcode::FpointerLoad;
+        case Opcode::FglobalStore: return Opcode::FpointerStore;
+        default: return opcode;
+        }
+    };
+    // Gives the access its base and the object's or constant address as
+    // the displacement, which takes up the one so far.
+    const auto fold = [&](Instruction& value, machine::Register base, machine::Operand low) {
+        const auto opcode = decode_opcode(value.opcode);
+        const bool vector = opcode == Opcode::FpointerLoad || opcode == Opcode::FpointerStore;
+        if (!vector && opcode != Opcode::PointerLoadSigned && opcode != Opcode::PointerLoadUnsigned &&
+            opcode != Opcode::PointerStore) return false;
+        const bool displaced = value.operands.size() > value.uses.size();
+        const auto* displacement = displaced ? std::get_if<machine::ImmediateOperand>(&value.operands.back()) : nullptr;
+        if (displaced && !displacement) return false;
+        auto offset = displaced ? static_cast<std::int64_t>(displacement->value) : 0;
+        if (auto* symbol = std::get_if<machine::SymbolOperand>(&low)) {
+            const auto* data = object_data_base(hir_, options_, *symbol);
+            if (vector && (!data || data->base != "zero")) return false;
+            offset = symbol->addend += offset;
+        } else {
+            offset += static_cast<std::int64_t>(std::get<machine::ImmediateOperand>(low).value);
+            if (!std::in_range<std::int16_t>(offset)) return false;
+            low = immediate_operand(static_cast<std::uint64_t>(offset), 0, zero.mode, true);
+        }
+        if (vector && (value.may_be_unaligned || !rsp_vector_reach(offset, false))) return false;
+        if (displaced) value.operands.pop_back();
+        value.operands.emplace_back(std::move(low));
+        value.operands.front() = register_operand(base);
+        value.uses.front() = base;
+        return true;
+    };
+    bool changed = false;
+    for (auto& block : function.blocks) for (auto& value : block.instructions) {
+        if (const auto opcode = pointer_access(decode_opcode(value.opcode)); opcode != value.opcode) {
+            const auto symbol = std::get<machine::SymbolOperand>(value.operands.front());
+            auto access = value;
+            access.opcode = opcode;
+            access.operands.front() = register_operand(zero);
+            access.uses.insert(access.uses.begin(), zero);
+            if (absolute_unreachable(symbol) || !fold(access, zero, symbol)) continue;
+            value = std::move(access);
+            changed = true;
+            continue;
+        }
+        const auto* address = !value.uses.empty() && virtual_register(value.uses.front())
+            ? definitions[value.uses.front().id] : nullptr;
+        if (!address || (address->opcode != Opcode::GlobalAddress && address->opcode != Opcode::Constant)) continue;
+        const auto& low = address->operands.front();
+        const auto* symbol = std::get_if<machine::SymbolOperand>(&low);
+        if (symbol && (!symbol->object || absolute_unreachable(*symbol))) continue;
+        if (symbol && fold(value, zero, low)) {
+            changed = true;
+            continue;
+        }
+        // An index whose readers all take the low part needs no base.
+        if (value.opcode != Opcode::IndexedAddress) continue;
+        const auto result = value.defs.front(), index = value.uses.back();
+        const auto scale = std::get<machine::ImmediateOperand>(value.operands.back()).value;
+        if (!std::has_single_bit(scale)) continue;
+        std::vector<std::pair<Instruction*, Instruction>> accesses;
+        const bool folds = std::ranges::all_of(readers[result.id], [&](Instruction* reader) {
+            // The steps that displacements replaced are dead.
+            if (reader->opcode == Opcode::PointerOffset && readers[reader->defs.front().id].empty()) return true;
+            if (std::ranges::count(reader->uses, result) != 1 || reader->uses.front() != result) return false;
+            accesses.emplace_back(reader, *reader);
+            return fold(accesses.back().second, scale == 1 ? index : result, low);
+        });
+        if (!folds || accesses.empty()) continue;
+        for (auto& [reader, access] : accesses) *reader = std::move(access);
+        value.opcode = Opcode::Shl;
+        value.uses = {index};
+        value.operands = {register_operand(index),
+                          immediate_operand(static_cast<std::uint64_t>(std::countr_zero(scale)), 0, index.mode)};
+        changed = true;
     }
     return changed;
 }
@@ -1142,8 +1250,8 @@ bool MachineLowerer::fold_pcrel_word_extensions(machine::Function& function) con
 }
 
 bool MachineLowerer::split_global_addresses(machine::Function& function) {
-    if (subtarget_.has_feature(Feature::Rsp) && options_.code_model == CodeModel::Tiny) return false;
     if (!options_.combine_addresses && !naked_) return false;
+    if (low_addresses(subtarget_, options_)) return fold_low_addresses(function);
     bool changed = fold_data_base_addresses(function);
     if (!naked_) changed = fold_pcrel_word_extensions(function) || changed;
     changed = split_pic_addresses(function) || changed;

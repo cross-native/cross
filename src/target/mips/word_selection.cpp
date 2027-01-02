@@ -141,8 +141,12 @@ public:
                                        : std::get<machine::ImmediateOperand>(value.operands.front());
                 const machine::LiteralPoolOperand pool{bits, {}, 0, machine::LiteralPoolKind::Vector};
                 const auto base = address_reg(scratch_or(0, 1));
-                materialize_absolute(base, pool);
-                memory_word(O::DataLqv, def(), {base, 0, {}});
+                auto address = absolute(base, pool);
+                if (!low_constants(subtarget_, options_)) {
+                    add(base, address);
+                    address = {base, 0, {}};
+                }
+                memory_word(O::DataLqv, def(), address);
             } else for (int e = 0; e < 16; e += 2)
                 word(O::DataMtc2, {use(), def(), e}).uses.push_back(def());
         } else if (op == O::ReadStackPointer || op == O::ReturnAddress) {
@@ -701,8 +705,7 @@ private:
             // LQV stops at the next quadword boundary. LRV at address+16
             // supplies exactly the missing tail, including an empty tail.
             const bool pair = value_->may_be_unaligned || address.offset % 16;
-            if (address.reference || address.offset % 16 || address.offset < -1024 ||
-                address.offset > (pair ? 992 : 1008)) {
+            if (!rsp_vector_reach(address.offset, pair) || (address.reference && pair)) {
                 const auto base = address_reg(scratch_or(0, 1));
                 add(base, address);
                 address = {base, 0, {}};
@@ -731,7 +734,7 @@ private:
     // Forms all of the address of `expression` in `result` except its low
     // part, which the returned address adds.
     Address absolute(R result, const Reference& expression) {
-        if (feature(Feature::Rsp) && options_.code_model == CodeModel::Tiny)
+        if (low_addresses(subtarget_, options_))
             return {zero(), 0, with_relocation(expression, MipsRelocation::Lo)};
         const auto field = [&](O op, MipsRelocation kind, bool first) {
             auto& w = first ? word(op, {result}) : word(op, {result, result});
@@ -843,10 +846,11 @@ private:
         const auto result = address_only ? def() : address_reg(staged ? staging(0) : data.id);
         const auto* data_base = symbol ? object_data_base(hir_, options_, *symbol) : nullptr;
         const auto* object = symbol ? thread_local_object(hir_, *symbol) : nullptr;
+        const bool low = data_base && data_base->base == "zero";
         Address address{result, 0, {}};
         // A based scalar uses the displacement directly. Address definitions
         // retain the model's data-base priority, including custom models.
-        if (data_base && (!object || address_only))
+        if (data_base && !low && (!object || address_only))
             address = {address_reg(gpr_id(data_base->base)->value), 0, relocated(*symbol, MipsRelocation::GpRel)};
         else if (object) address = tls(result, *symbol, *object, staged ? 1 : 0);
         else if (const auto* nearby = symbol ? pcrel_object(subtarget_, options_, hir_, *symbol) : nullptr) {
@@ -862,12 +866,17 @@ private:
             // naked code, outside the large model; a low part cannot always
             // reach both words of a pair.
             const bool combine = (options_.combine_addresses || hir_.function(function_.source).naked ||
-                                  (feature(Feature::Rsp) && options_.code_model == CodeModel::Tiny)) &&
-                !large_model();
+                                  low_addresses(subtarget_, options_)) && !large_model();
             if (!address_only && (!combine || (fp(data) && data.mode.bits > 32 && split_fp_access(load)))) {
                 add(result, address);
                 address = {result, 0, {}};
             }
+        }
+        // A whole vector of the RSP reaches only what a data base keeps low.
+        if (!address_only && feature(Feature::Rsp) && fp(data) && !low) {
+            const auto base = address_reg(scratch_or(0, 1));
+            add(base, address);
+            address = {base, 0, {}};
         }
 
         if (address_only) add(result, address, true);

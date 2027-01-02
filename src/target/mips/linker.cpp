@@ -196,6 +196,7 @@ std::string relocation_name(std::uint32_t type) {
     case r_mips_pc19_s2: return "R_MIPS_PC19_S2";
     case r_mips_pchi16: return "R_MIPS_PCHI16";
     case r_mips_pclo16: return "R_MIPS_PCLO16";
+    case r_mips_rsp_lo7: return "R_MIPS_RSP_LO7";
     case r_mips_pc32: return "R_MIPS_PC32";
     default: return "relocation type " + std::to_string(type);
     }
@@ -248,7 +249,7 @@ unsigned field_size(std::uint32_t type) {
     case r_micromips_hi0_lo16: return 4;
     case r_mips_64: case r_mips_tls_dtprel64: case r_mips_tls_tprel64: return 8;
     case r_mips_pc21_s2: case r_mips_pc26_s2: case r_mips_pc18_s3: case r_mips_pc19_s2:
-    case r_mips_pchi16: case r_mips_pclo16:
+    case r_mips_pchi16: case r_mips_pclo16: case r_mips_rsp_lo7:
     case r_mips_32: case r_mips_26: case r_mips_hi16: case r_mips_lo16: case r_mips_gprel16:
     case r_mips_literal: case r_mips_pc16: case r_mips_gprel32: case r_mips_higher:
     case r_mips_highest: case r_mips_pc32: case r_mips_got16: case r_mips_call16:
@@ -1017,6 +1018,11 @@ public:
         case r_mips_pc16:
             replace(static_cast<std::uint32_t>(value >> 2U) & 0xffffU, 0xffffU);
             return (value & 3U) == 0 && addend >= -131072 && addend <= 131071;
+        case r_mips_rsp_lo7: {
+            const auto displacement = rsp_displacement(static_cast<std::uint32_t>(read(field, 0, 4)), value);
+            if (displacement) replace(*displacement, rsp_displacement_mask);
+            return displacement.has_value();
+        }
         default:
             return false;
         }
@@ -1248,6 +1254,8 @@ private:
             return {sign_extend(field & 0xffffU, 16)};
         case r_mips_pc16:
             return {sign_extend((field & 0xffffU) << 2U, 18)};
+        case r_mips_rsp_lo7:
+            return {sign_extend(field & rsp_displacement_mask, 7) * rsp_scale(static_cast<std::uint32_t>(field))};
         case r_mips_jalr:
             return {0};
         case r_mips_tls_dtprel64:
@@ -2079,6 +2087,20 @@ void MipsLinker::relocate(const linker::RelocationContext& context,
         case r_mips_tls_dtprel64:
             write_bytes(bytes, offset, value, 8);
             break;
+        case r_mips_rsp_lo7: {
+            const auto word = static_cast<std::uint32_t>(read_field(bytes, offset, store_size, store_type));
+            const auto displacement = rsp_displacement(word, value);
+            if (!displacement) {
+                const auto scale = rsp_scale(word);
+                context.error(offset, relocation_name(type) + " cannot reach '" + name + "' (" + hex(value) +
+                                          ") without a base register: the access takes multiples of " +
+                                          std::to_string(scale) + " in the first or last " + std::to_string(64 * scale) +
+                                          " bytes of data memory; compile with -mdata-bases=none for other layouts");
+                continue;
+            }
+            replace(*displacement, rsp_displacement_mask);
+            break;
+        }
         case r_mips_higher: replace(higher16(value), 0xffffU); break;
         case r_mips_highest: replace(highest16(value), 0xffffU); break;
         case r_mips_gprel16:

@@ -309,6 +309,10 @@ public:
                 "MIPS16 and microMIPS encodings are registered but not lowered yet");
         }
         native::check_data_base_registers(hir_module, subtarget, options, diagnostics);
+        for (const auto& base : options.data_bases)
+            if (base.base == "zero" && !detail::low_addresses(subtarget, options))
+                diagnostics.command_error("data_base '" + base.name + "' uses base 'zero', which needs the RSP and "
+                                          "-mcmodel=tiny; select others or -mdata-bases=none");
         check_private_abi(subtarget, options, diagnostics);
         for (const auto& function : hir_module.functions) {
             if (function.target_override) {

@@ -1146,8 +1146,9 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
     result.cost_model.branch_words = 2;
     // Allocate the frame, save and restore the link, release the frame, and return.
     result.cost_model.inline_nonleaf_overhead = 5;
-    // %gp_rel offsets are relative to _gp, which $gp holds.
-    result.data_base_registers = {"gp"};
+    // %gp_rel offsets are relative to _gp, which $gp holds. $zero serves
+    // the whole vectors of the RSP.
+    result.data_base_registers = {"gp", "zero"};
     // 64-bit integers are native from MIPS III and word pairs before it.
     result.select_vector = [](const Subtarget& cpu, unsigned bits, unsigned lanes, bool floating) {
         return cpu.has_feature(mips::Feature::Rsp) && !floating && bits == 16 && lanes == 8;

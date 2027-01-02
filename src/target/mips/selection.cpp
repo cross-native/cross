@@ -779,7 +779,8 @@ machine::Instruction MachineLowerer::lower_value(const mir::ManagedValue& value)
             auto result = target_instruction(Opcode::RspSplat, value.location);
             result.defs = {reg(value.id)};
             result.operands.push_back(immediate_operand(big ? high : low, big ? low : high, machine::i128));
-            result.clobbers = {machine::Register::physical_register({1}, machine::i32)};
+            if (!low_constants(subtarget_, options_))
+                result.clobbers = {machine::Register::physical_register({1}, machine::i32)};
             result.may_load = true;
             return result;
         }
@@ -1828,7 +1829,8 @@ machine::Instruction MachineLowerer::lower_value(const mir::ManagedValue& value)
                 !source_->values[value.operands.front().value].integer) {
                 result.uses = {machine::Register::physical_register({0}, machine::i32)};
                 // A live accumulator makes it a literal.
-                result.clobbers = {machine::Register::physical_register({1}, machine::i32)};
+                if (!low_constants(subtarget_, options_))
+                    result.clobbers = {machine::Register::physical_register({1}, machine::i32)};
             }
             if (!splat) {
                 const auto& lane = source_->values[value.operands[1].value];

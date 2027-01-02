@@ -3269,6 +3269,19 @@ data_base "mips-gp" {
     external = true;
 }
 
+# The bottom of the RSP's data memory, where whole vectors need no base
+# register: the constants that the compiler makes, and the objects that a
+# program puts in .sdata. rsp.ld places both first.
+data_base "rsp-constants" {
+    base = "zero";
+    sections = [".rodata.cst16"];
+}
+
+data_base "rsp-sdata" {
+    base = "zero";
+    sections = [".sdata"];
+}
+
 # The ELF initializer tables. Startup code that walks them calls the
 # entries with the compilation's ABI.
 init_table "mips-elf-init" {
@@ -3354,6 +3367,7 @@ profile "n64-rsp" {
     m.tune = "rsp";
     m.soft-float = true;
     m.cmodel = "tiny";
+    data_bases = ["rsp-constants", "rsp-sdata"];
 }
 
 profile "n64" {

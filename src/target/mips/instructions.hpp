@@ -64,4 +64,10 @@ constexpr int rsp_scale(std::string_view mnemonic) {
     }
 }
 
+// Whether LQV or SQV holds the offset, and for any alignment the LRV or
+// SRV of the next 16 bytes too.
+constexpr bool rsp_vector_reach(std::int64_t offset, bool unaligned) {
+    return offset % 16 == 0 && offset >= -1024 && offset <= (unaligned ? 992 : 1008);
+}
+
 } // namespace cross::mips

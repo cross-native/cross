@@ -309,7 +309,8 @@ bool MachineLowerer::scheduling_barrier(const machine::Instruction& instruction)
         std::any_of(instruction.uses.begin(), instruction.uses.end(),
                     [](machine::Register value) {
                         return value.kind ==
-                               machine::RegisterKind::Physical;
+                                   machine::RegisterKind::Physical &&
+                               value.id != 0;
                     })) {
         return true;
     }

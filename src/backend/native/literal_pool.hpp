@@ -11,6 +11,9 @@ namespace cross::native {
 
 const DataBaseOptions* literal_data_base(const CompilerOptions& options, unsigned bytes);
 
+// The data base that names the section of mergeable constants of a size.
+const DataBaseOptions* merged_data_base(const CompilerOptions& options, unsigned bytes);
+
 // Switches between the function's ordinary data section and ELF sections
 // that permit fixed-size entries to share storage at link time.
 class LiteralPoolSections {

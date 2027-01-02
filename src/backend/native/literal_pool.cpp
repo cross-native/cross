@@ -17,6 +17,19 @@ const DataBaseOptions* literal_data_base(const CompilerOptions& options, unsigne
 
 namespace {
 
+std::string merged_section(unsigned bytes) { return ".rodata.cst" + std::to_string(bytes); }
+
+} // namespace
+
+const DataBaseOptions* merged_data_base(const CompilerOptions& options, unsigned bytes) {
+    if (!options.merge_constants) return nullptr;
+    for (const auto& base : options.data_bases)
+        if (std::ranges::find(base.sections, merged_section(bytes)) != base.sections.end()) return &base;
+    return nullptr;
+}
+
+namespace {
+
 using Kind = machine::LiteralPoolKind;
 
 unsigned alignment(const machine::LiteralPoolOperand& literal) {
@@ -73,7 +86,7 @@ bool LiteralPoolSections::select(unsigned size, unsigned alignment, const DataBa
     std::string error;
     std::optional<std::string> directive;
     if (merge) {
-        const auto name = ".rodata.cst" + std::to_string(size);
+        const auto name = merged_section(size);
         directive = assembly_section_directive(
             format_, {.name = name, .kind = AssemblySectionKind::ReadOnlyData, .constant_entry_size = size},
             error, options_.section_group);

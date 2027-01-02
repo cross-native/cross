@@ -223,6 +223,10 @@ bool got_symbol(PicModel pic, const hir::Module& module,
 const hir::Object* thread_local_object(const hir::Module& module,
                                        const machine::SymbolOperand& symbol);
 bool initial_exec(PicModel pic, const CompilerOptions& options, const hir::Object& object);
+// Whether %lo alone is an address: the RSP has 4096 bytes of data memory.
+bool low_addresses(const Subtarget& subtarget, const CompilerOptions& options);
+// Whether whole vectors reach 16-byte constants from $zero.
+bool low_constants(const Subtarget& subtarget, const CompilerOptions& options);
 const hir::Object* pcrel_object(const Subtarget& subtarget, const CompilerOptions& options,
                                 const hir::Module& module, const machine::SymbolOperand& symbol);
 bool binds_variadic_state(const hir::Function& entity);

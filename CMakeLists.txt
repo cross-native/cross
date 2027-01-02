@@ -882,6 +882,15 @@ if(BUILD_TESTING)
             LABELS feature.codegen feature.linker feature.vectors isa.rsp check.run
             SKIP_RETURN_CODE 77
             ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_SOURCE_DIR}/model/rsp.ld" execute)
+        cross_target_tests(cross_rsp_addresses "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/rsp_addresses.py"
+            ARCHS mips
+            LABELS feature.assembler feature.codegen feature.linker feature.model isa.rsp check.compile
+            ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_SOURCE_DIR}/model/rsp.ld" compile)
+        cross_target_tests(cross_rsp_address_values "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/rsp_addresses.py"
+            ARCHS mips
+            LABELS feature.codegen feature.linker feature.model isa.rsp check.run
+            SKIP_RETURN_CODE 77
+            ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_SOURCE_DIR}/model/rsp.ld" execute)
         cross_target_tests(cross_rsp_assembler "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/rsp.py"
             ARCHS mips
             LABELS feature.assembler feature.model feature.vectors isa.rsp check.compile

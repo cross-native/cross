@@ -90,6 +90,8 @@ enum : std::uint16_t {
     fixup_gprel16,
     fixup_higher,
     fixup_highest,
+    // %lo in an RSP vector load or store.
+    fixup_rsp_lo7,
     fixup_jump26,
     fixup_branch16,
     // A plain 16-bit immediate that only layout makes absolute.
@@ -2631,7 +2633,12 @@ std::optional<std::vector<OperandValue>> MipsTarget::rsp_operands(
             if (!e) return invalid();
             values[++i].value = *e;
         } else if (operand.type.kind == OperandKind::Memory) {
-            const auto offset = part.peek() == '(' ? std::optional<std::int64_t>(0) : as.parse_absolute(part);
+            std::optional<std::int64_t> offset = 0;
+            if (part.peek() == '%') {
+                const auto low = immediate(as, part);
+                if (!low || low->relocation != fixup_lo16) return invalid();
+                value.fixup = PendingFixup{fixup_rsp_lo7, low->expression, low->location};
+            } else if (part.peek() != '(') offset = as.parse_absolute(part);
             if (!offset || !part.consume("(")) return invalid();
             const auto base = gpr(as, part);
             if (!base || !part.consume(")") || !part.at_end()) return invalid();
@@ -5270,6 +5277,17 @@ bool MipsTarget::apply_fixup(Assembler& as, const assembler::Fixup& fixup, std::
         break;
     case fixup_higher: field = higher16(unsigned_value); break;
     case fixup_highest: field = highest16(unsigned_value); break;
+    case fixup_rsp_lo7: {
+        const auto displacement = rsp_displacement(word, unsigned_value);
+        if (!displacement) {
+            as.error(fixup.location, "RSP displacement must be a signed seven-bit multiple of " +
+                                         std::to_string(rsp_scale(word)));
+            return false;
+        }
+        field = *displacement;
+        mask = rsp_displacement_mask;
+        break;
+    }
     case fixup_standard_jalx:
     case fixup_jump26:
         if (!relocated && (value & 3) != 0) {
@@ -5402,6 +5420,8 @@ std::optional<assembler::RelocationChoice> MipsTarget::relocation(
                          !is_int16(static_cast<std::int64_t>(as.address(symbol)) + value.constant);
         return assembler::RelocationChoice{r_mips_gprel16, far};
     }
+    // The field holds a REL addend of its own reach only: keep the symbol.
+    case fixup_rsp_lo7: return assembler::RelocationChoice{r_mips_rsp_lo7, true};
     case fixup_higher: return assembler::RelocationChoice{r_mips_higher};
     case fixup_highest: return assembler::RelocationChoice{r_mips_highest};
     case fixup_pchi16: return assembler::RelocationChoice{r_mips_pchi16};
