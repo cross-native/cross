@@ -10,7 +10,8 @@
 # and only there under -Os, where a reload is one instruction; under
 # -fno-rematerialize it keeps the record's address instead. A value just
 # stored into its home is not reloaded after the frame saves that the
-# prologue block runs next (crowded under -Os).
+# prologue block runs next (crowded under -Os). formed_unaligned.x compiles
+# with few registers.
 
 cmake_minimum_required(VERSION 3.20)
 
@@ -110,3 +111,14 @@ foreach(candidate IN LISTS candidates)
         message(FATAL_ERROR "-Os reloads a value it just stored into its home\n${candidate}")
     endif()
 endforeach()
+
+get_filename_component(directory "${SOURCE}" DIRECTORY)
+set(fixed t4 t5 t6 t7 s2 s3 s4 s5 s6 s7)
+list(TRANSFORM fixed PREPEND "-ffixed-")
+execute_process(
+    COMMAND "${CC}" -target mips-unknown-elf -mprofile=vr4300-o32 -Os ${fixed} -w
+            -S "${directory}/formed_unaligned.x" -o "${OUTPUT}.unaligned.s"
+    RESULT_VARIABLE status ERROR_VARIABLE stderr)
+if(NOT status EQUAL 0)
+    message(FATAL_ERROR "formed_unaligned.x does not compile\n${stderr}")
+endif()

@@ -1080,11 +1080,20 @@ bool MachineLowerer::materialize_slot_operands(machine::Function& function) cons
                         }
                     }
                     if (recipe.opcode == Opcode::GlobalAddress) continue;
+                    // An instruction may overwrite a held value as it reads
+                    // it, unless its encoding keeps the two registers apart.
+                    const auto apart = allocation_constraints(function, value).distinct;
+                    const auto clashes = [&](machine::Register held) {
+                        const auto shares = [&](machine::Register reg) { return storage(reg) == storage(held); };
+                        return std::ranges::any_of(value.clobbers, shares) || std::ranges::any_of(apart, [&](const auto& pair) {
+                            return (pair.first == old && shares(pair.second)) || (pair.second == old && shares(pair.first));
+                        });
+                    };
                     const auto cached = std::find_if(available.begin(), available.end(),
                         [&](const Available& entry) {
                             return entry.recipe.opcode == recipe.opcode &&
                                 entry.recipe.operands == recipe.operands &&
-                                entry.value.mode == old.mode;
+                                entry.value.mode == old.mode && !clashes(entry.value);
                         });
                     if (cached != available.end()) {
                         use = cached->value;
