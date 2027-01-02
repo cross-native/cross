@@ -24,6 +24,9 @@ _start:
         lui $t1,0xffbf
         ori $t1,$t1,0xfff8
         and $t0,$t0,$t1
+        # A variadic function may save floating arguments.
+        lui $t1,0x2000
+        or $t0,$t0,$t1
         mtc0 $t0,$12
         nop
         nop

@@ -249,6 +249,10 @@ enum class IntrinsicOperation : std::uint8_t {
     // One or two vectors of the result type. Byte i of integer:integer_high
     // followed by rare->lanes16/24 (low bytes first) selects lane i from the concatenated operands.
     PermuteLanes,
+    // Whether the object that a pointer leads to holds as many bytes there
+    // as the second operand says (-fobject-bounds-trap). Decided after
+    // inlining, and true if no object is known.
+    WithinObject,
 };
 [[nodiscard]] inline bool lane_width_intrinsic(IntrinsicOperation op) {
     return op >= IntrinsicOperation::SignExtendLow && op <= IntrinsicOperation::LaneRotateRight;

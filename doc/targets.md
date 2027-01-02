@@ -650,8 +650,8 @@ on ELF and COFF, and is a weak definition on Mach-O, so the linker keeps one
 copy. `[[hot]]` and `[[cold]]` functions go to separate text sections.
 `[[used]]` forces emission. `[[no_stack_protector]]` is accepted; Cross
 generates no stack-protector instrumentation. `[[no_sanitize("bounds")]]`
-removes the `-fbounds-trap` checks from a function; other names are accepted
-and have no effect.
+removes the checks of `-fbounds-trap` and `-fobject-bounds-trap` from a
+function; other names are accepted and have no effect.
 
 ### Sections and names
 

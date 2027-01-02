@@ -86,6 +86,28 @@ foreach(mode O0-trap O2-trap O3-trap O2-plain)
     endforeach()
 endforeach()
 
+# Accesses through pointers whose object the optimizer knows.
+get_filename_component(source_dir "${SOURCE}" DIRECTORY)
+foreach(level O2 O3 Os)
+    set(stem "${OUTPUT}-object-${level}")
+    execute_process(COMMAND "${CC}" "-mabi=${HOST_ABI}" -${level} -fobject-bounds-trap
+            -c "${source_dir}/object_bounds.x" -o "${stem}.o"
+        RESULT_VARIABLE status OUTPUT_VARIABLE out ERROR_VARIABLE err)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "object bounds at ${level}: compilation failed\n${out}\n${err}")
+    endif()
+    run_entry("${stem}" objects_ok)
+    if(NOT run_status EQUAL 0)
+        message(FATAL_ERROR "objects_ok at ${level} returned ${run_status}")
+    endif()
+    foreach(entry bit second before local walk back clear from index copy)
+        run_entry("${stem}" objects_${entry})
+        if(NOT run_status MATCHES "0xc000001d|[Ii]llegal")
+            message(FATAL_ERROR "objects_${entry} at ${level} did not trap: ${run_status}")
+        endif()
+    endforeach()
+endforeach()
+
 # The function bodies of read_table: checked with ud2 and no call under the
 # option, unchecked under -O3 alone.
 function(read_table_body flags variable)

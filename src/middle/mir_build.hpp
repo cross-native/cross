@@ -34,7 +34,7 @@ public:
                    const hir::AbiEndpoints& abi_endpoints, bool speculative = false)
         : hir_(module), subtarget_(subtarget), target_(subtarget.target()),
           options_(options), diagnostics_(diagnostics), abi_endpoints_(abi_endpoints),
-          bounds_trap_(options.bounds_trap), next_patch_id_(module.first_patch_identity),
+          next_patch_id_(module.first_patch_identity),
           speculative_(speculative) {}
 
     ManagedModule run(const BodyRelease& release);
@@ -435,6 +435,8 @@ private:
                                       std::uint64_t minimum,
                                       SourceLocation location);
 
+    void require_within_object(ValueId address, hir::TypeId type, SourceLocation location);
+    void require_within_object(ValueId address, ValueId bytes, SourceLocation location);
     void require_subscript_in_bounds(ValueId index, std::uint64_t fixed_count,
                                      std::optional<ValueId> dynamic_count,
                                      bool one_past, SourceLocation location);
@@ -724,9 +726,9 @@ private:
     const CompilerOptions& options_;
     Diagnostics& diagnostics_;
     const hir::AbiEndpoints& abi_endpoints_;
-    // -fbounds-trap, and whether it instruments the current function.
-    bool bounds_trap_{};
+    // Whether -fbounds-trap and -fobject-bounds-trap instrument the current function.
     bool bounds_checks_{};
+    bool object_checks_{};
     // The subscript operand of `&`, which may form the one-past address.
     const Expr* one_past_subscript_{};
     // The expression of an expression statement, whose value no one reads.

@@ -238,6 +238,22 @@ void ManagedLowerer::require_subscript_in_bounds(ValueId index, std::uint64_t fi
     require_bounds_condition(in_bounds, location, true);
 }
 
+// -fobject-bounds-trap: trap unless the object that the address leads to,
+// where optimization shows which one, holds as many bytes there.
+void ManagedLowerer::require_within_object(ValueId address, ValueId bytes, SourceLocation location) {
+    if (!object_checks_) return;
+    const auto within = add_value(ValueKind::Intrinsic, *hir_.builtin(BuiltinType::Bool), location);
+    current_.values[within.value].intrinsic = IntrinsicOperation::WithinObject;
+    current_.values[within.value].operands = {address, bytes};
+    require_bounds_condition(within, location, true);
+}
+
+void ManagedLowerer::require_within_object(ValueId address, hir::TypeId type, SourceLocation location) {
+    if (object_checks_)
+        require_within_object(address, constant(UInt128{storage_size(hir_, type, target_)},
+                                                *hir_.builtin(BuiltinType::Uptr), location), location);
+}
+
 void ManagedLowerer::require_output_channel(ValueId pointer, SourceLocation location) {
     if (bounds_checks_) require_bounds_condition(booleanize(pointer, location), location);
 }

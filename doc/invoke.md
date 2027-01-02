@@ -376,6 +376,7 @@ to request both.
 | Option | Default | Effect |
 | --- | --- | --- |
 | `-fbounds-trap` | off | Trap on an out-of-range array access or a null `out` or `inout` destination. See below. |
+| `-fobject-bounds-trap` | off | Trap on an access outside the object that a pointer leads to, where the optimizer knows that object. See below. |
 | `-fstrict-aliasing` | O2 O3 Os Oz | Assume accesses obey the [effective-type rules](spec.md#effective-type-and-aliasing). With this off, the optimizer cannot use type alone to rule out overlap. |
 | `-fwrapv` | off | Make signed `+`, `-`, `*` and `<<` wrap modulo 2^N at run time and during compilation. Invalid shift counts and division of the minimum by −1 remain undefined. |
 
@@ -385,6 +386,31 @@ still form a one-past address. A bad access traps in place, after preceding
 effects. A null channel or captured destination traps before access or
 forwarding. Checks use `$::trap()` inline. `[[naked]]` and
 `[[no_sanitize("bounds")]]` functions are exempt.
+
+`-fobject-bounds-trap` finds what array bounds cannot, such as a table that
+an inlined function receives as a pointer and indexes too far:
+
+```x
+static u32 used[4];
+
+inline void release(u32 *bits, u32 slot) {
+    bits[slot >> 5] &= ~(1u32 << (slot & 31));
+}
+
+global void forget(u32 slot) {
+    release(used, slot);  // traps from slot 128 on
+}
+```
+
+It covers loads and stores, atomic operations, and the sizes of
+`$::memcpy`, `$::memmove` and `$::memset`. Like Clang's object-size
+sanitizer it checks only what optimization shows: the pointer has to come
+from a variable that the same translation defines and that is not weak,
+directly, through inlined calls or around a loop. More inlining finds more,
+and `-O0` finds little. The bound is the whole variable, so an
+index that leaves one member for the next goes unnoticed. Code that means to
+leave a variable, for example to walk over several that a linker script
+puts side by side, needs `[[no_sanitize("bounds")]]`.
 
 With strict aliasing, even accesses to members of the same type can be
 independent if their enclosing records cannot overlap. Byte accesses

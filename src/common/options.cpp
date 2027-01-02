@@ -1118,6 +1118,9 @@ std::span<const OptionDefinition> common_option_definitions() {
         {"f.bounds-trap", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Semantic, false, OptionImplementation::Partial,
          "trap on array subscripts outside a known bound"},
+        {"f.object-bounds-trap", {}, OptionValueKind::Boolean, false, {}, 0, 0,
+         OptionCategory::Semantic, false, OptionImplementation::Implemented,
+         "trap on accesses outside the object that optimization shows a pointer to lead to"},
 
         // Debugging information: the debug model entry -g selects, or none.
         {"g", {}, OptionValueKind::Text, std::string(), {}, 0, 0,
@@ -1636,6 +1639,7 @@ bool resolve_registered_options(
 
     options.wrapv = resolved_bool(options, "f.wrapv");
     options.bounds_trap = resolved_bool(options, "f.bounds-trap");
+    options.object_bounds_trap = resolved_bool(options, "f.object-bounds-trap");
     return true;
 }
 

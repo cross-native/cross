@@ -4,7 +4,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 set(STARTUP "${CMAKE_CURRENT_LIST_DIR}/bounds_trap_start.s")
-set(CC_FLAGS -${LEVEL} -fbounds-trap "-DCASE=${CASE}")
+set(CC_FLAGS -${LEVEL} -fbounds-trap -fobject-bounds-trap "-DCASE=${CASE}")
 if(ABI STREQUAL "n64")
     set(LINKER "${CMAKE_CURRENT_LIST_DIR}/../target/mips/bare-n64.ld")
     set(N64_EXPECTED "${EXPECTED}")

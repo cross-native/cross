@@ -1285,6 +1285,7 @@ private:
                 out_ << "  ; cross.assume (unevaluated)\n";
                 break;
             case mir::IntrinsicOperation::Unreachable:
+            case mir::IntrinsicOperation::WithinObject: // Decided after inlining.
             case mir::IntrinsicOperation::Trap:
                 break;
             case mir::IntrinsicOperation::MachineNop:

@@ -29,6 +29,7 @@
 #include "middle/mir_loop_vectorize.hpp"
 #include "middle/mir_motion.hpp"
 #include "middle/mir_mul_div.hpp"
+#include "middle/mir_object_bounds.hpp"
 #include "middle/mir_pass.hpp"
 #include "middle/mir_peel.hpp"
 #include "middle/mir_profile.hpp"
@@ -119,6 +120,10 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
             reuse.emplace(*module.fit_cache, hir_context, nullptr, "promotion", !data_module);
         (void)promotion.run(module, checked, options.jobs, reuse ? &*reuse : nullptr);
     }
+    if (options.object_bounds_trap)
+        for (auto& function : module.functions)
+            if (!module.settled(function) && decide_object_tests(function, hir_context, subtarget.target()))
+                (void)fold_constant_branches(function);
     if (tables && size_goal && options.store_merging && options.tree_dce)
         for (auto& function : module.functions)
             if (!module.settled(function))
@@ -730,7 +735,7 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
                 return cfg ? PassResult::changed_cfg() : PassResult::changed_values();
             });
     }
-    if (options.bounds_trap && (options.tree_copy_prop || options.tree_ccp)) {
+    if ((options.bounds_trap || options.object_bounds_trap) && (options.tree_copy_prop || options.tree_ccp)) {
         pipeline.add(
             PassId::ArrayBounds,
             [&](ManagedFunction& function, FunctionAnalysisManager&) {

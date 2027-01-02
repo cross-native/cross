@@ -358,6 +358,7 @@ struct CompilerOptions {
 
     bool wrapv{};
     bool bounds_trap{};
+    bool object_bounds_trap{};
 
     bool verbose{};
     bool save_temps{};

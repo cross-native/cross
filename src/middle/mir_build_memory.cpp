@@ -791,6 +791,7 @@ ValueId ManagedLowerer::atomic_operation(AtomicOperation operation, hir::TypeId 
                         hir::type_name(hir_, value_type));
                 failed_ = true;
             }
+            require_within_object(operands.front(), value_type, location);
         }
     }
     const auto value_index = operation == AtomicOperation::CompareExchange ? 2U : 1U;
@@ -924,7 +925,7 @@ std::optional<ValueId> ManagedLowerer::load_indexed(ValueId base, ValueId index,
         !integer_type(hir_, current_.values[index.value].type)) {
         return std::nullopt;
     }
-    if (model_address_space(pointer.address_space) || reversed_extended_float(*pointer.pointee))
+    if (model_address_space(pointer.address_space) || reversed_extended_float(*pointer.pointee) || object_checks_)
         return load_pointer(indexed_address(base, index, *pointer.pointee, location), location);
     if (array_type(hir_, *pointer.pointee)) {
         const auto address = indexed_address(base, index, *pointer.pointee,
@@ -1001,6 +1002,7 @@ std::optional<ValueId> ManagedLowerer::load_pointer(ValueId address, SourceLocat
             MemoryOrder::SeqCst, location, MemoryOrder::SeqCst,
             is_volatile);
     }
+    require_within_object(address, *pointer.pointee, location);
     const auto value = add_effectful(ValueKind::PointerLoad, *pointer.pointee,
                                      location);
     auto& load = current_.values[value.value];
@@ -1040,6 +1042,7 @@ std::optional<ValueId> ManagedLowerer::store_pointer(ValueId address, ValueId so
     }
     source = assignment_cast(source, *pointer.pointee, location);
     source = storage_order(source, *pointer.pointee, location);
+    require_within_object(address, *pointer.pointee, location);
     const auto value = add_effectful(ValueKind::PointerStore,
                                      *hir_.builtin(BuiltinType::Void), location);
     auto& store = current_.values[value.value];

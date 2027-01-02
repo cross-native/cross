@@ -14,6 +14,7 @@
 #include "middle/mir_cleanup.hpp"
 #include "middle/mir_fit_cache.hpp"
 #include "middle/mir_if_conversion.hpp"
+#include "middle/mir_object_bounds.hpp"
 #include "middle/mir_profile.hpp"
 #include "middle/mir_transform.hpp"
 #include "middle/mir_types.hpp"
@@ -520,6 +521,7 @@ std::size_t estimate_body(const ManagedFunction& function, const hir::Module& hi
                 return value.intrinsic == IntrinsicOperation::Memmove ? 2 * body + 2 : body;
             }
             return value.intrinsic == IntrinsicOperation::Expect ||
+                           value.intrinsic == IntrinsicOperation::WithinObject ||
                            value.intrinsic == IntrinsicOperation::Assume ||
                            value.intrinsic == IntrinsicOperation::Unreachable
                        ? 0 : std::max<std::size_t>(1, software(value));
@@ -569,7 +571,7 @@ std::size_t estimate_body(const ManagedFunction& function, const hir::Module& hi
         const auto& terminator = block.terminator;
         auto successors = std::span<const BlockId>(terminator.successors);
         if (terminator.kind == TerminatorKind::ConditionalBranch && successors.size() == 2)
-            if (const auto truth = known(*terminator.value))
+            if (const auto truth = object_test(values[terminator.value->value]) ? UInt128{1} : known(*terminator.value))
                 successors = successors.subspan(*truth == UInt128{} ? 1U : 0U, 1);
         return successors;
     };
@@ -826,7 +828,8 @@ std::size_t estimate_body(const ManagedFunction& function, const hir::Module& hi
             total += cost(id);
         }
         const auto& terminator = block.terminator;
-        if ((terminator.kind == TerminatorKind::ConditionalBranch && !constant(*terminator.value)) ||
+        if ((terminator.kind == TerminatorKind::ConditionalBranch && !constant(*terminator.value) &&
+             !object_test(values[terminator.value->value])) ||
             terminator.kind == TerminatorKind::Trap ||
             terminator.kind == TerminatorKind::IndirectBranch)
             ++total;

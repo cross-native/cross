@@ -249,6 +249,7 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
                                     value.intrinsic != IntrinsicOperation::SelectNonnegative &&
                                     value.intrinsic != IntrinsicOperation::PackMask &&
                                     value.intrinsic != IntrinsicOperation::PermuteLanes &&
+                                    value.intrinsic != IntrinsicOperation::WithinObject &&
                                     !packed_integer_intrinsic(value.intrinsic) &&
                                     !floating_intrinsic_operation(value.intrinsic) &&
                                     !bit_intrinsic_operation(value.intrinsic)) ||
@@ -591,6 +592,13 @@ bool verify_function(const ManagedFunction& function, const hir::Module& hir_mod
             if (is_permutation(value)) {
                 if (!valid_permutation(function, hir_module, value))
                     fail(value.location, "invalid vector lane permutation");
+            } else if (value.kind == ValueKind::Intrinsic && value.intrinsic == IntrinsicOperation::WithinObject) {
+                if (value.operands.size() != 2 || value.operands[0].value >= function.values.size() ||
+                    value.operands[1].value >= function.values.size() ||
+                    !pointer_type(hir_module, function.values[value.operands[0].value].type) ||
+                    function.values[value.operands[1].value].type != hir_module.builtin(BuiltinType::Uptr) ||
+                    value.type != hir_module.builtin(BuiltinType::Bool))
+                    fail(value.location, "invalid object test");
             } else if (value.kind == ValueKind::Intrinsic && value.intrinsic == IntrinsicOperation::PackMask) {
                 const auto valid_mask = [&] {
                     if (value.operands.size() != 1 || value.operands.front().value >= function.values.size() ||

@@ -829,9 +829,9 @@ void ManagedLowerer::bind_hard_register(const std::string& name, SourceLocation 
 std::optional<ManagedFunction> ManagedLowerer::lower_function(const hir::Function& function) {
     failed_ = false;
     // A naked body is the programmer's exact code: no instrumentation.
-    bounds_checks_ = bounds_trap_ && !function.naked &&
-        std::find(function.no_sanitize.begin(), function.no_sanitize.end(),
-                  "bounds") == function.no_sanitize.end();
+    const bool checked = !function.naked && std::ranges::find(function.no_sanitize, "bounds") == function.no_sanitize.end();
+    bounds_checks_ = checked && options_.bounds_trap;
+    object_checks_ = checked && options_.object_bounds_trap;
     dynamic_counts_.clear();
     dynamic_marks_.clear();
     current_patch_sinks_.clear();

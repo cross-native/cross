@@ -388,6 +388,7 @@ add_library(cross_middle
     src/middle/mir_pass.cpp
     src/middle/mir_fit_cache.cpp
     src/middle/mir_merge.cpp
+    src/middle/mir_object_bounds.cpp
     src/middle/mir_profile.cpp
     src/middle/mir_ranges.cpp
     src/middle/mir_transform.cpp
@@ -17244,8 +17245,14 @@ if(BUILD_TESTING)
                 foreach(case bounds_ok bounds_past bounds_negative bounds_member
                              bounds_inner bounds_outer bounds_write bounds_one_past
                              bounds_vla bounds_out bounds_inout loops_ok loops_forward
-                             loops_backward loops_strided loops_wrapping loops_nested loops_early)
-                    if(case MATCHES "^loops_")
+                             loops_backward loops_strided loops_wrapping loops_nested loops_early
+                             objects_ok objects_bit objects_before objects_walk objects_back objects_from)
+                    if(case MATCHES "^objects_")
+                        if(level STREQUAL "O0" AND NOT case STREQUAL "objects_ok")
+                            continue()
+                        endif()
+                        set(source ${CMAKE_SOURCE_DIR}/test/middle/object_bounds.x)
+                    elseif(case MATCHES "^loops_")
                         set(source ${bounds_loops_source})
                     else()
                         set(source ${bounds_source})
@@ -19991,6 +19998,13 @@ if(BUILD_TESTING)
         add_native_matrix_runtime(restrict_origins restrict-origins middle "middle;feature.optimization" ${level} -fno-eval-calls)
     endforeach()
     add_native_matrix_runtime(cold_loops cold-loops middle "middle;feature.optimization;feature.loop" O2 -fno-eval-calls)
+    foreach(level O0 O2 Os)
+        add_native_matrix_runtime(object_bounds object-bounds middle "middle;feature.array_bounds" ${level} -fobject-bounds-trap -fno-eval-calls)
+    endforeach()
+    cross_target_tests(cross_object_bounds "${CMAKE_SOURCE_DIR}/test/middle/object_bounds.py"
+        ARCHS aarch64 x86_64 arm mips powerpc riscv
+        LABELS check.codegen middle feature.array_bounds
+        ARGS $<TARGET_FILE:cross_cc>)
     cross_target_tests(cross_cold_loops "${CMAKE_SOURCE_DIR}/test/middle/cold_loops.py"
         ARCHS mips
         LABELS check.codegen middle feature.optimization feature.loop

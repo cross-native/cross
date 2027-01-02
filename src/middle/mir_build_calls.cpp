@@ -312,6 +312,7 @@ ValueId ManagedLowerer::variadic_record_read(const AbiEntry& abi, ValueId list, 
             variadic_piece(*memory, piece.offset, source, piece.bytes, location);
         }
         for (const auto& [field, next] : updates) (void)store_pointer(field, next, location);
+        const auto saved_end = *current_block_;
         terminate(TerminatorKind::Branch, location, std::nullopt, {join});
         enter(overflow);
         if (plan.failure == AbiRegisterFailure::Exhaust || split) {
@@ -328,10 +329,11 @@ ValueId ManagedLowerer::variadic_record_read(const AbiEntry& abi, ValueId list, 
         const auto spilled = split
             ? stack(&part == &first ? std::max(width, plan.partial_alignment) : width, width, 0)
             : stack(plan.stack_alignment, plan.stack_size, plan.stack_offset);
+        const auto overflow_end = *current_block_;
         terminate(TerminatorKind::Branch, location, std::nullopt, {join});
         enter(join);
         const auto selected = add_value(ValueKind::Phi, bytes, location);
-        current_.values[selected.value].incoming = {{saved, address}, {overflow, spilled}};
+        current_.values[selected.value].incoming = {{saved_end, address}, {overflow_end, spilled}};
         if (!split) return selected;
         variadic_piece(*memory, part.offset, selected, part.bytes, location);
         ++consumed[part.cursor];
@@ -1270,6 +1272,8 @@ ContinuationTask<std::optional<ValueId>> ManagedLowerer::lower_call_async(const 
             operands[1] = cast(operands[1], *hir_.builtin(BuiltinType::U8), expression.location);
         operands[2] = cast(operands[2], *hir_.builtin(BuiltinType::Uptr), expression.location);
         const auto result = operands[0];
+        require_within_object(operands[0], operands[2], expression.location);
+        if (operation != MemoryIntrinsic::Set) require_within_object(operands[1], operands[2], expression.location);
         const auto id = add_effectful(ValueKind::Intrinsic, *hir_.builtin(BuiltinType::Void), expression.location);
         auto& value = current_.values[id.value];
         value.intrinsic = operation == MemoryIntrinsic::Copy ? IntrinsicOperation::Memcpy

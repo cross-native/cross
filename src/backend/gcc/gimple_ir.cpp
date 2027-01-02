@@ -1402,6 +1402,7 @@ private:
                 // consumed by the Cross middle end.
                 break;
             case mir::IntrinsicOperation::Unreachable:
+            case mir::IntrinsicOperation::WithinObject: // Decided after inlining.
             case mir::IntrinsicOperation::Trap: break;
             case mir::IntrinsicOperation::MachineNop:
                 diagnostics_.error(
