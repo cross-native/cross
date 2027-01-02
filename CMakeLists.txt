@@ -16756,6 +16756,12 @@ if(BUILD_TESTING)
     set_tests_properties(cross_runtime_address_offsets_mips_O2 PROPERTIES
         LABELS "check.runtime;arch.mips;backend.native;middle;feature.optimization;feature.pointer;isa.vr4300;endian.big;endian.little;opt.O2"
         SKIP_REGULAR_EXPRESSION "skipping MIPS")
+    if(Python3_Interpreter_FOUND)
+        cross_target_tests(cross_integer_addresses "${CMAKE_SOURCE_DIR}/test/middle/integer_addresses.py"
+            ARCHS x86_64 aarch64 arm mips powerpc riscv
+            LABELS check.compile backend.native middle feature.optimization feature.pointer opt.O2
+            ARGS $<TARGET_FILE:cross_cc>)
+    endif()
     cross_target_tests(cross_address_offsets_codegen "${CMAKE_SOURCE_DIR}/test/middle/address_offsets_codegen.cmake"
         ARCHS aarch64 mips
         LABELS check.compile backend.native middle feature.optimization feature.pointer opt.O2

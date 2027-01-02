@@ -25,6 +25,10 @@ using BytePointers = std::unordered_map<std::uint32_t, hir::TypeId>;
 std::optional<std::string> redundant_expression_key(
     const ManagedFunction& function, const hir::Module& hir_module, const ManagedValue& value);
 
+class UseLists;
+void step_integer_addresses(ManagedFunction& function, const hir::Module& module, const Subtarget& subtarget,
+                            const BytePointers& byte_pointers, const UseLists& uses);
+
 bool shared_across_blocks(const ManagedFunction& function, const hir::Module& hir_module,
                           const Subtarget& subtarget, const ManagedValue& value);
 

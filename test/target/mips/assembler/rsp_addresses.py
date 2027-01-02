@@ -94,7 +94,8 @@ V input [[address(0x100)]];
 '''
     expect = {'one': 'lh', 'two': 'sh sh', 'count': 'lw addiu sw', 'pick': 'sll lh lh addu',
               'byte': 'lbu', 'put': 'sll sh', 'fixed': 'lw sw', 'past': 'li sqv', 'vectors': 'lqv sqv',
-              'near': 'sll lqv sqv', 'parts': 'lqv ldv ldv lsv sqv', 'pass': 'addiu'}
+              'near': 'sll lqv sqv', 'parts': 'lqv ldv ldv lsv sqv', 'integers': 'lqv ldv lsv lqv vxor sqv',
+              'pass': 'addiu'}
     source = table + '''
 global i32 one() { return table[3]; }
 global void two(i32 x) { table[2] = (i16)x; table[15] = (i16)x; }
@@ -112,6 +113,12 @@ global void parts(V *p) {
     $::_ldv(v, 8, *(const Half *)8);
     $::_lsv(v, 2, *(const i16 *)126);
     *p = v;
+}
+global void integers(V *p, u32 at) {
+    V v = *p;
+    $::_ldv(v, 8, *(const Half *)(at + 8));
+    $::_lsv(v, 0, *(const i16 *)(at - 2));
+    *p = v ^ *(const V *)(at + 64);
 }
 global i16 *pass() { return table; }
 '''

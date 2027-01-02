@@ -484,8 +484,9 @@ void optimize_after_inlining(ManagedModule& module, hir::Module& hir_context,
     if (options.tree_fre) {
         pipeline.add(
             PassId::RedundantExpressionElimination,
-            [&](ManagedFunction& function, FunctionAnalysisManager&) {
+            [&](ManagedFunction& function, FunctionAnalysisManager& analyses) {
                 const auto& cpu = function.processor(subtarget);
+                step_integer_addresses(function, hir_module, cpu, byte_pointers, analyses.uses());
                 eliminate_fully_redundant_expressions(
                     function, hir_module, cpu,
                     options, byte_pointers, options.ipa_pure_const ? &group_effects_table : nullptr);

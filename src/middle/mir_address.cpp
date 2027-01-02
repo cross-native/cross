@@ -98,6 +98,63 @@ std::optional<std::pair<ValueId, UInt128>> constant_address_offset(
     return constant_address_offset(function, module, target, id, nullptr);
 }
 
+// An integer plus a constant that only loads and stores read as an address
+// becomes a step of a byte pointer, which they take as a displacement from
+// a shared base. Registers as wide as an address wrap as it does. The base
+// stays a conversion of the integer, which may address any object.
+void step_integer_addresses(ManagedFunction& function, const hir::Module& module, const Subtarget& subtarget,
+                            const BytePointers& byte_pointers, const UseLists& uses) {
+    const auto bits = subtarget.integer_register_bits();
+    const auto pointer = [&](hir::TypeId type) {
+        return pointer_type(module, type) && !module.type(type).address_space && type_bits(module, type) == bits;
+    };
+    const auto view = [&](const ManagedValue& value) {
+        return value.kind == ValueKind::Cast && value.cast == CastOperation::Reinterpret && pointer(value.type);
+    };
+    const auto accessed = [&](const auto& self, ValueId id) -> bool {
+        return std::ranges::all_of(uses.uses(id), [&](const ValueUse& use) {
+            if (!use.user || use.kind != UseKind::Operand) return false;
+            const auto& user = function.values[use.user->value];
+            if (user.kind == ValueKind::MachineInstruction) return true;
+            return !use.index && (user.kind == ValueKind::PointerLoad || user.kind == ValueKind::PointerStore ||
+                                  ((user.kind == ValueKind::IndexedAddress || view(user)) && self(self, user.id)));
+        });
+    };
+    for (auto& block : function.blocks) {
+        for (const auto id : std::exchange(block.values, {})) {
+            block.values.push_back(id);
+            const auto sum = function.values[id.value];
+            if (sum.kind != ValueKind::Binary || type_bits(module, sum.type) != bits ||
+                (sum.binary != BinaryOperation::Add && sum.binary != BinaryOperation::Subtract)) continue;
+            const auto offset = folded_integer_constant(function, module, sum.operands[1]);
+            const auto readers = uses.uses(id);
+            if (!offset || readers.empty() || !std::ranges::all_of(readers, [&](const ValueUse& use) {
+                    return use.user && view(function.values[use.user->value]) && accessed(accessed, *use.user);
+                })) continue;
+            const auto add = [&](ValueKind kind, hir::TypeId type, std::vector<ValueId> operands) {
+                ManagedValue value;
+                value.kind = kind;
+                value.type = type;
+                value.operands = std::move(operands);
+                value.location = sum.location;
+                value.inline_site = sum.inline_site;
+                value.id = {static_cast<std::uint32_t>(function.values.size())};
+                block.values.push_back(value.id);
+                function.values.push_back(std::move(value));
+                return block.values.back();
+            };
+            const auto byte = byte_pointers.at(0);
+            const auto base = add(ValueKind::Cast, byte, {sum.operands[0]});
+            function.values[base.value].cast = CastOperation::Reinterpret;
+            const auto index = add(ValueKind::ConstantInteger, sum.type, {});
+            function.values[index.value].integer =
+                mask_to(sum.binary == BinaryOperation::Add ? *offset : negate(*offset), bits).low;
+            const auto step = add(ValueKind::IndexedAddress, byte, {base, index});
+            for (const auto& use : readers) function.values[use.user->value].operands = {step};
+        }
+    }
+}
+
 std::vector<std::uint32_t> address_use_counts(const ManagedFunction& function) {
     std::vector<std::uint32_t> uses(function.values.size());
     for (const auto& value : function.values) {
@@ -139,19 +196,22 @@ std::optional<ObjectOffset> object_offset(
     // conversion back to the same pointer representation.
     const auto& root = function.values[path->first.value];
     if (root.kind == ValueKind::Cast && root.cast == CastOperation::Reinterpret) {
-        const auto& sum = function.values[root.operands.front().value];
-        if (sum.kind != ValueKind::Binary || type_bits(module, sum.type) != bits ||
-            (sum.binary != BinaryOperation::Add && sum.binary != BinaryOperation::Subtract))
-            return {};
-        auto base = sum.operands[0];
-        auto offset = folded_integer_constant(function, module, sum.operands[1]);
-        if (!offset && sum.binary == BinaryOperation::Add) {
-            base = sum.operands[1];
-            offset = folded_integer_constant(function, module, sum.operands[0]);
+        auto base = root.operands.front();
+        const auto& sum = function.values[base.value];
+        if (type_bits(module, sum.type) != bits) return {};
+        if (sum.kind == ValueKind::Binary &&
+            (sum.binary == BinaryOperation::Add || sum.binary == BinaryOperation::Subtract)) {
+            base = sum.operands[0];
+            auto offset = folded_integer_constant(function, module, sum.operands[1]);
+            if (!offset && sum.binary == BinaryOperation::Add) {
+                base = sum.operands[1];
+                offset = folded_integer_constant(function, module, sum.operands[0]);
+            }
+            if (!offset) return {};
+            bytes += sum.binary == BinaryOperation::Subtract ? -offset->low : offset->low;
         }
         const auto& cast = function.values[base.value];
-        if (!offset || cast.kind != ValueKind::Cast || cast.cast != CastOperation::Reinterpret)
-            return {};
+        if (cast.kind != ValueKind::Cast || cast.cast != CastOperation::Reinterpret) return {};
         const auto pointer = cast.operands.front();
         const auto type = function.values[pointer.value].type;
         if (module.type(type).address_space != module.type(root.type).address_space ||
@@ -159,7 +219,6 @@ std::optional<ObjectOffset> object_offset(
         path = constant_address_offset(function, module, target, pointer);
         if (!path) return {};
         bytes += path->second.low;
-        bytes += sum.binary == BinaryOperation::Subtract ? -offset->low : offset->low;
     }
     const auto& global = function.values[path->first.value];
     if (global.kind != ValueKind::GlobalAddress) return {};
