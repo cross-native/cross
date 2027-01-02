@@ -877,6 +877,7 @@ void DebugInfo::parameter_layouts(
     const std::function<std::optional<CallLayout>(const hir::Function&)>& classify,
     const std::function<std::optional<unsigned>(const std::string&)>& dwarf_reg, bool whole_carriers) {
     if (!variables() || !body_ || format_ == ObjectFormat::MachO) return;
+    bool single = false; // A parameter in a register of double format.
     const auto record = [&](hir::FunctionId id) {
         const auto [it, inserted] = interfaces_.try_emplace(id.value);
         if (!inserted) return;
@@ -917,15 +918,18 @@ void DebugInfo::parameter_layouts(
                 if (const auto reg = dwarf_reg(piece.location.reg)) {
                     // The same representation is needed to describe
                     // the incoming value and to forward it to a callee.
-                    if (widened(*reg, piece.value_bits / 8)) continue;
+                    if (widened(*reg, piece.value_bits / 8)) {
+                        single |= id == body_->source;
+                        continue;
+                    }
                     parameters[index].push_back({piece.value_bit_offset / 8, piece.value_bits / 8, *reg, part});
                 }
             }
         }
     };
     record(body_->source);
-    at_entry_ = std::ranges::any_of(interfaces_.at(body_->source.value),
-                                   [](const auto& pieces) { return !pieces.empty(); });
+    at_entry_ = single || std::ranges::any_of(interfaces_.at(body_->source.value),
+                                             [](const auto& pieces) { return !pieces.empty(); });
     for (const auto& value : body_->values)
         if (value.kind == mir::ValueKind::Call && value.callee) record(*value.callee);
     single_values_.assign(body_->debug_variables.size(), {});
@@ -1594,8 +1598,9 @@ std::string DebugInfo::finish(std::string assembly) {
             }
             break;
         case DebugLocation::Kind::EntryRegister: {
-            // The expression stack holds values up to an address's size.
-            if (value_size > writer.address_bytes()) break;
+            // The expression stack holds values up to an address's size, and
+            // an entry value is the register as it is, not converted.
+            if (value_size > writer.address_bytes() || widened(location.reg, value_size)) break;
             bytes = entry_bytes(location.reg);
             bytes.push_back(dw::op_stack_value);
             break;

@@ -157,6 +157,22 @@ global u64 realigned(in u64 a, in u64 b, in u64 c) {
     assert re.search(r"DW_OP_breg29 [^,]*, DW_OP_piece 0x4, DW_OP_breg29 ", info) and "breg30" not in info, (text, info)
 
 
+def check_single(unit):
+    """A floating register holds a single in double format, which an entry value does not convert."""
+    code = Path(output) / "unread.x"
+    code.write_text("""static i32 unread(f32 value) {
+    u32 h = 337269741;
+    value = value;
+    return (i32)h;
+}
+global i32 caller(f32 x, i32 n) { return unread(x + (f32)n) + unread((f32)n); }
+""")
+    subprocess.run([cc, "-target", "powerpc-unknown-linux-gnu", "-Og", "-g", "-c", code, "-o", unit], check=True, timeout=60)
+    info = subprocess.check_output([dump, "--debug-info", "--name=unread", "-c", unit], text=True)
+    die = info.split("DW_TAG_formal_parameter")[1].split("DW_TAG_")[0]
+    assert "DW_OP_regval_type F1" in die and "entry_value" not in die, info
+
+
 for target, abi in targets:
     unit = Path(output) / (target + ".o")
     subprocess.run([cc, "-target", target, "-mabi=" + abi, "-O0", "-g", "-c", source, "-o", unit], check=True, timeout=60)
@@ -203,6 +219,8 @@ for target, abi in targets:
         check_realigned(Path(output) / "realigned.o")
         check_slot(Path(output) / "counted.o")
         check_long(Path(output) / "long.o")
+    if arch == "powerpc":
+        check_single(Path(output) / "unread.o")
     info = subprocess.check_output([dump, "--debug-info", "--name=steps", "-c", unit], text=True)
     spans = {}
     for die in info.split("DW_TAG_variable")[1:]:
