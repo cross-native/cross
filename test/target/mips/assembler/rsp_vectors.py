@@ -289,6 +289,20 @@ assert [body[name].count('\tlqv\t') for name in ('apart', 'meet')] == [1, 2], as
 loop = body['gain'].split('bb.1:')[1].split('\tbne\t')[0]
 assert '\tlqv\t' in loop and '($a1)' not in loop, asm
 
+# The immediate of a form stays one where a pass of a nested loop is copied.
+compile_vectors('''
+global void nested(V *p, const V *from, const u32 *counts) {
+    V x = from[0], y = from[1];
+    V *end = p + (counts[0] & 7);
+    u32 inner = (counts[2] & 3) + 1;
+    for (; p < end; p++)
+        for (u32 j = 0; j < inner; ++j) {
+            $::_vmulf(x, x, y, 0);
+            p[0] = x;
+        }
+}
+''', level='-O3')
+
 asm = compile_vectors('''
 global V broadcast(in i16 x) { return (V)x; }
 ''')

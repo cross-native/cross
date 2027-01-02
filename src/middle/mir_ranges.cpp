@@ -3633,18 +3633,28 @@ private:
         std::unordered_set<std::uint32_t> bound;
         for (const auto& binding : function_.debug_bindings)
             if (binding.value) bound.insert(binding.value->value);
+        std::vector<std::pair<BlockId, ValueId>> literals;
         for (std::size_t index = 0; index < path.blocks.size(); ++index) {
             const auto original = path.blocks[index];
             for (const auto id : function_.blocks[original.value].values) {
                 const auto copy = copies.find(id.value);
                 std::unordered_map<std::uint32_t, ValueId> starts;
-                if (copy != copies.end())
-                    repair(id, original, copy->second, clones[index], path_blocks,
-                           reachable, mode != Copy::Path, starts);
-                if (bound.contains(id.value))
+                if (copy != copies.end() && !repair(id, original, copy->second, clones[index], path_blocks,
+                                                    reachable, mode != Copy::Path, starts))
+                    literals.emplace_back(original, id);
+                else if (bound.contains(id.value))
                     rebind(id, original, copy == copies.end() ? std::nullopt : std::optional{copy->second},
                            clones[index], reachable, starts);
             }
+        }
+        // The entry forms a literal for the readers on both ways.
+        auto& entry = function_.blocks[function_.entry.value].values;
+        for (const auto& [block, id] : literals) {
+            if (block == function_.entry) continue;
+            std::erase(function_.blocks[block.value].values, id);
+            entry.insert(std::ranges::find_if(entry, [&](ValueId value) {
+                return function_.values[value.value].kind != ValueKind::Parameter;
+            }), id);
         }
         if (mode == Copy::Path) {
             for (std::size_t i = 0; i < clones.size(); ++i) {
@@ -3678,8 +3688,9 @@ private:
     // Rewrites the uses of ORIGINAL outside the path and its copies to the
     // value that reaches them, ORIGINAL from its block or COPY from the
     // copy of it, with phis where both arrive (an SSA updater as in LLVM's
-    // SSAUpdater).
-    void repair(ValueId original, BlockId block, ValueId copy, BlockId clone,
+    // SSAUpdater). Returns whether that is done: equal literals need no
+    // merge, and the immediate of an instruction form has to stay one.
+    bool repair(ValueId original, BlockId block, ValueId copy, BlockId clone,
                 const std::unordered_set<std::uint32_t>& path_blocks,
                 const std::vector<bool>& reachable, bool loop_copy,
                 std::unordered_map<std::uint32_t, ValueId>& at_start) {
@@ -3719,7 +3730,9 @@ private:
                 outside.push_back({candidate.id, std::nullopt, UseKind::Terminator, 0});
             }
         }
-        if (outside.empty()) return;
+        if (outside.empty()) return true;
+        const auto kind = function_.values[original.value].kind;
+        if (kind == ValueKind::ConstantInteger || kind == ValueKind::ConstantFloating) return false;
         const auto type = function_.values[original.value].type;
         const auto location = function_.values[original.value].location;
         std::function<ValueId(BlockId)> start;
@@ -3786,6 +3799,7 @@ private:
             case UseKind::PhiIncoming: break;
             }
         }
+        return true;
     }
 
     // Bindings of ORIGINAL elsewhere name what reaches them on every path:
