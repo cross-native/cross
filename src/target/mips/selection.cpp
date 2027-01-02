@@ -227,6 +227,14 @@ bool MachineLowerer::memory_value(hir::TypeId type) const {
     return is_aggregate(hir_, type) && !in_fpr(type);
 }
 
+// A machine instruction keeps a vector in a general register. The registers
+// of the EE also carry it over the edges of the control flow.
+bool MachineLowerer::register_vector(const mir::ManagedValue& value) const {
+    return value.kind == mir::ValueKind::MachineInstruction ||
+           (value.kind == mir::ValueKind::Phi && subtarget_.has_feature(Feature::Mmi) &&
+            is_vector(hir_, value.type) && type_bits(hir_, value.type) == 128);
+}
+
 void MachineLowerer::create_registers(const mir::ManagedFunction& source) {
     value_registers_.assign(source.values.size(), std::nullopt);
     wide_registers_.clear();
@@ -275,7 +283,7 @@ void MachineLowerer::create_registers(const mir::ManagedFunction& source) {
         current_.virtual_register_assignments.push_back(std::nullopt);
         current_.rematerialized_immediates.push_back(std::nullopt);
         current_.virtual_register_classes.push_back(
-            memory_value(value.type) && value.kind != mir::ValueKind::MachineInstruction
+            memory_value(value.type) && !register_vector(value)
                 ? machine::VirtualRegisterClass::Memory
             : in_fpr(value.type)
                 ? machine::VirtualRegisterClass::Floating
@@ -628,7 +636,7 @@ void MachineLowerer::create_stack_slots(const mir::ManagedFunction& source) {
     // destination owns a separate cell, so cycles never overwrite a source.
     for (const auto& value : source.values) {
         if (value.kind != mir::ValueKind::Phi ||
-            !memory_value(value.type))
+            !memory_value(value.type) || register_vector(value))
             continue;
         machine::StackSlot temporary;
         temporary.id = {

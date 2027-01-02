@@ -4,6 +4,7 @@
 from pathlib import Path
 import os
 import random
+import re
 import shutil
 import subprocess
 
@@ -93,6 +94,32 @@ for i in range(8):
     checks += f'    if (small[{i}] != (u8)a16[{i}]) return {i+1};\n'
 expect.update(['ppacb', 'pextlb', 'prot3w', 'ldl', 'ldr', 'sdl', 'sdr'])
 
+# A quadword that two arms join in another register is copied whole.
+source += """
+typedef u32 two32 [[vector_size(8)]];
+typedef i64 S64 [[vector_size(16)]];
+typedef struct Part { S32 m0; two32 m1; u16 m2; S64 m3, m4; } Part;
+typedef struct Whole { V8 m0[2]; S64 m1; Part m2[2]; } Whole;
+static Whole whole;
+[[noinline]] global u32 kept(in u32 x) {
+    Whole a = whole, b = whole;
+    if (x > 0x40000000u32) b.m2[1].m0 = (a.m2[1].m0 ^ b.m2[1].m0) - (b.m2[0].m0 * a.m2[1].m0);
+    a.m1 = (b.m2[1].m3 ^ b.m2[1].m3) * (3 * a.m2[0].m3);
+    b.m2[0].m0 = b.m2[0].m0 & (a.m2[1].m0 * a.m2[0].m0);
+    for (u32 j = 0; j < 4; j++) x = x * 31 + (u32)a.m2[1].m0[j];
+    for (u32 j = 0; j < 2; j++) x = x * 31 + b.m2[1].m1[j];
+    return x;
+}
+"""
+held = [rng.getrandbits(32) for _ in range(6)]
+for j, value in enumerate(held):
+    checks += f'    whole.m2[1].m{j // 4}[{j % 4}] = {"(i32)" if j < 4 else ""}{value}u32;\n'
+for x in (5, 0x50000000):
+    result = x
+    for value in held:
+        result = result * 31 + value & 0xffffffff
+    checks += f'    if (kept({x}u32) != {result}u32) return 1;\n'
+
 # Quadword loads and unpacking must survive the separate expansion
 # of doubleword division and the ABI of vectors with 128-bit lanes.
 source += """
@@ -115,6 +142,23 @@ checks += """
     wide result = large(c, c);
     if (result[0] != ((u128)0xffffffffffffffffu64 << 1) || result[1] != 120) return 2;
 """
+
+# A vector that both arms and the join read.
+source += """
+[[noinline]] global void arms(in V16 *p, in V16 *r, in u32 x) {
+    V16 v = *p;
+    if (x & 2) r[0] = v * (v >> 8);
+    else r[0] = v ^ (v - 3);
+    r[1] = v;
+}
+static V16 pairs[2];
+"""
+half = [0, 0xffff, 0x7fff, 0x8000] + [rng.getrandbits(16) for _ in range(4)]
+source += 'static V16 h = {' + ','.join(f'{x}u32' for x in half) + '};\n'
+for i, results in enumerate([[x ^ (x - 3) for x in half], [x * (x >> 8) for x in half]]):
+    checks += f'    arms(&h, pairs, {2 * i});\n'
+    for j, x in enumerate(results):
+        checks += f'    if (pairs[0][{j}] != {x & 0xffff}u32 || pairs[1][{j}] != {half[j]}u32) return {j+1};\n'
 
 source += """
 typedef V32 any32 [[aligned(1)]];
@@ -139,6 +183,9 @@ run(cc, *flags, '-S', 'ordinary.x', '-o', 'ordinary.s')
 code = Path('ordinary.s').read_text()
 missing = sorted(op for op in expect if op not in code)
 assert not missing, missing
+final = subprocess.run([cc, *flags, '-S', 'ordinary.x', '-o', 'ordinary.s', '--print-machine-after=final'],
+                       capture_output=True, text=True, timeout=30, check=True).stderr
+assert 'i128(' in final and not re.search(r'i128\(\$\w+\) = mips\.move', final)
 run(cc, *flags, '-mno-mmi-vectors', '-S', 'ordinary.x', '-o', 'scalar.s')
 scalar = Path('scalar.s').read_text()
 assert 'paddb' not in scalar and 'pmultw' not in scalar

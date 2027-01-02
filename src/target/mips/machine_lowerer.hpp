@@ -76,6 +76,7 @@ private:
 
     bool in_fpr(hir::TypeId type) const;
     bool memory_value(hir::TypeId type) const;
+    bool register_vector(const mir::ManagedValue& value) const;
 
     void create_registers(const mir::ManagedFunction& source);
 
