@@ -537,7 +537,11 @@ bool MachineLowerer::allocate_scheduled_registers(machine::Function& function) {
                weighted_moves(value, allocation_weights(value), &odds) +
                frame_access_cycles * accesses(value);
     };
-    const bool keep = size
+    const bool pairs = subtarget_.has_feature(Feature::Rsp) && pair_schedule(subtarget_);
+    const bool keep = pairs
+        ? (stacked(function) || !stacked(hoisted)) &&
+              pair_clocks(hoisted) + pair_traffic(hoisted) < pair_clocks(function) + pair_traffic(function)
+        : size
         ? accesses(hoisted) <= accesses(function) &&
               coloring_saves(hoisted) <= coloring_saves(function) &&
               weighted_moves(hoisted) <= weighted_moves(function)
@@ -560,6 +564,18 @@ std::vector<std::uint64_t> MachineLowerer::block_costs(
     for (auto& cost : costs) cost *= frame_access_cycles;
     weighted_moves(function, weights, nullptr, costs);
     return costs;
+}
+
+// Whether an allocated function needs a stack. A program of the RSP that
+// needs none in the order of its source, and may have none, gets none.
+bool MachineLowerer::stacked(const machine::Function& function) const {
+    return coloring_saves(function) || frame_accesses(function, block_weights(function));
+}
+
+// The cost of saves, frame accesses and copies beside the clocks of pairs.
+std::uint64_t MachineLowerer::pair_traffic(const machine::Function& function) const {
+    return frame_access_cycles * frame_accesses(function, block_weights(function)) + weighted_moves(function) +
+        preserved_register_cycles * coloring_saves(function);
 }
 
 bool MachineLowerer::allocate_schedule(machine::Function& function) {
@@ -591,16 +607,8 @@ bool MachineLowerer::allocate_schedule(machine::Function& function) {
     // On two pipes an order saves many cycles, which pay for a copy or two.
     // Each try leaves more registers to the allocator.
     if (subtarget_.has_feature(Feature::Rsp) && pair_schedule(subtarget_)) {
-        const auto traffic = [&](const machine::Function& value) {
-            return frame_access_cycles * frame_accesses(value, block_weights(value)) + weighted_moves(value) + saves(value);
-        };
-        // A program that needs no stack in the order of its source, and may
-        // have none, gets none.
-        const auto framed = [&](const machine::Function& value) {
-            return coloring_saves(value) || frame_accesses(value, block_weights(value));
-        };
-        const auto least = traffic(fallback);
-        const bool stackless = !framed(fallback);
+        const auto least = pair_traffic(fallback);
+        const bool stackless = !stacked(fallback);
         auto best = pair_clocks(fallback) + least;
         const auto schedule = [&](const machine::Function& start) {
             function = start;
@@ -614,9 +622,9 @@ bool MachineLowerer::allocate_schedule(machine::Function& function) {
         // were worse, no other need be tried.
         unsigned worse = 0;
         const auto weigh = [&] {
-            const auto added = traffic(function);
+            const auto added = pair_traffic(function);
             const auto price = pair_clocks(function) + added;
-            const bool stack = stackless && framed(function);
+            const bool stack = stackless && stacked(function);
             const bool better = !stack && price < best;
             worse = better ? 0 : worse + 1;
             if (better) {

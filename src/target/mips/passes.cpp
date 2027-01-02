@@ -549,6 +549,7 @@ bool MachineLowerer::hoist_constants(machine::Function& function) {
     auto headroom = policy;
     headroom.capacity = {colors(widest), fprs};
     headroom.colors.front() = static_cast<unsigned>(widest.size());
+    headroom.sleepers_yield = subtarget_.has_feature(Feature::Rsp);
     headroom.is_constant = [&](const machine::Instruction& value) {
         return policy.is_constant(value) &&
             !(value.defs.size() == 1 &&

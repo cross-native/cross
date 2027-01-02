@@ -115,6 +115,13 @@ global void calls(V *p, i32 n) {''' + each % (product % 'weights' + ' other(p);'
         assert re.search(loads, text.split('\tjal\t')[text is code['twice']]), text
         assert not re.search(r'[ls]qv\t[^\n]*\$sp', text), text
     assert re.search(loads, loop(code['calls'])) and len(re.findall(zeros, code['twice'], re.M)) == 2, code
+    # Vectors that the loop never reads give their registers to its constants
+    # where the function needs a stack anyway.
+    code = functions('global void resting(V *restrict to, const V *from, V *restrict p, i32 n) {\n' +
+                     ''.join(f' V x{i} = from[{i}];\n' for i in range(34)) + ' do {\n' +
+                     ''.join(f' p[{i}] *= (V){{ {i + 1}, {i + 3}, {7 * i + 2}, 4, 5, 6, 7, 8 }};\n' for i in range(8)) +
+                     ' p += 8;\n } while (--n != 0);\n' + ''.join(f' to[{i}] = x{i};\n' for i in range(34)) + '}\n')
+    assert not re.search(loads, loop(code['resting'])) and '$sp)' in code['resting'], code
     flags.append('-Werror')
 
     # One register of zeros serves both stores. A running sum is live

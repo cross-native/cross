@@ -681,6 +681,8 @@ private:
     std::vector<ValueIssue> allocated_issue(const machine::Function& function, std::span<const machine::Instruction> code,
                                             const std::vector<bool>& silent) const;
     std::uint64_t pair_clocks(const machine::Function& function) const;
+    bool stacked(const machine::Function& function) const;
+    std::uint64_t pair_traffic(const machine::Function& function) const;
     unsigned units_needed(const std::vector<unsigned>& entry, const machine::Block& block, std::size_t from) const;
     std::vector<unsigned> units_on_entry(const machine::Function& function) const;
     // What is known of the carry: nothing that a program may rely on, that it

@@ -421,6 +421,9 @@ struct LoopConstantPolicy {
     bool price_backedges{};
     // Give headroom first to definitions in a single latch's linear tail.
     bool prioritize_latch{};
+    // Let the constants of an innermost loop take the registers of values
+    // that it never mentions, where the allocator puts those to sleep.
+    bool sleepers_yield{};
     // Volatile colors available throughout a loop with narrowed calls.
     std::function<std::vector<unsigned>(std::span<const std::uint32_t>)> spare_volatile_colors{};
     MachineInstructionPredicate costly_constant{};

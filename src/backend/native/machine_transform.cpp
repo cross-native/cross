@@ -2416,6 +2416,26 @@ bool hoist_loop_constants(machine::Function& function,
             return formed > before + 2 * call_weight;
         };
 
+        // A value that an innermost loop never mentions can leave its register
+        // to a constant of the loop.
+        auto room = limit;
+        const bool innermost = std::ranges::none_of(loops, [&](const auto& other) {
+            return &other != &loop && other.header != loop.header && loop.members[other.header];
+        });
+        if (policy.sleepers_yield && innermost && !calls) {
+            std::unordered_set<std::uint32_t> mentioned;
+            for (const auto b : members) for (const auto& instruction : function.blocks[b].instructions)
+                for (const auto* list : {&instruction.defs, &instruction.uses})
+                    for (const auto reg : *list) if (reg.kind == machine::RegisterKind::Virtual) mentioned.insert(reg.id);
+            pressure.blocks[loop.header].out.each([&](std::size_t id) {
+                const auto reg = machine::Register::virtual_register({static_cast<std::uint32_t>(id)}, function.virtual_registers[id]);
+                const auto bank = policy.bank(reg);
+                if (bank && *bank < room.size() && !mentioned.contains(reg.id) && std::ranges::all_of(members, [&](auto b) {
+                        return pressure.blocks[b].out.contains(id);
+                    })) ++room[*bank];
+            });
+        }
+
         // The loop's points, and the preheader's end and terminator, before
         // which the constants go.
         std::vector<const PressurePoint*> region;
@@ -2522,7 +2542,7 @@ bool hoist_loop_constants(machine::Function& function,
                      ++index) {
                     const auto point = region[index];
                     fits = point->counts[bank] + added[index][bank] +
-                           (live(point) ? 0U : 1U) <= limit[bank];
+                           (live(point) ? 0U : 1U) <= room[bank];
                 }
                 // Let a target price a spill of the invariant itself
                 // when the loop cannot spare a register throughout.
