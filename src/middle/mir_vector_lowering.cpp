@@ -108,7 +108,10 @@ public:
             split_transfers(transport);
             channels_ = &transport;
         }
-        for (auto& block : f_.blocks) {
+        // A unit keeps a vector's parts only while it knows of readers, which
+        // it counts down.
+        for (const auto at : definition_order(f_)) {
+            auto& block = f_.blocks[at.value];
             auto original = std::exchange(block.values, {});
             current_ = &block.values;
             effect_ = block.effect;

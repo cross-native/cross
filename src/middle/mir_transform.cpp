@@ -2327,6 +2327,31 @@ void ValueReplacements::apply(ManagedFunction& function) {
         if (binding.value) binding.value = resolve(*binding.value);
 }
 
+std::vector<BlockId> definition_order(const ManagedFunction& function) {
+    std::vector<BlockId> order;
+    std::vector<bool> seen(function.blocks.size());
+    std::vector<std::pair<BlockId, std::size_t>> stack{{function.entry, 0}};
+    seen[function.entry.value] = true;
+    while (!stack.empty()) {
+        auto& [block, next] = stack.back();
+        const auto& successors = function.blocks[block.value].terminator.successors;
+        if (next < successors.size()) {
+            const auto successor = successors[next++];
+            if (!seen[successor.value]) {
+                seen[successor.value] = true;
+                stack.push_back({successor, 0});
+            }
+            continue;
+        }
+        order.push_back(block);
+        stack.pop_back();
+    }
+    std::ranges::reverse(order);
+    for (const auto& block : function.blocks)
+        if (!seen[block.id.value]) order.push_back(block.id);
+    return order;
+}
+
 void compact_managed_values(ManagedFunction& function) {
     auto& values = function.values;
     std::vector<std::optional<ValueId>> remap(values.size());

@@ -400,7 +400,7 @@ public:
                 }
             }
         }
-        for (const auto block : block_order()) rebuild(block);
+        for (const auto block : definition_order(function_)) rebuild(block);
         for (const auto& [id, placeholder] : placeholders_) {
             const auto found = halves_.find(id);
             if (found == halves_.end()) continue;
@@ -643,34 +643,6 @@ private:
             }
         }
         return valid;
-    }
-
-    // Reverse postorder from the entry, then the unreachable blocks, so that
-    // a definition usually precedes its uses.
-    std::vector<BlockId> block_order() const {
-        std::vector<BlockId> order;
-        std::vector<bool> seen(function_.blocks.size());
-        std::vector<std::pair<BlockId, std::size_t>> stack{{function_.entry, 0}};
-        seen[function_.entry.value] = true;
-        std::vector<BlockId> postorder;
-        while (!stack.empty()) {
-            auto& [block, next] = stack.back();
-            const auto& successors = function_.blocks[block.value].terminator.successors;
-            if (next < successors.size()) {
-                const auto successor = successors[next++];
-                if (!seen[successor.value]) {
-                    seen[successor.value] = true;
-                    stack.push_back({successor, 0});
-                }
-                continue;
-            }
-            postorder.push_back(block);
-            stack.pop_back();
-        }
-        order.assign(postorder.rbegin(), postorder.rend());
-        for (std::size_t index = 0; index < function_.blocks.size(); ++index)
-            if (!seen[index]) order.push_back({static_cast<std::uint32_t>(index)});
-        return order;
     }
 
     // ---- Emission ----

@@ -643,6 +643,10 @@ bool share_immutable_aggregate_slots(ManagedFunction& function, hir::Module& hir
                                      data::Module& data, const Subtarget& subtarget,
                                      const CompilerOptions& options);
 
+// Reverse postorder from the entry, then the unreachable blocks, so that a
+// definition precedes its uses other than those of phis.
+[[nodiscard]] std::vector<BlockId> definition_order(const ManagedFunction& function);
+
 // Keep canonical dense value IDs after a transformation removes definitions.
 // The helper rewrites every value-bearing MIR edge, including effect owners,
 // parameter lists, phi inputs, and terminators.

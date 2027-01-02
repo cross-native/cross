@@ -143,13 +143,22 @@ checks += """
     if (result[0] != ((u128)0xffffffffffffffffu64 << 1) || result[1] != 120) return 2;
 """
 
-# A vector that both arms and the join read.
+# A vector that both arms and the join read, and one that is made behind the
+# loop of a large copy, in a block that follows its readers.
 source += """
+typedef struct Rows { V16 row[64]; } Rows;
+static Rows rows;
 [[noinline]] global void arms(in V16 *p, in V16 *r, in u32 x) {
     V16 v = *p;
     if (x & 2) r[0] = v * (v >> 8);
     else r[0] = v ^ (v - 3);
     r[1] = v;
+}
+[[noinline]] global u32 behind(in V16 *p, in u32 i) {
+    Rows copy = rows;
+    V16 v = *p + *p;
+    if (i & 1) return v[0] + v[5] + copy.row[i][i];
+    return v[7] + copy.row[i][1];
 }
 static V16 pairs[2];
 """
@@ -159,6 +168,9 @@ for i, results in enumerate([[x ^ (x - 3) for x in half], [x * (x >> 8) for x in
     checks += f'    arms(&h, pairs, {2 * i});\n'
     for j, x in enumerate(results):
         checks += f'    if (pairs[0][{j}] != {x & 0xffff}u32 || pairs[1][{j}] != {half[j]}u32) return {j+1};\n'
+checks += '    rows.row[3][3] = 7;\n    rows.row[4][1] = 9;\n'
+checks += f'    if (behind(&h, 3) != {(half[0] * 2 & 0xffff) + (half[5] * 2 & 0xffff) + 7}) return 1;\n'
+checks += f'    if (behind(&h, 4) != {(half[7] * 2 & 0xffff) + 9}) return 2;\n'
 
 source += """
 typedef V32 any32 [[aligned(1)]];
