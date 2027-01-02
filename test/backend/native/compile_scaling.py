@@ -63,6 +63,14 @@ def wide_lanes(n):
             "global void f(V *p, const V *q, const V *r) { *p = (*q ^ *r) + *p; }\n")
 
 
+def lane_chains(n):
+    # Each value has two readers, and the lanes of one chain are constant.
+    return ("typedef i16 V [[ext_vector_type(8)]];\n"
+            "global V f(V a) {\n    V b = a + 1, c = (V)(i16)3, d = (V)(i16)5;\n" +
+            "    a = a * b; b = b + a; c = c * d; d = d + c;\n" * n +
+            "    return (a ^ b) + (c ^ d);\n}\n")
+
+
 def home_retries(n):
     # Staging spilled lanes can withdraw colors repeatedly. The independent
     # scalar chain should keep its choices across those retries.
@@ -165,6 +173,9 @@ def main(cc, *args):
     if cases == ["homes"]:
         check(qemu, plugin, cc, target, home_retries, 32, 2.9, "-O3", jobs=3)
         check(qemu, plugin, cc, target, home_rounds, 96, 3.0, "-Os", jobs=3)
+        return 0
+    if cases == ["chains"]:
+        check(qemu, plugin, cc, target, lane_chains, 4, 2.5, jobs=3)
         return 0
     if cases == ["ranked"]:
         check(qemu, plugin, cc, target, ranked_calls, 16, 2.6, jobs=3)

@@ -53,6 +53,8 @@ private:
 
     std::optional<std::vector<machine::ImmediateOperand>>
     constant_vector_lanes(mir::ValueId id, unsigned depth = 0) const;
+    std::optional<std::vector<machine::ImmediateOperand>>
+    find_constant_lanes(mir::ValueId id, unsigned depth) const;
 
     bool has_result(const mir::ManagedValue& value) const;
 
@@ -800,6 +802,8 @@ private:
     std::unordered_set<std::uint32_t> transferred_words_;
     std::unordered_set<std::uint32_t> software_float_returns_;
     std::vector<std::optional<machine::VirtualRegisterId>> value_registers_;
+    // Expressions share operands, so each value answers once.
+    mutable std::unordered_map<std::uint32_t, std::optional<std::vector<machine::ImmediateOperand>>> constant_lanes_;
     // The home of the hidden pointer to the function's result object.
     std::optional<machine::StackSlotId> result_pointer_home_;
     // The function's automatic interface; none for a manual or dynamic plan.

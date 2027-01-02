@@ -205,6 +205,14 @@ machine::Operand MachineLowerer::vector_metadata(hir::TypeId type, std::optional
 // vectors, as vectorized loops form their lane offsets.
 std::optional<std::vector<machine::ImmediateOperand>>
 MachineLowerer::constant_vector_lanes(mir::ValueId id, unsigned depth) const {
+    if (const auto known = constant_lanes_.find(id.value); known != constant_lanes_.end()) return known->second;
+    auto lanes = find_constant_lanes(id, depth);
+    constant_lanes_.emplace(id.value, lanes);
+    return lanes;
+}
+
+std::optional<std::vector<machine::ImmediateOperand>>
+MachineLowerer::find_constant_lanes(mir::ValueId id, unsigned depth) const {
     using mir::ValueKind;
     if (depth > 256 || id.value >= source_->values.size()) {
         return std::nullopt;

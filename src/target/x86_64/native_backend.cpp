@@ -238,6 +238,7 @@ std::optional<machine::Function> MachineLowerer::lower_function(const mir::Manag
     shared_gpr_ranges_.clear();
     software_float_returns_.clear();
     source_ = &source;
+    constant_lanes_.clear();
     priced_permutations_ = false;
     resident_permutations_.clear();
     address_uses_ = mir::address_use_counts(source);
