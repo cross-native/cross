@@ -45,3 +45,12 @@ if arch == "aarch64":
     assert re.search(r"\tbfxil w0, w1, #9, #4\n", code["to_low"]), code["to_low"]
     # The base and the result share a register.
     assert not re.search(r"\tmov ", code["copied"]), code["copied"]
+if arch == "powerpc":
+    separate = bodies("-fno-machine-combine")
+    for name, op in (("and_not", "andc"), ("not_or", "orc"), ("invert_or", "nor"),
+                     ("invert_and", "nand"), ("invert_xor", "eqv"), ("test_mask", "andc.")):
+        assert f"\t{op} " in code[name] and "\tnot " not in code[name], code[name]
+        assert f"\t{op} " not in separate[name], separate[name]
+    assert "\tcmpwi " not in code["test_mask"], code["test_mask"]
+    assert "\tandc " not in code["shared_not"], code["shared_not"]
+    assert "\tnor " not in code["shared_or"], code["shared_or"]

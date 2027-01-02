@@ -279,6 +279,51 @@ bool fold_fields(machine::Function& f) {
     return changed;
 }
 
+// Wait for immediate masks and inserts to claim their operands first.
+bool fold_complements(machine::Function& f) {
+    const auto virt = [](auto r) { return r.kind == machine::RegisterKind::Virtual; };
+    std::vector<unsigned> reads(f.virtual_registers.size());
+    std::vector<const machine::Instruction*> definitions(reads.size());
+    for (const auto& block : f.blocks) for (const auto& i : block.instructions) {
+        for (auto r : i.uses) if (virt(r)) ++reads[r.id];
+        for (auto r : i.live_across_call) if (virt(r)) ++reads[r.id];
+        if (i.defs.size() == 1 && virt(i.defs[0]) && !i.patch && std::ranges::all_of(i.uses, virt))
+            definitions[i.defs[0].id] = &i;
+    }
+    const auto source = [&](machine::Register r) {
+        return virt(r) && reads[r.id] == 1 ? definitions[r.id] : nullptr;
+    };
+    bool changed = false;
+    for (auto& block : f.blocks) for (auto& i : block.instructions) {
+        if (i.patch) continue;
+        const auto op = decode_opcode(i.opcode);
+        if (op == Opcode::Not) {
+            const auto* inner = source(i.uses[0]);
+            if (!inner) continue;
+            switch (decode_opcode(inner->opcode)) {
+            case Opcode::And: i.opcode = Opcode::Nand; break;
+            case Opcode::Or: i.opcode = Opcode::Nor; break;
+            case Opcode::Xor: i.opcode = Opcode::Eqv; break;
+            default: continue;
+            }
+            i.uses = inner->uses;
+            i.operands = inner->operands;
+            changed = true;
+        } else if (op == Opcode::And || op == Opcode::Or || op == Opcode::Xor) {
+            for (unsigned side : {1U, 0U}) {
+                const auto* inner = source(i.uses[side]);
+                if (!inner || inner->opcode != Opcode::Not) continue;
+                i.opcode = op == Opcode::And ? Opcode::Andc : op == Opcode::Or ? Opcode::Orc : Opcode::Eqv;
+                i.uses = {i.uses[1 - side], inner->uses[0]};
+                i.operands = {register_operand(i.uses[0]), register_operand(i.uses[1])};
+                changed = true;
+                break;
+            }
+        }
+    }
+    return changed;
+}
+
 std::optional<native::EqualityBranch> equality_branch(const machine::Block& block) {
     const auto& code = block.instructions;
     if (code.size() < 2 || code.back().kind != InstructionKind::ConditionalBranch) return {};
@@ -866,7 +911,7 @@ bool fold_splats(machine::Function& f) {
 enum class Pass {
     PropagateCopies, EliminateRedundantExpressions, EliminateRedundantLoads, EliminateDeadDefinitions, FormJumpTables,
     FoldFields, EliminateRedundantExtensions, HoistConstants, RotatePhis, CountLoops, FoldOffsets, RebaseUpdates,
-    ScheduleValues, FoldSplats
+    ScheduleValues, FoldSplats, FoldComplements
 };
 using Stage = native::MachineStage;
 constexpr native::MachinePassInfo pass_infos[] = {
@@ -884,6 +929,7 @@ constexpr native::MachinePassInfo pass_infos[] = {
     {Pass::RebaseUpdates, Stage::InstructionCombining, "rebase-updates"},
     {Pass::ScheduleValues, Stage::Scheduling, "schedule-values"},
     {Pass::FoldSplats, Stage::Canonicalization, "fold-paired-splats"},
+    {Pass::FoldComplements, Stage::InstructionCombining, "fold-complements"},
 };
 
 } // namespace
@@ -932,6 +978,9 @@ void optimize_selected(native::FunctionLowering& lowering) {
     });
     passes.add(pass_infos[10], [&](machine::Function& f) {
         return ((options.machine_combine && options.register_allocation) || lowering.entity.naked) && fold_offsets(f);
+    });
+    passes.add(pass_infos[14], [&](machine::Function& f) {
+        return options.machine_combine && options.register_allocation && fold_complements(f);
     });
     passes.add(pass_infos[3], [&](machine::Function& f) {
         return options.register_allocation && native::eliminate_dead_definitions(f, {}, true);
@@ -1168,6 +1217,11 @@ void reuse_integer_flags(machine::Function& function) {
         case Opcode::And: return Opcode::AndRecord;
         case Opcode::Or: return Opcode::OrRecord;
         case Opcode::Xor: return Opcode::XorRecord;
+        case Opcode::Andc: return Opcode::AndcRecord;
+        case Opcode::Orc: return Opcode::OrcRecord;
+        case Opcode::Nor: return Opcode::NorRecord;
+        case Opcode::Nand: return Opcode::NandRecord;
+        case Opcode::Eqv: return Opcode::EqvRecord;
         case Opcode::Not: return Opcode::NotRecord;
         case Opcode::Slw: return Opcode::SlwRecord;
         case Opcode::Srw: return Opcode::SrwRecord;

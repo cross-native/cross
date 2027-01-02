@@ -52,6 +52,24 @@ struct Wide { u64 low : 5; u64 flag : 1; u64 mode : 3; u64 kind : 5; u64 offset 
     return x;
 }
 
+[[noinline]] global u32 and_not(in u32 x, in u32 y) { return x & ~y; }
+[[noinline]] global u32 not_or(in u32 x, in u32 y) { return ~x | y; }
+[[noinline]] global u32 invert_or(in u32 x, in u32 y) { return ~(x | y); }
+[[noinline]] global u32 invert_and(in u32 x, in u32 y) { return ~(x & y); }
+[[noinline]] global u32 invert_xor(in u32 x, in u32 y) { return ~(x ^ y); }
+[[noinline]] global u32 test_mask(in u32 x, in u32 y) {
+    if ((x & ~y) != 0u32) return x + y;
+    return y;
+}
+[[noinline]] global u32 shared_not(in u32 x, in u32 y) {
+    const u32 n = ~y;
+    return (x & n) + n;
+}
+[[noinline]] global u32 shared_or(in u32 x, in u32 y) {
+    const u32 n = x | y;
+    return (n >> 1) + ~n;
+}
+
 global u32 test_entry() {
     struct Fields f;
     f.a = 1u32;
@@ -91,6 +109,12 @@ global u32 test_entry() {
     if (both(0x100u32, 0x207u32) != 0x107u32 * 3u32 + 0x100u32 * 5u32 + 0x207u32) return 19;
     u32 p[3] = { 0xa00000b0u32, 0x700000c0u32, 0x30000040u32 };
     if (rows(p, 3u32) != 0x1234a943u32) return 20;
+    const u32 x = 0xaaaaaaaau32, y = 0xccccccccu32;
+    if (and_not(x, y) != 0x22222222u32 || not_or(x, y) != 0xddddddddu32) return 21;
+    if (invert_or(x, y) != 0x11111111u32 || invert_and(x, y) != 0x77777777u32) return 22;
+    if (invert_xor(x, y) != 0x99999999u32) return 23;
+    if (test_mask(6u32, 3u32) != 9u32 || test_mask(2u32, 3u32) != 3u32) return 24;
+    if (shared_not(x, y) != 0x55555555u32 || shared_or(x, y) != 0x88888888u32) return 25;
     return 0;
 }
 
