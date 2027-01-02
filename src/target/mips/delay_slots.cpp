@@ -2916,6 +2916,16 @@ void FunctionPlanner::plan_successor_delay_slots(const machine::Function& functi
             slots.forwarded.insert(target);
         }
     }
+    // Nor does anything reach an empty block that every edge to it passes.
+    const auto passed = [&](machine::BlockId id) {
+        return id != function.entry && !labeled_block(function, id) &&
+            std::ranges::all_of(sources[id.value], [&](machine::BlockId source) {
+                const auto edge = slots.edges.find(edge_key(source, id));
+                return edge != slots.edges.end() && edge->second.successor != id;
+            });
+    };
+    for (const auto& [key, entry] : slots.edges)
+        if (entry.successor != entry.edge_target && passed(entry.edge_target)) slots.forwarded.insert(entry.edge_target.value);
     for (auto& [source, entry] : slots.edges) {
         (void)source;
         const auto canonical =
