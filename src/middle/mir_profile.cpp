@@ -787,6 +787,72 @@ std::optional<SampledTarget> SampledTargets::operator()(const ManagedFunction& f
     return most;
 }
 
+namespace {
+
+// Visits the places whose samples may count BLOCK. A phi stands where a
+// variable is declared or was assigned, and a jump at the statement that it
+// leaves, which says nothing about the block.
+template <typename Visit>
+void each_sampled_place(const ManagedFunction& function, const Scopes& scope, std::size_t block, Visit visit) {
+    for (const auto id : function.blocks[block].values) {
+        const auto& op = function.values[id.value];
+        if (op.kind == ValueKind::Phi) continue;
+        visit(scope.sample_location(op.location, id.value), op.inline_site,
+              op.kind == ValueKind::Call ? &op : nullptr);
+    }
+    const auto& end = function.blocks[block].terminator;
+    if (end.kind != TerminatorKind::Branch)
+        visit(scope.sample_location(end.location, function.values.size() + block), end.inline_site, nullptr);
+}
+
+// Code that left a loop keeps its line, whose samples count the passes of
+// the loop: they say nothing about a block outside.
+class LoopLines {
+public:
+    LoopLines(const ManagedFunction& function, Scopes& scope) : scope_(scope), depth_(function.blocks.size()) {
+        const auto count = function.blocks.size();
+        const auto successors = [&](std::uint32_t block) -> const auto& {
+            return function.blocks[block].terminator.successors;
+        };
+        const auto predecessors = [&](std::uint32_t block) -> const auto& {
+            return function.blocks[block].predecessors;
+        };
+        const Dominance dominance(count, function.entry.value, successors, predecessors);
+        for (const auto& loop : natural_loops(count, successors, predecessors, dominance))
+            for (std::size_t block = 0; block < count; ++block) depth_[block] += loop.members[block];
+        if (std::ranges::max(depth_) == 0) return;
+        for (std::size_t block = 0; block < count; ++block)
+            each_sampled_place(function, scope, block, [&](const auto& location, auto site, auto) {
+                if (const auto at = place(location, site)) {
+                    auto& most = deepest_[*at];
+                    most = std::max(most, depth_[block]);
+                }
+            });
+    }
+
+    [[nodiscard]] bool outside(std::size_t block, SourceLocation location, std::optional<InlineSiteId> site) {
+        if (deepest_.empty()) return false;
+        const auto at = place(location, site);
+        return at && deepest_.at(*at) > depth_[block];
+    }
+
+private:
+    using Place = std::pair<std::uint32_t, sample::Key>;
+
+    std::optional<Place> place(SourceLocation location, std::optional<InlineSiteId> site) {
+        const auto code = scope_(site);
+        const auto at = code ? profile_key(location, code->declaration) : std::nullopt;
+        if (!at) return std::nullopt;
+        return Place{site ? site->value + 1 : 0, *at};
+    }
+
+    Scopes& scope_;
+    std::vector<unsigned> depth_;
+    std::map<Place, unsigned> deepest_;
+};
+
+} // namespace
+
 std::vector<sample::BlockCount> sample_block_counts(const ManagedModule& module,
                                                const ManagedFunction& function,
                                                const hir::Module& hir_module,
@@ -813,6 +879,8 @@ std::vector<sample::BlockCount> sample_block_counts(const ManagedModule& module,
     std::vector<std::optional<std::uint64_t>> known(count);
     std::vector<std::uint64_t> partition_hints;
     std::optional<Scopes> recovered;
+    std::optional<LoopLines> loop_lines;
+    if (module.sample_profile->probes.empty()) loop_lines.emplace(function, scope);
     std::vector<bool> shared, unprofiled;
     if (!module.sample_profile->probes.empty()) {
         using Origin = std::pair<std::uint32_t, std::uint32_t>;
@@ -896,8 +964,9 @@ std::vector<sample::BlockCount> sample_block_counts(const ManagedModule& module,
         }
     } else for (std::size_t block = 0; block < count; ++block) {
         const auto& value = function.blocks[block];
-        const auto observe = [&](SourceLocation location, std::optional<InlineSiteId> site,
-                                 const ManagedValue* call = nullptr) {
+        each_sampled_place(function, scope, block, [&](SourceLocation location, std::optional<InlineSiteId> site,
+                                                       const ManagedValue* call) {
+            if (loop_lines->outside(block, location, site)) return;
             const auto code = scope(site);
             if (!code) {
                 if (!site) return;
@@ -939,17 +1008,7 @@ std::vector<sample::BlockCount> sample_block_counts(const ManagedModule& module,
                 }
             }
             if (samples) known[block] = std::max(known[block].value_or(0), code->scaled(*samples));
-        };
-        for (const auto id : value.values) {
-            const auto& op = function.values[id.value];
-            // A phi stands where a variable is declared or was assigned,
-            // which says nothing about its own block.
-            if (op.kind == ValueKind::Phi) continue;
-            observe(scope.sample_location(op.location, id.value), op.inline_site,
-                    op.kind == ValueKind::Call ? &op : nullptr);
-        }
-        observe(scope.sample_location(value.terminator.location, function.values.size() + block),
-                value.terminator.inline_site);
+        });
     }
     if (module.sample_profile->probes.empty()) reconcile_diamond_counts(function, unprofiled, known);
     const auto counts = infer_block_counts(

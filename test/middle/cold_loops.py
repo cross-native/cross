@@ -28,3 +28,8 @@ with tempfile.TemporaryDirectory() as folder:
     sampled = words('-fprofile-sample-use=' + str(profile))
     # The loop that the samples show busy is unrolled.
     assert sampled['clear'] > 12 and sampled['mark'] == plain['mark_cold'], (plain, sampled)
+    # A load that leaves the loop keeps the line of the body, whose samples
+    # do not tell how often the loop is entered.
+    profile.write_text('mark' + lines)
+    sampled = words('-fprofile-sample-use=' + str(profile))
+    assert sampled['mark'] * 2 > plain['mark_cold'] * 3, (plain, sampled)
