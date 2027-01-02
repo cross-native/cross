@@ -562,8 +562,9 @@ std::vector<InstructionCostId> vector_operation(const Subtarget& cpu, const Vect
 // Release 6, and a halfword two byte accesses with a shift.
 unsigned memory_access_instructions(const Subtarget& subtarget, const CompilerOptions&,
                                     const MemoryAccessCostQuery& query) {
-    if (query.vector && query.bytes == 16 && subtarget.has_feature(mips::Feature::Rsp))
-        return query.alignment >= 16 ? 1U : 2U;
+    // Half a vector moves at any address.
+    if (query.vector && (query.bytes == 8 || query.bytes == 16) && subtarget.has_feature(mips::Feature::Rsp))
+        return query.bytes == 8 || query.alignment >= 16 ? 1U : 2U;
     if (query.vector && query.bytes == 16 && mmi_vectors(subtarget)) {
         if (query.alignment >= 16) return 1;
         return (query.alignment >= 8 ? 2U : 4U) + (query.store ? 3U : 1U);

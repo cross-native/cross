@@ -195,6 +195,7 @@ public:
                 return true;
             }
         }
+        if (half(v)) return true;
         pending_ = live_[v.id.value];
         if (packed_ && v.kind == K::Binary && v.binary == B::Multiply &&
             m_.type(v.type).kind == hir::Type::Kind::Builtin && !is_floating(m_, v.type) &&
@@ -333,6 +334,39 @@ private:
         if (t.store) move.effect_output = v.effect_output;
         const auto result = out_.instruction(std::move(move));
         if (!t.store) out_.bind(v.id, 0, result);
+    }
+
+    // Eight bytes that a copy only moves take the upper half of a register.
+    bool half(const ManagedValue& v) {
+        const bool store = v.kind == K::PointerStore;
+        if ((!store && v.kind != K::PointerLoad) || v.is_volatile_access) return false;
+        const auto id = store ? v.operands[1] : v.id;
+        const auto& type = m_.type(value(id).type);
+        if (type.kind != hir::Type::Kind::Vector || type.scalable || type.lanes != 4 ||
+            type_bits(m_, *type.element) != 16) return false;
+        if (store) {
+            const auto found = halves_.find(id.value);
+            if (found == halves_.end()) return false;
+            transfer(v, {v.id, found->second, 0, 4, true});
+            return true;
+        }
+        if (!std::ranges::all_of(uses_.uses(id), [&](const ValueUse& use) {
+                return use.user && value(*use.user).kind == K::PointerStore && use.index == 1 &&
+                       !value(*use.user).is_volatile_access;
+            })) return false;
+        ManagedValue empty;
+        empty.kind = K::Undefined;
+        empty.type = vec_;
+        const auto base = out_.instruction(std::move(empty));
+        const auto lane = out_.constant(word_, 0);
+        ManagedValue move;
+        move.type = vec_;
+        move.kind = K::MachineInstruction;
+        move.instruction_form = instruction_form_id(target_, instruction("ldv"));
+        move.operands = {base, lane, out_.address(v)};
+        move.effect_output = v.effect_output;
+        halves_.emplace(id.value, out_.instruction(std::move(move)));
+        return true;
     }
 
     ValueId scale(unsigned n) {
@@ -828,6 +862,7 @@ private:
     UseLists uses_;
     std::vector<unsigned> live_;
     std::unordered_map<unsigned, Transfer> transfers_;
+    std::unordered_map<unsigned, ValueId> halves_;
     TypeId word_, half_, vec_, void_;
     bool big_;
     std::unordered_map<unsigned, ValueId> constants_;

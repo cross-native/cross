@@ -227,6 +227,7 @@ assert homes and not any(at % 16 for at in homes), (homes, asm)
 # returns it as well, and its copies in memory take vector registers.
 asm = compile_vectors('''
 typedef struct Pair { V hi, lo; } Pair;
+typedef struct Words { [[aligned(8)]] u32 w[6]; } Words;
 [[always_inline]] static inline Pair step(Pair v, V rate) {
     Pair r;
     V t;
@@ -247,6 +248,7 @@ global void ramp(V *to, const Pair *from, const V *rate, i32 n) {
     } while (--n != 0);
 }
 global void copy(Pair *to, const Pair *from) { *to = *from; }
+global void eights(Words *to, const Words *from) { *to = *from; }
 global void clear(Pair *to) { *to = (Pair){}; }
 ''')
 body = {name: [op for op in re.findall(r'^\t([a-z]\w*)', text, re.M) if op not in ('jr', 'nop')]
@@ -254,6 +256,7 @@ body = {name: [op for op in re.findall(r'^\t([a-z]\w*)', text, re.M) if op not i
 assert sorted(body['ramp']) == sorted(
     ['lqv'] * 3 + ['sqv', 'vmudl', 'vmadm', 'vmadn', 'vmadh', 'addiu', 'addiu', 'bne']), asm
 assert body['copy'] == ['lqv', 'lqv', 'sqv', 'sqv'], asm
+assert sorted(body['eights']) == ['ldv'] * 3 + ['sdv'] * 3, asm
 assert body['clear'] == ['vxor', 'sqv', 'sqv'], asm
 
 asm = compile_vectors('''
