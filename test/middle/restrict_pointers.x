@@ -39,6 +39,15 @@ struct Holder { i32 *at; u32 count; };
     return sum;
 }
 
+// A vector that the loop cannot change is loaded in front of it.
+typedef f32 Four [[ext_vector_type(4)]];
+[[noinline]] global void gain(Four *restrict p, const Four *k, u32 n) {
+    do {
+        *p = *p * *k;
+        p++;
+    } while (--n);
+}
+
 [[noinline]] global i32 plain_meet(const i32 *p, i32 *q) {
     const i32 first = *p;
     *q = 5;
@@ -110,6 +119,10 @@ global i32 test_main() {
     if (write_apart(a, &b) != 2 || b != 5) return 2;
     if (choice_apart(a, &b, true) != 6 || choice_apart(a, &b, false) != 2) return 3;
     if (walk_apart(a, &b, 4) != 0 || b != 4) return 4;
+    Four four[3] = {{1, 2, 3, 4}, {5, 6, 7, 8}, {9, 10, 11, 12}}, twice = 2;
+    gain(four, &twice, 3);
+    if (four[0][0] != 2 || four[1][2] != 14 || four[2][3] != 24) return 13;
+    if (plain_meet(a, a) != 6) return 5;
     a[0] = 1;
     if (element_meet(a, 0) != 6 || element_meet(a, 1) != 10 || a[1] != 5) return 6;
     a[0] = 1;

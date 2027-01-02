@@ -17,3 +17,7 @@ for name in re.findall(r'global i32 (\w+_(?:apart|meet))\(', source.read_text())
     # A delay slot and the arm that its branch passes repeat the load there.
     once = 3 if arch == 'mips' and name == 'choice_apart' else 1
     assert loads == once if name.endswith('apart') else loads > 1, (name, loads, body)
+if arch == 'x86_64':
+    body = re.search(r'^gain:\n(.*?)^\.size gain\b', text, re.M | re.S)[1]
+    loop = body[body.rindex('.p2align'):] if '.p2align' in body else body
+    assert len(set(re.findall(r'\((%\w+)\)', loop))) == 1, body

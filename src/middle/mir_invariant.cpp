@@ -549,7 +549,7 @@ bool move_loop_invariants(ManagedFunction& function,
     for (auto& loop : loops) {
         if (!dominators) dominators.emplace(function);
         if (!analysis) analysis.emplace(function, hir_module, target, group_effects);
-        auto loads = invariant_loop_loads(function, hir_module, target, options,
+        auto loads = invariant_loop_loads(function, hir_module, subtarget, options,
                                           loop, *dominators, *analysis, definition_block);
         // A newly speculatable read still costs a load on every entry. A
         // measured cold read should keep its old placement if it cannot

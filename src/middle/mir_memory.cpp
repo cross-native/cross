@@ -2913,10 +2913,11 @@ bool disjoint_loop_displacements(
 
 std::unordered_map<std::uint32_t, LoadPlacement> invariant_loop_loads(
     const ManagedFunction& function, const hir::Module& hir_module,
-    const TargetInfo& target, const CompilerOptions& options,
+    const Subtarget& subtarget, const CompilerOptions& options,
     const CanonicalLoop& loop, const DominatorTree& dominators,
     const AccessAnalysis& analysis,
     std::span<const std::optional<BlockId>> definitions) {
+    const auto& target = subtarget.target();
     std::unordered_map<std::uint32_t, LoadPlacement> result;
     std::vector<std::uint32_t> members(loop.blocks.begin(), loop.blocks.end());
     std::sort(members.begin(), members.end());
@@ -2963,7 +2964,9 @@ std::unordered_map<std::uint32_t, LoadPlacement> invariant_loop_loads(
             } else if (const auto& type = hir_module.type(value.type);
                        type.kind == hir::Type::Kind::Pointer ||
                        (type.kind == hir::Type::Kind::Builtin &&
-                        type.builtin != BuiltinType::Void)) {
+                        type.builtin != BuiltinType::Void) ||
+                       (type.kind == hir::Type::Kind::Vector &&
+                        vector_home(hir_module, subtarget, value.type) != VectorHome::Divided)) {
                 loads.push_back({id, block.id, position, *access});
             }
         }
