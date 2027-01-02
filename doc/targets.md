@@ -1242,7 +1242,7 @@ MIPS16 and microMIPS remain available only in assembly.
 | `-mfp64` | off | Use 64-bit FPU registers. Requires MIPS III or MIPS32 Release 2 or later. |
 | `-mfpxx` | off | Use the floating register convention common to both widths. Keep doubles in even registers. |
 | `-mhard-float` | on | Use the FPU and the ABI's floating registers. |
-| `-mllsc` | off | Use LL/SC for 32-bit atomics. With MIPS III doubleword instructions, also allow 8-byte aligned 64-bit integer atomics. |
+| `-mllsc` | off | Use LL/SC for 32-bit atomics. With MIPS III doubleword instructions, also allow 8-byte aligned 64-bit integer and pointer atomics. |
 | `-mlong-calls` | off | Call through registers to cross the 256 MiB region boundary of `jal`. |
 | `-mmicromips`, `-mmips16` | off | Select microMIPS or MIPS16 encoding in [assembly](assembly.md#mips-assembly). Native compilation rejects both. |
 | `-mmips2`, `-mmips3`, `-mmips4`, `-mmips5` | off | Enable the corresponding MIPS ISA level's instructions. |

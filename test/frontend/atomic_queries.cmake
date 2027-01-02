@@ -68,8 +68,7 @@ $::static_assert($::atomic_is_lock_free(fptr) == (sizeof(fptr) == 4uptr ? EXPECT
 $::static_assert(!$::atomic_is_lock_free(u128), "unsupported width");
 $::static_assert(!$::atomic_is_lock_free(f80), "extended storage");
 $::static_assert(!$::atomic_is_lock_free(label), "non-atomic scalar");
-$::static_assert($::atomic_is_lock_free(Pointer) ==
-    (sizeof(uptr) == 4uptr ? EXPECT32 : EXPECT_OTHER), "selected address model");
+$::static_assert($::atomic_is_lock_free(Pointer) == EXPECT32, "selected address model");
 $::static_assert(query<types::Word>() == EXPECT32, "generic query");
 $::static_assert(pointer<u8>() == $::atomic_is_lock_free(Pointer), "generic pointer");
 $::static_assert($::atomic_is_lock_free(object) == EXPECT32, "no atomic read");
