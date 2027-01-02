@@ -20786,6 +20786,11 @@ if(BUILD_TESTING)
                     ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
                         ${bits} x "-${level} -fcheck-machine-writes")
             endforeach()
+            cross_target_tests(cross_home_reload_rv${bits} "${CMAKE_SOURCE_DIR}/test/target/riscv/programs.py"
+                ARCHS riscv LABELS check.runtime backend.native feature.register-allocation opt.O2 isa.rv${bits}imac
+                SKIP_RETURN_CODE 77
+                ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld>
+                    ${bits} x "-O2 -fno-eval-calls" "${CMAKE_SOURCE_DIR}/test/target/riscv/home_reload.x")
             cross_target_tests(cross_floating_rv${bits} "${CMAKE_SOURCE_DIR}/test/target/riscv/floating.py"
                 ARCHS riscv LABELS check.runtime backend.native feature.floating feature.abi isa.rv${bits}gc
                 SKIP_RETURN_CODE 77

@@ -546,6 +546,11 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                 *left.frame_offset < *right.frame_offset + static_cast<std::int64_t>(right.size) &&
                 *right.frame_offset < *left.frame_offset + static_cast<std::int64_t>(left.size));
         };
+        // A value that one load defines takes what the slot holds, also where
+        // that is another value's home: the slot then is its home too.
+        std::vector<std::uint8_t> definitions(function.virtual_registers.size());
+        for (const auto& block : function.blocks) for (const auto& i : block.instructions) for (auto def : i.defs)
+            if (def.kind == RegisterKind::Virtual && definitions[def.id] < 2) ++definitions[def.id];
         // The values in each unit and with each name.
         std::vector<std::vector<std::size_t>> occupants(file.units.size());
         std::unordered_map<std::uint32_t, std::vector<std::size_t>> named;
@@ -621,8 +626,13 @@ bool verify_allocation(const machine::Function& function, const RegisterFile& fi
                             else if (t->place->offset == 0 && t->reg.mode.bits >= function.virtual_registers[owner->value].bits)
                                 fresh.push_back(def.id);
                         }
-                        for (std::size_t p = 0; p < places.size(); ++p)
-                            if (places[p].value == id && places[p].slot == t->place->slot && moves(*t, id) && state.contains(values.size() + p)) state.insert(v);
+                        const bool loaded = def.kind == RegisterKind::Virtual && def.id == id && definitions[id] == 1;
+                        for (std::size_t p = 0; p < places.size(); ++p) {
+                            if (places[p].value != id || places[p].slot != t->place->slot || t->place->offset != 0 ||
+                                t->reg.mode.bits < value.mode.bits) continue;
+                            if (loaded) state.insert(values.size() + p);
+                            if (state.contains(values.size() + p)) state.insert(v);
+                        }
                     } else if (again) {
                         const bool copy = !i.uses.empty() && std::ranges::all_of(i.uses, [&](Register use) {
                             return use.kind == RegisterKind::Virtual && same_name(use.id, id);
