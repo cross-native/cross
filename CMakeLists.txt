@@ -12559,6 +12559,10 @@ if(BUILD_TESTING)
             LABELS "check.runtime;arch.aarch64;middle;backend.native;feature.optimization;feature.calls;feature.profile;endian.little;opt.${level}"
             SKIP_REGULAR_EXPRESSION "skipping")
     endforeach()
+    cross_target_tests(cross_inline_leaves_codegen "${CMAKE_SOURCE_DIR}/test/middle/inline_leaves.py"
+        ARCHS x86_64 aarch64 arm powerpc riscv mips
+        LABELS check.compile middle backend.native feature.optimization feature.inline feature.vectors opt.O2 opt.Os opt.Oz
+        ARGS $<TARGET_FILE:cross_cc>)
     # The size estimate counts what value numbering finds computed once, on
     # x86-64, MIPS, and AArch64; the inlined probe computes the same results
     # on each (o32 on both CPUs and byte orders, and n64).

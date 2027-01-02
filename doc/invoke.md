@@ -534,7 +534,9 @@ calls and spending the ordinary expansion budget.
 | `-finline-once-insns=N` 0..1048576 | 2700 | Apply the called-once percentage limit above this result size. |
 
 Counts are estimates after folding the arguments. A floating operation
-computed in software counts as the integer instructions that replace it.
+computed in software counts as the integer instructions that replace it,
+and one on a vector that the target divides counts for each lane. Local
+variables that become values, scalars or vectors, cost nothing.
 With a group budget, speed goals charge the extra instructions only to
 that budget. Without one, the per-call and per-caller limits include
 them. Growth deducts the call, argument and
@@ -568,6 +570,9 @@ The size goals also require a target balance of 50 or less
 (`-mrisc-cisc-balance`) and, on vector targets, `-ftree-slp-vectorize`.
 A single-block leaf taking a record and returning an integer is exempt
 from those two conditions. Other limits still apply.
+This budget never refuses a single-block callee without calls whose cost
+is at most that of its call. Such a callee uses the budget only while
+some is left, and none of it if the call passes or returns a vector.
 Nested calls use their new caller's remaining budget and frequency.
 Without samples, calls against `$::expect` or on paths ending in a trap
 must leave the caller or group no larger.

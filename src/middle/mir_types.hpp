@@ -54,6 +54,10 @@ bool atomic_object_type(const hir::Module& module, hir::TypeId id);
 bool promotable_scalar_slot(const ManagedSlot& slot,
                             const hir::Module& module);
 
+// A scalar cell, or a vector one, which forwarding or vector lowering puts
+// into registers.
+bool promotable_slot(const ManagedSlot& slot, const hir::Module& module);
+
 bool atomic_intrinsic(std::string_view name);
 
 bool representation_compatible(const hir::Module& module, hir::TypeId left,

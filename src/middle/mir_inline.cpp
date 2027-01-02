@@ -320,18 +320,30 @@ std::size_t estimate_body(const ManagedFunction& function, const hir::Module& hi
         return value.kind == ValueKind::PointerLoad || value.kind == ValueKind::GlobalLoad ||
                value.kind == ValueKind::IndexedLoad ||
                (value.kind == ValueKind::Load &&
-                !promotable_scalar_slot(function.slots[value.slot->value], hir_module));
+                !promotable_slot(function.slots[value.slot->value], hir_module));
     };
     const auto boolean = [&](ValueId id) {
         const auto& type = hir_module.type(values[id.value].type);
         return type.kind == hir::Type::Kind::Builtin && type.builtin == BuiltinType::Bool;
     };
     const auto register_bits = std::max(8U, subtarget.integer_register_bits());
+    // Lowering repeats the operation on a vector that it divides in every
+    // lane, unless a unit of the target packs it.
+    const auto lanes = [&](hir::TypeId type) -> std::size_t {
+        if (!vector_type(hir_module, type) || vector_home(hir_module, subtarget, type) != VectorHome::Divided) return 1;
+        const auto& vector = hir_module.type(type);
+        const auto bits = type_bits(hir_module, *vector.element);
+        return std::ranges::any_of(subtarget.vector_widths(), [&](const VectorWidthEntry& width) {
+            return width.bits == bits * vector.lanes &&
+                width.supports(subtarget, floating_type(hir_module, *vector.element), bits);
+        }) ? 1 : vector.lanes;
+    };
     // Values that move in register-wide units, such as records, cost a load
     // or store per unit.
     const auto memory = [&](hir::TypeId type, unsigned alignment, bool store) -> std::size_t {
         const auto bytes = storage_size(hir_module, type, target);
         if (bytes == 0) return 0;
+        if (const auto parts = lanes(type); parts > 1) return parts;
         if (bytes <= register_bits / 8U || vector_type(hir_module, type)) {
             const auto count = subtarget.memory_access_instructions(
                 options, {static_cast<unsigned>(bytes),
@@ -444,7 +456,7 @@ std::size_t estimate_body(const ManagedFunction& function, const hir::Module& hi
                 }
             }
             if (!integer_type(hir_module, type) && !pointer_type(hir_module, type))
-                return std::max<std::size_t>(1, software(value));
+                return std::max<std::size_t>(1, software(value)) * lanes(type);
             if (costed) {
                 return subtarget.integer_operation_instructions(
                     *costed, {bits, signed_type(hir_module, type)}).value_or(1);
@@ -458,10 +470,10 @@ std::size_t estimate_body(const ManagedFunction& function, const hir::Module& hi
         case ValueKind::InsertElement:
             return std::all_of(value.operands.begin(), value.operands.end(), std::cref(constant)) ? 0 : 1;
         case ValueKind::Load:
-            return promotable_scalar_slot(function.slots[value.slot->value], hir_module)
+            return promotable_slot(function.slots[value.slot->value], hir_module)
                        ? 0 : memory(value.type, 0, false);
         case ValueKind::Store:
-            return promotable_scalar_slot(function.slots[value.slot->value], hir_module)
+            return promotable_slot(function.slots[value.slot->value], hir_module)
                        ? 0 : memory(values[value.operands.back().value].type, 0, true);
         case ValueKind::PointerLoad:
         case ValueKind::GlobalLoad:
@@ -749,7 +761,7 @@ std::size_t estimate_body(const ManagedFunction& function, const hir::Module& hi
                               value.kind == ValueKind::GlobalLoad ||
                               value.kind == ValueKind::IndexedLoad;
             if (value.slot && (value.kind == ValueKind::Load || value.kind == ValueKind::Store) &&
-                promotable_scalar_slot(function.slots[value.slot->value], hir_module)) {
+                promotable_slot(function.slots[value.slot->value], hir_module)) {
                 const auto cell = value.slot->value;
                 if (value.kind == ValueKind::Store) {
                     defined[cell] = true;
@@ -837,6 +849,31 @@ std::size_t estimated_instructions(const ManagedFunction& function, const hir::M
 
 namespace {
 
+// What an operation takes beyond its estimate where the target has no
+// instruction for it: a bit count becomes a sequence, and a misaligned word is
+// put together from its parts.
+std::size_t unpriced_instructions(const ManagedFunction& function, const ManagedValue& value,
+                                  const hir::Module& hir_module, const Subtarget& subtarget,
+                                  const CompilerOptions& options) {
+    using I = IntrinsicOperation;
+    if (value.kind == ValueKind::Intrinsic) {
+        if (value.intrinsic != I::Clz && value.intrinsic != I::Ctz && value.intrinsic != I::Popcount &&
+            value.intrinsic != I::Bswap) return 0;
+        const auto bits = type_bits(hir_module, function.values[value.operands.front().value].type);
+        return bits > 64 ? 8U : std::max(1U, scalar_bit_cost(value, bits, hir_module, subtarget)) - 1U;
+    }
+    const bool store = store_kind(value.kind);
+    if (!value.memory_alignment || (!store && !load_kind(value.kind))) return 0;
+    const auto type = store ? function.values[value.operands.back().value].type : value.type;
+    if (hir_module.type(type).kind == hir::Type::Kind::Record || vector_type(hir_module, type)) return 0;
+    const auto bytes = static_cast<unsigned>(storage_size(hir_module, type, subtarget.target()));
+    const auto word = std::min(bytes, std::max(8U, subtarget.integer_register_bits()) / 8U);
+    if (value.memory_alignment >= word ||
+        subtarget.memory_access_instructions(options, {word, value.memory_alignment, store})) return 0;
+    const auto parts = word / value.memory_alignment;
+    return bytes / word * (store ? 2 : 3) * (parts - 1);
+}
+
 // The instructions that inlining `callee` with cost `cost` adds at `call`
 // in `caller`: its cost less the call's own instructions, and less the loads
 // and stores through an `out` or `inout` transport that become accesses of a
@@ -855,7 +892,7 @@ std::ptrdiff_t inline_growth(const ManagedFunction& caller, const ManagedFunctio
             const auto& address = callee.values[value.operands.front().value];
             if (address.kind != ValueKind::Parameter) continue;
             const auto& cell = call.call_arguments[address.parameter_index].cell;
-            if (cell && promotable_scalar_slot(caller.slots[cell->value], hir_module)) --growth;
+            if (cell && promotable_slot(caller.slots[cell->value], hir_module)) --growth;
         }
     }
     return growth;
@@ -2069,15 +2106,26 @@ std::vector<std::optional<std::size_t>> inline_managed_calls(ManagedModule& modu
         const bool packing = vectors && (options.tree_loop_vectorize || options.tree_slp_vectorize);
         const bool credit_transport = options.tree_sra &&
             (speed || integer_leaf || (record_size && (options.tree_slp_vectorize || !vectors)));
-        // Constant arguments can reduce a multiword calculation to less
-        // work than passing its arguments and returning the pair.
-        const bool folded_pair = speed && cost <= own && callee->blocks.size() == 1 &&
-            integer_type(hir_module, callee->result_type) &&
-            type_bits(hir_module, callee->result_type) > cpu.selected_integer_bits() &&
-            cost < body_cost(*callee);
+        // A leaf of one block that is no larger than the call adds nothing to
+        // the caller: no work, no path, and no call to save registers for. A
+        // wrapper of vector operations is never charged for, and other leaves
+        // only while the budget lasts, so that the rest keeps its order.
+        const auto leaf = [&] {
+            if (callee->blocks.size() != 1) return false;
+            auto instructions = cost;
+            for (const auto& value : callee->values) {
+                if (value.kind == ValueKind::Call) return false;
+                instructions += unpriced_instructions(*callee, value, hir_module, cpu, options);
+            }
+            return instructions <= own &&
+                (state.expanded_units + cost > expansion_limit || vector_type(hir_module, callee->result_type) ||
+                 std::ranges::any_of(call.call_arguments, [&](const CallArgument& argument) {
+                     return vector_type(hir_module, argument.type);
+                 }));
+        };
         candidate.fits_call = !candidate.guarded && cost <= own &&
-            (folded_pair || (credit_transport &&
-                             (record_parameters || record_value_type(hir_module, callee->result_type))));
+            (leaf() || (credit_transport &&
+                        (record_parameters || record_value_type(hir_module, callee->result_type))));
         const auto measure = [&] {
             auto group_growth = growth;
             // A last direct call can replace its out-of-line body.
@@ -2603,7 +2651,7 @@ InlineSize inline_size(const ManagedFunction& function, const hir::Module& hir_m
     const auto& target = subtarget.target();
     InlineSize size{operations};
     for (const auto& slot : function.slots) {
-        if (promotable_scalar_slot(slot, hir_module)) continue;
+        if (promotable_slot(slot, hir_module)) continue;
         const auto alignment = std::max<std::uint64_t>(
             slot.minimum_alignment, storage_alignment(hir_module, slot.type, target));
         size.stack = (size.stack + alignment - 1) / alignment * alignment;
@@ -2656,7 +2704,7 @@ bool scalar_call_wrapper(const ManagedFunction& function, const hir::Module& mod
             if (value.kind == ValueKind::Call) {
                 if (!value.callee || value.must_tail || ++calls > 1) return false;
             } else if (is_effectful_value(value) &&
-                       (!value.slot || !promotable_scalar_slot(function.slots[value.slot->value], module))) {
+                       (!value.slot || !promotable_slot(function.slots[value.slot->value], module))) {
                 return false;
             }
         }

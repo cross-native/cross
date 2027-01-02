@@ -163,6 +163,12 @@ bool promotable_scalar_slot(const ManagedSlot& slot,
             type.kind == hir::Type::Kind::Pointer);
 }
 
+bool promotable_slot(const ManagedSlot& slot, const hir::Module& module) {
+    return promotable_scalar_slot(slot, module) ||
+           (!slot.is_volatile && !slot.physical_location && !slot.address_taken &&
+            vector_type(module, slot.type) && !module.type(slot.type).is_atomic);
+}
+
 bool atomic_intrinsic(std::string_view name) {
     return atomic_builtin(name) != AtomicBuiltin::None;
 }

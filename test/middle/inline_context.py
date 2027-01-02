@@ -88,13 +88,14 @@ def additions(level, *flags):
                 and row[6] == "taken"})
 
 
-vectors = target.startswith(("x86_64", "aarch64"))
 for level in ("-Os", "-Oz"):
     assert (additions(level) == 12) == (not target.startswith("x86_64"))
     assert additions(level, "-mrisc-cisc-balance=100") < 12
     risc = "-mrisc-cisc-balance=0"
     assert additions(level, risc) == 12
-    assert (additions(level, risc, "-fno-tree-slp-vectorize") < 12) == vectors
+    # Without the allowance of records the helper still is a leaf that costs
+    # no more than its call.
+    assert additions(level, risc, "-fno-tree-slp-vectorize") == 12
     assert additions(level, risc, "-fno-tree-sra") < 12
     assert additions(level, risc, "-finline-limit=0") == 0
 
