@@ -1418,9 +1418,9 @@ vector that the program only reads keeps no copy of its own. A broadcast
 can take its number from a lane of any constant at hand. A loop takes
 its constants from registers loaded ahead of it while enough vector
 registers are free, and otherwise loads them where it reads them, as it
-does around calls. A zero vector is a `vxor` where the low accumulator
-is dead and a load elsewhere. Load the linked data image even for code
-without named global objects.
+does around calls. A vector of zeros is a `vxor` and one of ones a
+`vnxor` where the low accumulator is dead, and a load elsewhere. Load
+the linked data image even for code without named global objects.
 
 Scalar code names global objects and fixed addresses without a base
 register, also with an index. A whole vector reaches only 1024 bytes

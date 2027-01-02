@@ -781,7 +781,9 @@ machine::Instruction MachineLowerer::lower_value(const mir::ManagedValue& value)
             result.operands.push_back(immediate_operand(big ? high : low, big ? low : high, machine::i128));
             if (!low_constants(subtarget_, options_))
                 result.clobbers = {machine::Register::physical_register({1}, machine::i32)};
-            result.may_load = true;
+            // All ones need no memory while the accumulator is dead.
+            if (~low || ~high) result.may_load = true;
+            else result.uses = {machine::Register::physical_register({0}, machine::i32)};
             return result;
         }
     }

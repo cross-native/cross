@@ -123,8 +123,8 @@ bool MachineLowerer::place_loop_steps(machine::Function& function) {
 }
 
 // Copying a vector takes one word, which writes the low accumulator, or
-// sixteen inside a sum, and a vector of zeros one or eight. They move up to
-// where the sum has not started, a copy only where its source lives on.
+// sixteen inside a sum, and a vector of zeros one word or a load. They move
+// up to where the sum has not started, a copy only where its source lives on.
 bool MachineLowerer::place_vector_copies(machine::Function& function) const {
     std::vector<unsigned> reads(function.virtual_registers.size());
     machine::for_each_instruction(function, [&](const machine::Instruction& op) {

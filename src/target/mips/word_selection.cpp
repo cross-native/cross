@@ -133,12 +133,12 @@ public:
             copy(def(), use());
             word(O::DataMtc2, {use(1), def(), value.operands.front()}).uses.push_back(def());
         } else if (op == O::RspSplat) {
-            const bool zero = value.operands.empty() && !use().id;
-            if (zero && !keep_accumulator) {
-                word(O::DataVxor, {def(), def(), def()});
-            } else if (zero || !value.operands.empty()) {
-                const auto bits = zero ? machine::ImmediateOperand{0, 0, machine::i128}
-                                       : std::get<machine::ImmediateOperand>(value.operands.front());
+            const bool literal = !value.operands.empty(), formed = !value.uses.empty() && !use().id;
+            if (formed && !keep_accumulator) {
+                word(literal ? O::DataVnxor : O::DataVxor, {def(), def(), def()});
+            } else if (formed || literal) {
+                const auto bits = literal ? std::get<machine::ImmediateOperand>(value.operands.front())
+                                          : machine::ImmediateOperand{0, 0, machine::i128};
                 const machine::LiteralPoolOperand pool{bits, {}, 0, machine::LiteralPoolKind::Vector};
                 const auto base = address_reg(scratch_or(0, 1));
                 auto address = absolute(base, pool);
@@ -1419,7 +1419,7 @@ bool FunctionPlanner::issue_data_words(const machine::Function& function, const 
                 text += imm.is_signed ? std::to_string(static_cast<std::int64_t>(imm.value)) : std::to_string(imm.value);
             }
         }
-        if (op == Opcode::DataVor || op == Opcode::DataVxor) text += ",0";
+        if (op == Opcode::DataVor || op == Opcode::DataVxor || op == Opcode::DataVnxor) text += ",0";
         if (symbol || pool) text += "," + field;
         if (op == Opcode::DataRdhwr || op == Opcode::DataEmulatedRdhwr) {
             const bool lacked = unavailable_.erase("rdhwr") != 0;

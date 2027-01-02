@@ -24,6 +24,7 @@ typedef struct Half [[packed]] { i16 x[4]; } Half;
 '''
 loads = r'\tlqv\t[^\n]*%lo\(|\taddiu\t[^\n]*,\$zero,%lo\('
 zeros = r'\tvxor\t(\$v\d+),\1,\1,0$'
+ones = zeros.replace('vxor', 'vnxor')
 
 
 def functions(source, *extra, name='unit'):
@@ -62,14 +63,15 @@ global const V shared = { 8, 7, 6, 5, 4, 3, 2, 1 };
 ''' + ''.join(f'global void {name}(V *p, i32 n) {{' + each % body for name, body in [
         ('object', product % 'weights'), ('member', product % 'table.row[1]'), ('exported', product % 'shared'),
         ('local', '{ V k = { 1, 2, 3, 4, 5, 6, 7, 8 }; *p = *p * k; }'), ('numbers', '*p = (*p * 13 + 300) ^ 9;'),
-        ('negative', '*p = -*p;'), ('clear', '*p = zero();')])
+        ('negative', '*p = -*p;'), ('clear', '*p = zero();'), ('fill', '*p = -1;')])
     for level in ['-O1', '-O2', '-O3', '-Os']:
         code = functions(source, level)
         for name, text in code.items():
             inside = loop(text)
-            assert not re.search(loads, inside) and not re.search(zeros, inside, re.M), (level, name, text)
             outside = text.replace(inside, '\n')
-            assert bool(re.search(zeros, outside, re.M)) == (name in ('negative', 'clear')), text
+            for pattern, names in [(zeros, ('negative', 'clear')), (ones, ('fill',))]:
+                assert not re.search(loads, inside) and not re.search(pattern, inside, re.M), (level, name, text)
+                assert bool(re.search(pattern, outside, re.M)) == (name in names), text
     # Three functions share one of the vectors, and the objects that only
     # they read are gone.
     asm = Path('unit.s').read_text()
@@ -116,13 +118,14 @@ global void calls(V *p, i32 n) {''' + each % (product % 'weights' + ' other(p);'
     flags.append('-Werror')
 
     # One register of zeros serves both stores. A running sum is live
-    # where the last one reads it, so that one comes from DMEM.
+    # where the last ones read them, so that those come from DMEM.
     code = functions('''
 global void both(V *p) { p[0] = zero(); p[1] = zero(); }
 global V sum(in V x, in V y) {
     V r;
     $::_vmulf(r, x, y, 0);
     $::_vmacf(r, zero(), x, 8);
+    $::_vmacf(r, (V)-1, y, 8);
     return r;
 }
 global void parts(V *to, const Half *from, i32 n) {
@@ -136,8 +139,8 @@ global void parts(V *to, const Half *from, i32 n) {
 }
 ''')
     assert len(re.findall(zeros, code['both'], re.M)) == 1 and 'lqv' not in code['both'], code['both']
-    between = code['sum'].split('\tvmulf\t')[1].split('\tvmacf\t')[0]
-    assert '\tmtc2\t' not in code['sum'] and '\tvxor\t' not in between, code['sum']
+    between = code['sum'].split('\tvmulf\t')[1].split('\tvmacf\t')[1]
+    assert not re.search(r'\t(mtc2|vn?xor)\t', between), code['sum']
     assert len(re.findall(zeros, code['parts'], re.M)) == 2 and '\tvor\t' not in code['parts'], code['parts']
 
     # A broadcast number is a lane of a vector at hand: 5 and 7 of `k`, and
@@ -196,7 +199,7 @@ global const V shared = {braces(rows[1])};
         $::_ldv(c, 0, *(const Half *)p);
         q[2] = b - c;
         s = s + (*p * 13 ^ 77);
-        q[3] = -s;
+        q[3] = -s ^ (s < 0);
         b = zero();
         ++p; q += 4;
     }} while (--n != 0);
@@ -229,6 +232,6 @@ for level in ['-O0', '-O1', '-O2', '-O3', '-Os']:
             s = [wrap(t + (wrap(13 * n) ^ 77)) for t, n in zip(s, x)]
             expect = ([product15(a, b) for a, b in zip(x, weights)],
                       [max(-32768, min(32767, (2 * a * (p + q) + 32768) >> 16)) for a, p, q in zip(x, *rows)],
-                      [wrap(-n) for n in x[:4]] + list(x[:4]), [wrap(-n) for n in s])
+                      [wrap(-n) for n in x[:4]] + list(x[:4]), [wrap(-n) ^ -(n < 0) for n in s])
             got = [list(struct.unpack_from('>8h', actual, 1024 + 64 * i + 16 * j)) for j in range(4)]
             assert got == [list(e) for e in expect], (level, case, i, got, expect)

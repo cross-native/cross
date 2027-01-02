@@ -31,17 +31,17 @@ inline std::optional<unsigned> rsp_resource(const InstructionEntry& form,
 // The low accumulator among the units of rsp_resource.
 constexpr unsigned rsp_low = 1U << 2;
 
-// A vector of zeros from VXOR, which writes the low accumulator, or from
-// eight transfers where a sum needs that.
+// A vector of zeros from VXOR or of ones from VNXOR, which write the low
+// accumulator, or from memory where a sum needs that.
 inline bool zero_vector(const machine::Instruction& word) {
     return decode_opcode(word.opcode) == Opcode::RspSplat && !word.may_load &&
         word.uses.front().kind == machine::RegisterKind::Physical && !word.uses.front().id;
 }
 
-// The clocks of a zero vector or of a copy inside a sum: each lane passes
-// through one scalar register, whose load a copy waits for.
+// The clocks inside a sum: a zero vector is loaded, while each lane of a
+// copy passes through one scalar register, whose load it waits for.
 inline unsigned lane_transfers(const machine::Instruction& word) {
-    return zero_vector(word) ? 8 : 32;
+    return zero_vector(word) ? 1 : 32;
 }
 
 // Whether an operation that writes the carry and the "not equal" flags of

@@ -830,7 +830,8 @@ void FunctionPlanner::instruction(const machine::Instruction& selected, std::str
             word.jalr_hint = symbol_expression(*symbol);
     }
     word.effects = word_effects(selected, opcode, defer_load_delay);
-    if (selected.opcode == Opcode::DataVor || selected.opcode == Opcode::DataVxor)
+    if (selected.opcode == Opcode::DataVor || selected.opcode == Opcode::DataVxor ||
+        selected.opcode == Opcode::DataVnxor)
         word.effects.writes.set(rsp_storage + 2);
     if (word.form && audit_writes_) {
         const auto has_feature = [&](const std::string& name) { return subtarget_.has_feature(name); };
