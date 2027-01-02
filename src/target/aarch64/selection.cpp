@@ -2330,8 +2330,7 @@ private:
             return;
         case mir::UnaryOperation::BitNot: define(Opcode::Mvn, to, {from}); return;
         case mir::UnaryOperation::IsZero: {
-            const auto bits = bits_of(operand);
-            compare_zero(from, bits);
+            compare_zero(operand);
             define(Opcode::Cset, to, {}, {static_cast<std::uint64_t>(Condition::Eq)})
                 .uses.push_back(flags_register());
             return;
@@ -2348,6 +2347,12 @@ private:
         instruction.uses.push_back(from);
         instruction.defs.push_back(flags_register());
         emit(std::move(instruction));
+    }
+
+    void compare_zero(mir::ValueId id) {
+        // A bool is 0 or 1 in its low byte. Match the bit a branch tests.
+        const bool boolean = options_.machine_combine && hir_.type(value(id).type).builtin == BuiltinType::Bool;
+        compare_zero(reg(id), boolean ? 1 : bits_of(id));
     }
 
     void flag_instruction(Opcode opcode, std::initializer_list<Register> from,
@@ -2430,7 +2435,7 @@ private:
             if (!folded_.contains(side.value)) continue;
             const auto& inner = value(side);
             if (inner.kind == mir::ValueKind::Cast) {
-                compare_zero(reg(inner.operands[0]), bits_of(inner.operands[0]));
+                compare_zero(inner.operands[0]);
             } else if (binary_is(side, mir::BinaryOperation::BitAnd)) {
                 test(inner, bits);
             } else if (binary_is(side, mir::BinaryOperation::Add)) {
@@ -2440,11 +2445,11 @@ private:
             }
             return condition;
         }
-        auto a = reg(left);
         if (bits < 32 && equality && known && (*known & low_mask(bits)) == 0) {
-            compare_zero(a, bits);
+            compare_zero(left);
             return condition;
         }
+        auto a = reg(left);
         if (bits < 32) {
             a = extend(a, bits, is_signed);
             if (known) {
@@ -2478,7 +2483,7 @@ private:
             return emit_chain(found->second);
         }
         if (fused_.contains(condition.value)) return emit_comparison(value(condition));
-        compare_zero(reg(condition), 8);
+        compare_zero(condition);
         return Condition::Ne;
     }
 

@@ -21,6 +21,43 @@ volatile u64 zero = 0u64;
     return big ? x : -y;
 }
 
+[[noinline, link_name("pick_bool")]] global i32 pick_bool(in bool a, in i32 x, in i32 y) {
+    const i32 k = a ? x : -y;
+    if (a) return k + 1i32;
+    return k;
+}
+
+[[noinline, link_name("pick_word")]] global i32 pick_word(in u32 a, in i32 x, in i32 y) {
+    const i32 k = a != 0u32 ? x : -y;
+    if ((a & 1u32) != 0u32) return k + 1i32;
+    return k;
+}
+
+[[noinline, link_name("pick_mask")]] global i32 pick_mask(in u32 a, in i32 x, in i32 y) {
+    const i32 k = (a & 3u32) != 0u32 ? x : -y;
+    if ((a & 1u32) != 0u32) return k + 1i32;
+    return k;
+}
+
+[[noinline, link_name("pick_zero")]] global i32 pick_zero(in u32 a, in i32 x, in i32 y) {
+    const i32 k = (a & 1u32) != 0u32 ? x : -y;
+    if (a != 0u32) return k + 1i32;
+    return k;
+}
+
+[[noinline, link_name("pick_high")]] global i32 pick_high(in u32 a, in i32 x, in i32 y) {
+    const i32 k = (a & 1u32) != 0u32 ? x : -y;
+    if ((a & 2u32) != 0u32) return k + 1i32;
+    return k;
+}
+
+[[noinline, link_name("pick_clobber")]] global i32 pick_clobber(in bool a, in bool b, in i32 x, in i32 y) {
+    const i32 k = a ? x : -y;
+    const i32 v = b ? y : -k;
+    if (a) return v + 1i32;
+    return v;
+}
+
 [[noinline]] static u32 sign_after_add(in u32 x, in u32 y) {
     const u32 sum = x + y;
     return (i32)sum < 0 ? sum - 1u32 : sum + 1u32;
@@ -120,6 +157,11 @@ global u32 test_main() {
         changed_word(0x8000000000000001u64) != 11 || changed_word(0x80000000u64) != 3 ||
         changed_word(0x7fffffffu64) != 7) return 31;
     const i32 z = (i32)zero;
+    if (pick_bool(z == 0, 6, 3) != 7 || pick_bool(z != 0, 6, 3) != -3) return 36u32;
+    // Two is nonzero but its low bit is clear.
+    if (pick_word(2u32 + none, 6, 3) != 6 || pick_mask(2u32 + none, 6, 3) != 6) return 37u32;
+    if (pick_zero(2u32 + none, 6, 3) != -2 || pick_high(2u32 + none, 6, 3) != -2) return 38u32;
+    if (pick_clobber(z == 0, z != 0, 6, 3) != -5) return 39u32;
     if (both_selects(0x100001i32 + z, 6i32 + z, 3i32 + z) != (6i32 ^ -3i32) ||
         both_selects(5i32 + z, 6i32 + z, 3i32 + z) != 5i32) {
         return 1u32;

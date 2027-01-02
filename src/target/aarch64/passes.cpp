@@ -1047,6 +1047,8 @@ bool reuse_comparison_flags(machine::Function& function) {
         // The condition that holds where each value that a cset or csetm of
         // the current flags set is nonzero.
         std::unordered_map<std::uint32_t, Condition> sets;
+        // A tst with mask 1 says nothing about the rest of the register.
+        std::optional<Register> bit_source;
         const auto set_condition_of = [&](const Register& value) -> std::optional<Condition> {
             if (!virtual_register(value)) return std::nullopt;
             const auto found = sets.find(value.id);
@@ -1057,18 +1059,25 @@ bool reuse_comparison_flags(machine::Function& function) {
             auto& instruction = code[index];
             if (instruction.kind == machine::InstructionKind::ConditionalBranch &&
                 instruction.uses.size() == 1) {
-                const auto holds = set_condition_of(instruction.uses.front());
+                auto holds = set_condition_of(instruction.uses.front());
+                if (instruction.condition_predicate == Opcode::BranchBit && bit_source == instruction.uses.front())
+                    holds = Condition::Ne;
                 if (holds && branch_on_flags(instruction, *holds)) {
                     changed = true;
                     continue;
                 }
             }
-            if (writes_flags(instruction) && instruction.defs.size() == 1 && instruction.uses.size() == 1 &&
+            const auto opcode = decode_opcode(instruction.opcode);
+            const bool writes = writes_flags(instruction);
+            std::optional<Register> new_bit_source;
+            if (writes && instruction.defs.size() == 1 && instruction.uses.size() == 1 &&
                 instruction.clobbers.empty()) {
-                const auto opcode = decode_opcode(instruction.opcode);
                 const auto immediate = instruction.operands.size() == 2
                                            ? std::get_if<machine::ImmediateOperand>(&instruction.operands[1])
                                            : nullptr;
+                if (opcode == Opcode::TstImmediate && immediate && immediate->value == 1 &&
+                    !instruction.patch && virtual_register(instruction.uses.front()))
+                    new_bit_source = instruction.uses.front();
                 const auto holds = set_condition_of(instruction.uses.front());
                 const bool test = immediate && ((opcode == Opcode::TstImmediate && (immediate->value & 1U) != 0) ||
                                                 (opcode == Opcode::CmpImmediate && immediate->value == 0));
@@ -1104,8 +1113,10 @@ bool reuse_comparison_flags(machine::Function& function) {
                     }
                 }
             }
-            if (writes_flags(instruction)) sets.clear();
-            const auto opcode = decode_opcode(instruction.opcode);
+            if (writes) {
+                sets.clear();
+                bit_source = new_bit_source;
+            }
             if (instruction.kind == machine::InstructionKind::Target &&
                 (opcode == Opcode::Cset || opcode == Opcode::Csetm) && instruction.defs.size() == 1 &&
                 virtual_register(instruction.defs.front())) {

@@ -54,6 +54,21 @@ endfunction()
 
 compile(combined)
 compile(plain -fno-machine-combine)
+compile(small -Os)
+compile(separate -Os -fno-machine-combine)
+
+# At -Os the conditional increment stays behind a branch.
+expect(small pick_bool "tst w0, #0x1\n\tcsneg w0, w1, w2, ne\n\tb\\.eq ")
+reject(small pick_bool "(mov|tbn?z) ")
+expect(separate pick_bool "tst w[0-9]+, #0xff\n")
+expect(separate pick_bool "tbz w[0-9]+, #0, ")
+expect(small pick_word "cmp w[0-9]+, #0\n")
+expect(small pick_mask "tst w[0-9]+, #0x3\n")
+foreach(function pick_word pick_mask pick_clobber)
+    expect(small ${function} "tbz w[0-9]+, #0, ")
+endforeach()
+expect(small pick_zero "cbz w[0-9]+, ")
+expect(small pick_high "tbz w[0-9]+, #1, ")
 
 expect(combined both_selects "cmp w[0-9]+, #[0-9]+\n\tcsel w[0-9]+, w1, w2, gt\n\tcsneg w[0-9]+, w1, w2, le\n")
 reject(combined both_selects "(cset|tst) ")
@@ -95,7 +110,7 @@ expect(combined select_zero "csneg x[0-9]+, xzr, x[0-9]+, ne")
 
 find_program(PYTHON NAMES python3 python)
 find_program(LLVM_MC NAMES llvm-mc)
-foreach(name combined plain)
+foreach(name combined plain small separate)
     execute_process(COMMAND "${AS}" -target aarch64-none-elf "${OUTPUT}/${name}.s"
                             -o "${OUTPUT}/${name}.o"
                     RESULT_VARIABLE status ERROR_VARIABLE err)

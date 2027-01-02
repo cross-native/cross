@@ -110,7 +110,7 @@ foreach(function zero32 zero64 unsigned_zero sign32 sign64 sign8 bit32 bit64 bit
 endforeach()
 expect(plain zero32 "cmp ${w}, #0\n")
 expect(plain bit32 "tst ${w}, #0x40\n")
-expect(plain truth "tst w0, #0xff\n")
+expect(plain truth "tst w0, #0x1\n")
 # The loop's test follows its body and branches back while the count is
 # nonzero; its entry copy leaves when it is zero, so no jump enters it.
 expect(countdown copy_words "cbz ${w}, ${label}")
