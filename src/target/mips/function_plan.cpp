@@ -614,13 +614,11 @@ bool FunctionPlanner::may_end_short_loop(const machine::Function& function) cons
     for (const auto block : function.layout) {
         position.emplace(block.value, position.size());
     }
+    // Slot planning can move a successor's only operation into a
+    // conditional branch's slot and forward the branch to the successor's
+    // jump target. Any back edge can therefore warrant measuring the loop.
     return std::ranges::any_of(
         function.blocks, [&](const machine::Block& block) {
-            if (block.instructions.empty() ||
-                block.instructions.back().kind !=
-                    machine::InstructionKind::ConditionalBranch) {
-                return false;
-            }
             const auto at = position.find(block.id.value);
             return at != position.end() &&
                    std::ranges::any_of(

@@ -50,3 +50,17 @@ global u32 short_search(in const u16 *halves, in u16 wanted) {
     while (halves[index] != wanted) index = index + 1u32;
     return index;
 }
+
+// At -Os the conditional branch goes forward to a block that copies
+// the next value of x and jumps back. Filling the slot with the copy
+// turns the conditional branch itself into the back edge.
+[[noinline]]
+global u32 short_scale(in u32 x, in u32 count) {
+    u32 last;
+    do {
+        last = x;
+        x = x * 5u32;
+        count = count - 1u32;
+    } while (count != 0u32);
+    return last;
+}
