@@ -57,7 +57,8 @@ int main(void) {
     run(os.environ.get('HOST_CC', 'cc'), '-std=c99', '-O2', 'model.c', '-o', 'model')
 
 
-def check(name, case, data):
+def check(name, case, data, end=4096):
+    """Compare DMEM below `end`, where the stack of a program with calls begins."""
     pool = Path('dmem').read_bytes()
     data[:len(pool)] = pool
     Path('input').write_bytes(data)
@@ -65,8 +66,8 @@ def check(name, case, data):
     actual = Path('output').read_bytes()
     expected = subprocess.run(['./model'], input=data, stdout=subprocess.PIPE, check=True, timeout=10).stdout
     assert len(actual) == len(expected) == 4096
-    if actual != expected:
-        i = next(i for i in range(4096) if actual[i] != expected[i])
+    if actual[:end] != expected[:end]:
+        i = next(i for i in range(end) if actual[i] != expected[i])
         raise AssertionError((name, case, i, actual[i:i+16].hex(), expected[i:i+16].hex()))
     if not case:
         print(name, len(Path('imem').read_bytes()), 'bytes', clocks.strip())

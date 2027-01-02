@@ -169,6 +169,7 @@ void MachineLowerer::access_record(const RecordObject& object, unsigned at, mach
     insn.may_load = load || unaligned;
     insn.may_store = !load || unaligned;
     insn.has_side_effects = !load;
+    insn.may_be_unaligned = data.mode.bits == 128 && (object.alignment < 16 || at % 16 != 0);
     if (unaligned) {
         insn.clobbers = {machine::Register::physical_register({1}, machine::i64)};
     }
@@ -203,6 +204,7 @@ machine::Operand MachineLowerer::transfer_record(const RecordObject& object, con
     const unsigned bytes = piece.value_bits / 8U;
     const bool stack = piece.location.kind == LocationKind::Stack;
     const bool fp = !stack && fpr_id(piece.location.reg).has_value();
+    const bool vector = fp && subtarget_.has_feature(Feature::Rsp) && piece.value_bits == 128;
     const unsigned word = std::bit_ceil(std::max(32U, unsigned(piece.carrier_bits)));
     const bool big = subtarget_.target().data_layout.byte_order == ByteOrder::Big;
     const auto stack_offset = incoming ? callee_stack_offset(piece, *incoming) : piece.location.stack_offset;
@@ -210,18 +212,19 @@ machine::Operand MachineLowerer::transfer_record(const RecordObject& object, con
     const auto marker = immediate_operand(piece.location.stack_offset, 0, machine::i32);
     if (!bytes || piece.value_bits % 8 || piece.value_bit_offset % 8 ||
         (!stack && (!physical_register_id(piece.location.reg) || piece.carrier_bits < piece.value_bits ||
-                    piece.carrier_bits > 64 || (!fp && piece.carrier_bits > subtarget_.integer_register_bits())))) {
+                    piece.carrier_bits > (vector ? 128U : 64U) ||
+                    (!fp && piece.carrier_bits > subtarget_.integer_register_bits())))) {
         diagnostics_.error(location, "MIPS aggregate ABI piece has an unsupported size or offset");
         return marker;
     }
-    if (fp && (!subtarget_.has_feature(Feature::HardFloat) ||
-               (piece.carrier_bits > 32 && subtarget_.has_feature(Feature::SingleFloat)))) {
+    if (fp && !vector && (!subtarget_.has_feature(Feature::HardFloat) ||
+                          (piece.carrier_bits > 32 && subtarget_.has_feature(Feature::SingleFloat)))) {
         diagnostics_.error(location, "MIPS aggregate ABI requires an unavailable floating register carrier");
         return marker;
     }
     // A paired FPR can be wider than a GPR. For an underaligned or
     // partial payload, assemble its bytes in an aligned frame word.
-    if (fp && word > subtarget_.selected_integer_bits() &&
+    if (fp && !vector && word > subtarget_.selected_integer_bits() &&
         (piece.value_bits != word || object.alignment < word / 8 || start % (word / 8))) {
         const auto stage = transfer_area(record_carrier_, "$abi.carrier", 0, word / 8, word / 8, location);
         auto fixed = machine::Register::physical_register(*physical_register_id(piece.location.reg),
@@ -245,15 +248,15 @@ machine::Operand MachineLowerer::transfer_record(const RecordObject& object, con
     }
     for (unsigned done = 0; done < bytes;) {
         const unsigned at = start + done;
-        const bool whole_fp = fp && piece.value_bits == piece.carrier_bits && !done &&
-                              (bytes == 4 || bytes == 8) && object.alignment >= bytes && at % bytes == 0;
+        const bool whole_fp = vector || (fp && piece.value_bits == piece.carrier_bits && !done &&
+                              (bytes == 4 || bytes == 8) && object.alignment >= bytes && at % bytes == 0);
         unsigned unit = whole_fp ? bytes :
             std::bit_floor(std::min(bytes - done, subtarget_.selected_integer_bits() / 8U));
         const bool native_unaligned = subtarget_.has_feature(Feature::UnalignedAccess);
         const bool unaligned = !native_unaligned && !stack && !fp && unit == bytes && unit >= 4 &&
             std::holds_alternative<machine::RegisterOperand>(object.base) &&
             !release6(subtarget_) && (object.alignment < unit || at % unit);
-        if (!unaligned && !native_unaligned) {
+        if (!unaligned && !native_unaligned && !vector) {
             while (unit > 1 && (object.alignment < unit || at % unit ||
                    (stack && (stack_offset + done) % unit))) unit /= 2;
         }

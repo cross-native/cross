@@ -123,6 +123,7 @@ bool lower_record_parameter_storage(mir::ManagedFunction& function, hir::Module&
 static mir::RecordPieceBank record_piece_bank(const ValuePiece& piece, const Subtarget& subtarget) {
     using Bank = mir::RecordPieceBank;
     if (gpr_id(piece.location.reg)) return Bank::Integer;
+    if (fpr_id(piece.location.reg) && subtarget.has_feature(Feature::Rsp)) return Bank::Vector;
     if (fpr_id(piece.location.reg) && subtarget.has_feature(Feature::HardFloat) &&
         (piece.carrier_bits <= 32 || !subtarget.has_feature(Feature::SingleFloat)))
         return Bank::Floating;

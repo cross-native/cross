@@ -4505,14 +4505,15 @@ static std::vector<RecordRegisterPiece> record_register_pieces(
         const auto bank = bank_for(piece);
         const auto padding = big ? piece.carrier_bits - piece.value_bits : 0U;
         const auto width = std::bit_ceil(piece.value_bits + padding);
+        const auto lane = bank == RecordPieceBank::Vector ? register_lane_bytes(subtarget, width / 8U) : 0U;
         hir::TypeId type;
         if ((bank == RecordPieceBank::Floating || bank == RecordPieceBank::PackedFloating) &&
             padding == 0 && (width == 32 || width == 64) &&
             width == piece.value_bits) {
             type = *module.builtin(width == 32 ? BuiltinType::F32 : BuiltinType::F64);
-        } else if (bank == RecordPieceBank::Vector && padding == 0 && width == 128 &&
+        } else if (lane && padding == 0 && width == 128 &&
                    width == piece.value_bits && width == piece.carrier_bits) {
-            type = module.vector_of(unsigned_cell_type(module, 8), 2);
+            type = module.vector_of(unsigned_cell_type(module, lane), width / 8U / lane);
         } else if ((bank == RecordPieceBank::Integer || bank == RecordPieceBank::PackedInteger) &&
                    piece.carrier_bits <= 64 &&
                    width <= subtarget.selected_integer_bits()) {
@@ -5351,6 +5352,7 @@ private:
                     floating_cost(subtarget_, bytes, known) != 0;
                 if (!floating && !subtarget_.memory_access_instructions(options_, {bytes, known, store, vector})) return {};
                 result.push_back({piece.offset + at, bytes, vector, floating});
+                if (vector) result.back().field = piece.type;
                 at += bytes;
             }
         }

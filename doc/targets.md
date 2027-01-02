@@ -1369,7 +1369,10 @@ The `n64-rsp` profile uses the `x32-rsp` Cross ABI. Selecting
 `-march=rsp` with `x32` also selects this ABI. Define an eight-lane
 vector with `typedef i16 V [[ext_vector_type(8)]];` or use `u16` for
 unsigned lanes. Vector arguments use `$v00` through `$v15` in order,
-independent of scalar arguments. A vector result uses `$v00`. All 32
+independent of scalar arguments. A vector result uses `$v00`. A record or
+array of up to four vectors and nothing else takes a register for each of
+them, `$v00` through `$v03` as a result. With other fields beside its
+vectors a record travels in memory. All 32
 vector registers are volatile. The scalar result registers `$v0` and
 `$v1` keep their usual meaning in scalar operands.
 

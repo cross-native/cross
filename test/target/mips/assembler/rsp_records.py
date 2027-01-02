@@ -1,6 +1,6 @@
 # Copyright (C) 2027 Cross contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Random programs over records of vectors, and copies at every alignment."""
+"""Random programs over records of vectors, with and without calls, and copies at every alignment."""
 import random
 import struct
 
@@ -114,11 +114,14 @@ class Program:
             self.statement(depth)
 
 
-for number in range(24):
+# The functions of the last programs stay calls.
+for number in range(36):
     program = Program()
-    for _ in range(rng.randrange(4, 12)):
+    called = number >= 24
+    for _ in range(rng.randrange(3, 6) if called else rng.randrange(4, 12)):
         program.statement(1)
-    build(records + helpers('[[always_inline]] static inline') + cross + '\n'.join(program.x) + '''
+    source = records + helpers('[[noinline]] static' if called else '[[always_inline]] static inline')
+    source += cross + '\n'.join(program.x) + '''
     Pair *o = (Pair *)1024;
     o[0] = a; o[1] = b; o[2] = c;
     *(Row *)1120 = q;
@@ -127,7 +130,11 @@ for number in range(24):
     *(u32 *)1184 = s;
     $::_break();
 }
-''')
+'''
+    if called:
+        build(source, '-Wno-frame-larger-than', level=['-O2', '-Os', '-O1', '-O3'][number % 4])
+    else:
+        build(source)
     model(host + '\n'.join(program.c) + '''
     leave(1024, a); leave(1056, b); leave(1088, c);
     for (int i = 0; i < 3; i++) set(1120+16*i, q.r[i]);
@@ -139,7 +146,7 @@ for number in range(24):
     for case in range(6):
         data = bytearray(rng.randbytes(4096))
         struct.pack_into('>II', data, 512, rng.getrandbits(32), case % 3)
-        check(f'records-{number}', case, data)
+        check(f'records-{number}', case, data, 2048 if called else 4096)
 
 # What a copy moves through vector registers: 16 bytes, 8 bytes, and the rest
 # in words, from and to any address.

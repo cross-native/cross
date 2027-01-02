@@ -222,6 +222,27 @@ abi "x32-rsp" {
         min_bits = 128;
         max_bits = 128;
     }
+    // Each vector of a record has a register of its own. A record with
+    // other fields beside its vectors travels in memory.
+    rule "vector-fields" {
+        match = ["aggregate", "array"];
+        action = "flatten";
+        min_bits = 128;
+        max_bits = 512;
+        uniform_members = true;
+        max_members = 4;
+        member_banks = ["floating"];
+    }
+    rule "aggregate-registers" {
+        match = ["pair", "aggregate", "array"];
+        action = "flatten";
+        min_bits = 1;
+        max_bits = 256;
+        unit_bits = 32;
+        merge_banks = ["integer"];
+        require_natural_alignment = true;
+        require_result_bank_capacity = true;
+    }
 }
 
 abi "cp0" {
