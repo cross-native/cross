@@ -99,6 +99,8 @@ public:
     [[nodiscard]] ObjectFormat object_format() const { return object_format_; }
     [[nodiscard]] std::string_view abi() const { return abi_->canonical_name; }
     [[nodiscard]] const AbiEntry& abi_info() const { return *abi_; }
+    // The convention that a reduced register set puts in place of ABI.
+    [[nodiscard]] const AbiEntry& abi_variant(const AbiEntry& abi) const;
     [[nodiscard]] const auto& operand_names() const { return operand_names_; }
     [[nodiscard]] std::string_view operand_type_name(
         const InstructionEntry& form, std::size_t index) const;

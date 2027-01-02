@@ -298,12 +298,13 @@ const AbiEntry* managed_abi_model(const hir::Module& module,
         const unsigned carrier_bits =
             subtarget.has_feature(Feature::Mips3) ? 64U : 32U;
         const auto& compilation = subtarget.abi_info();
-        for (const auto& abi : model_registry().abis()) {
-            if (abi.architecture != compilation.architecture ||
-                abi.address_bits != compilation.address_bits ||
-                abi.private_carrier_bits != carrier_bits) {
+        for (const auto& candidate : model_registry().abis()) {
+            if (candidate.architecture != compilation.architecture ||
+                candidate.address_bits != compilation.address_bits ||
+                candidate.private_carrier_bits != carrier_bits) {
                 continue;
             }
+            const auto& abi = subtarget.abi_variant(candidate);
             // Private transport is an optimization, not permission to
             // reject a signature supported by its resolved source ABI.
             // Classify the complete interface (including hidden result

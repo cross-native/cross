@@ -1444,7 +1444,8 @@ machine::Instruction MachineLowerer::lower_value(const mir::ManagedValue& value)
             }
         }
         // A data base's register holds its base across every call,
-        // writes to $zero are discarded, and soft-float code has no FPRs.
+        // writes to $zero are discarded, and soft-float code has no FPRs,
+        // whose place the vector registers of the RSP take.
         const auto append_clobbers =
             [&](const std::vector<std::string>& names) {
                 for (const auto& name : names) {
@@ -1452,7 +1453,8 @@ machine::Instruction MachineLowerer::lower_value(const mir::ManagedValue& value)
                     if (!physical || physical->value == 0 ||
                         data_base_register(*physical) ||
                         (physical->value >= fpr_physical_base &&
-                         !subtarget_.has_feature(Feature::HardFloat)) ||
+                         !subtarget_.has_feature(Feature::HardFloat) &&
+                         !subtarget_.has_feature(Feature::Rsp)) ||
                         std::any_of(
                             result.clobbers.begin(),
                             result.clobbers.end(),

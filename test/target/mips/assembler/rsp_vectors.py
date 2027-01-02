@@ -79,6 +79,30 @@ global V join(in V x, in V y, in i16 *q) {
 }
 ''')
 
+# A call changes every vector register, and a result that lies elsewhere
+# moves to the first one.
+asm = compile_vectors('''
+global V outer(in V a);
+global V both(in V a) { V x = outer(a); return a + x; }
+global V later(in V a, in V b) {
+    V r, t;
+    $::_vmudh(r, a, b, 15);
+    $::_vmudl(t, r, a, 2);
+    return r;
+}
+''', True)
+before, after = asm.split('\tjal\touter\n')
+assert re.search(r'\tsqv\t[^\n]*\(\$sp\)', before) and re.search(r'\tlqv\t[^\n]*\(\$sp\)', after), asm
+assert re.search(r'\tvmudl\t.*\tvor\t\$v00,', after, re.S), asm
+
+# A private function takes vectors whoever chooses its interface.
+Path('unit.x').write_text(types + '''
+[[noinline]] static V set(V v, u32 x) { $::_mtc2(x, v, 4); return v; }
+global void run(V *p, u32 x) { p[1] = set(p[0], x); }
+''')
+for level in ('-O0', '-Og', '-O1', '-O2', '-Os', '-O2 -fno-private-abi'):
+    run(cc, '-mprofile=n64-rsp', *level.split(), '-fcheck-machine-writes', '-c', 'unit.x', '-o', 'unit.o')
+
 # Selecting the CPU directly also selects the vector calling convention.
 Path('unit.x').write_text(types + '''
 global V product(in V a, in V b) {

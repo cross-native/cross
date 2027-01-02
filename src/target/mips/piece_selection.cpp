@@ -358,7 +358,7 @@ bool MachineLowerer::split_floating_words(machine::Function& function) {
 // Fixed output cells, when present, are additional uses of the return.
 bool MachineLowerer::select_scalar_returns(machine::Function& function) {
     const auto& entity = hir_.function(function.source);
-    if (is_void(hir_, entity.result_type) || is_aggregate(hir_, entity.result_type))
+    if (is_void(hir_, entity.result_type) || memory_value(entity.result_type))
         return false;
     const auto layout = own_interface_layout(function);
     // Signature classification owns errors for unplaceable parameters

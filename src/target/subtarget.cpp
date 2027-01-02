@@ -315,6 +315,17 @@ bool baseline_registry_feature(const TargetInfo* target, std::string_view name) 
     return name.empty() || name == "base" || (target && name == target->architecture);
 }
 
+const AbiEntry& Subtarget::abi_variant(const AbiEntry& abi) const {
+    for (const auto& variant : table_->abi_variants) {
+        if (variant.abi != abi.canonical_name || variant.address_bits != abi.address_bits ||
+            !has_feature(variant.feature)) continue;
+        for (const auto& other : model_registry().abis())
+            if (other.architecture == abi.architecture && other.canonical_name == variant.replacement &&
+                other.address_bits == abi.address_bits) return other;
+    }
+    return abi;
+}
+
 bool Subtarget::supports_registry_feature(std::string_view name) const {
     return baseline_registry_feature(target_, name) || has_feature(name);
 }

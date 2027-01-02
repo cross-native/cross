@@ -1436,7 +1436,8 @@ global V dot(in V x, in V y, in V coefficients) {
 }
 ```
 
-The accumulator, VCO, VCC, VCE and divider carry state between built-ins.
+The accumulator, VCO, VCC, VCE and divider carry state between built-ins,
+but not across a call.
 A logical instruction, comparison or move writes the low accumulator.
 `vadd` and `vsub` consume and clear VCO. Give control registers as numbers
 (0, 1, 2 for VCO, VCC, VCE). `$::_mtc2(word, v, 2)` replaces lane 1.

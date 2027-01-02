@@ -150,10 +150,11 @@ void check_private_abi(const Subtarget& subtarget, const CompilerOptions& option
     const auto& target = subtarget.target();
     const unsigned carrier_bits = subtarget.has_feature(Feature::Mips3) ? 64U : 32U;
     for (const auto& base : options.data_bases) {
-        for (const auto& abi : model_registry().abis()) {
-            if (abi.architecture == target.architecture &&
-                abi.address_bits == subtarget.abi_info().address_bits &&
-                abi.private_carrier_bits == carrier_bits &&
+        for (const auto& candidate : model_registry().abis()) {
+            const auto& abi = subtarget.abi_variant(candidate);
+            if (candidate.architecture == target.architecture &&
+                candidate.address_bits == subtarget.abi_info().address_bits &&
+                candidate.private_carrier_bits == carrier_bits &&
                 abi_carries_register(target, abi, base.base)) {
                 diagnostics.command_error(
                     "the private ABI '" + abi.canonical_name +
