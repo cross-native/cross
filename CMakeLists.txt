@@ -19975,6 +19975,13 @@ if(BUILD_TESTING)
         ARCHS x86_64 aarch64 arm mips powerpc
         LABELS check.codegen middle feature.optimization feature.loop
         ARGS $<TARGET_FILE:cross_cc>)
+    foreach(level O0 O2 Os)
+        add_native_matrix_runtime(restrict_pointers restrict-pointers middle "middle;feature.optimization" ${level} -fno-eval-calls)
+    endforeach()
+    cross_target_tests(cross_restrict_pointers "${CMAKE_SOURCE_DIR}/test/middle/restrict_pointers.py"
+        ARCHS x86_64 mips
+        LABELS check.codegen middle feature.optimization
+        ARGS $<TARGET_FILE:cross_cc>)
     foreach(level O2 Os)
         add_native_matrix_runtime(identities identities middle "middle;feature.optimization" ${level} -fno-eval-calls)
     endforeach()

@@ -1513,15 +1513,16 @@ object-representation bytes through `u8` arrays; no library routine has special
 effective-type status merely because it is named `memcpy` or similarly.
 
 During each execution of a block in which a `restrict`-qualified pointer is
-declared, if an object is modified through a value based on that pointer, every
-access to the same object in that block must use a value based on that pointer;
-otherwise behavior is undefined. “Based on” includes copies, pointer
-arithmetic, and conversions that preserve the address. For a restricted
-parameter, the block is that call and the contract concerns the copied
-parameter value; it does not grant exclusivity over the caller object used only
-as an `out` or `inout` result destination. `[[may_alias]]` disables
-effective-type alias assumptions for accesses through the attributed type, but
-does not relax alignment, lifetime, address-space, atomic, or volatile rules.
+declared, if an object that is accessed through a value based on that pointer
+is also modified, by any means, every access to it in that block must use a
+value based on that pointer; otherwise behavior is undefined. “Based on”
+includes copies, pointer arithmetic, and conversions that preserve the
+address. For a restricted parameter, the block is that call and the contract
+concerns the copied parameter value; it does not grant exclusivity over the
+caller object used only as an `out` or `inout` result destination.
+`[[may_alias]]` disables effective-type alias assumptions for accesses through
+the attributed type, but does not relax alignment, lifetime, address-space,
+atomic, or volatile rules.
 The attribute follows a typedef's declarator or a record's tag in its
 definition, or qualifies a type in a declaration specifier or type name; on a
 record definition it qualifies every use of that record type, and accesses to

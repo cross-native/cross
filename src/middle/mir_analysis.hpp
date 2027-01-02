@@ -207,6 +207,9 @@ struct MemoryAddress {
     // A pointer merge can preserve its storage identity without preserving
     // an offset. Keep that fact apart from the address's exact value.
     std::optional<std::pair<Base, std::uint32_t>> origin{};
+    // The `restrict` parameter that the pointer is certainly based on, and
+    // all those that it may be based on, one bit each.
+    std::uint64_t restricted{}, based{};
     // The part of `offset` added to the element that the index selects. The
     // rest leads to the array. Equal addresses may differ in it.
     std::int64_t within{};
@@ -274,6 +277,11 @@ struct MemoryAccess {
 // within one execution of a block.
 [[nodiscard]] bool may_alias(const MemoryAccess& left,
                              const MemoryAccess& right);
+// Whether `restrict` parameters keep two accesses apart of which one writes,
+// wherever in the function they run: one goes through a pointer based on a
+// parameter that the other is not based on.
+[[nodiscard]] bool restrict_apart(const MemoryAddress& left,
+                                  const MemoryAddress& right);
 // Whether a load may read a byte that an earlier store wrote: may_alias,
 // and, unless both name one slot or object or overlap at one pointer and
 // index, their type classes meet, the records they access may share
@@ -398,6 +406,7 @@ private:
     bool call_accesses(const ManagedValue& call, const MemoryAccess& access,
                        bool later_load, bool read = false) const;
     void analyze_captures();
+    void analyze_restrict();
     bool captured(std::uint32_t slot, std::optional<ValueId> point) const;
 
     const ManagedFunction& function_;
@@ -409,6 +418,8 @@ private:
     std::vector<std::uint32_t> storage_;
     // The slot each value points into, through address arithmetic.
     std::vector<std::optional<std::uint32_t>> slot_of_;
+    // MemoryAddress::restricted and based of each value, if any is nonzero.
+    std::vector<std::uint64_t> restricted_, based_;
     // The private objects that a pointer of this function reaches.
     std::unordered_set<std::uint32_t> held_objects_;
     // At most 64 escaping storage roots get flow-sensitive facts. Others

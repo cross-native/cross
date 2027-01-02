@@ -1925,21 +1925,6 @@ struct Map {
         return true;
     }
 
-    // Only the copied, restricted writer parameter has this contract.
-    // Ambiguous derivations (including pointer merges) still need checks.
-    std::optional<unsigned> parameter(ValueId id) const {
-        for (;;) {
-            const auto& v = get(id);
-            const auto& type = m.type(v.type);
-            if (type.kind != hir::Type::Kind::Pointer || type.address_space) return {};
-            if (v.kind == K::Parameter && !v.parameter_address && !v.parameter_byte_offset &&
-                v.parameter_index < m.function(f.source).parameters.size()) return v.parameter_index;
-            if (v.kind != K::IndexedAddress && !(v.kind == K::Cast && v.cast == C::Reinterpret))
-                return {};
-            id = v.operands[0];
-        }
-    }
-
     // Only split a load if both halves feed the same extension
     // and nothing else needs the original full-width vector.
     const Recipe* half_read(ValueId id) const {
@@ -2484,17 +2469,12 @@ struct Map {
                 if (to.base != MemoryAddress::Base::Slot ||
                     access.decompose(addr.operands[0]).base != MemoryAddress::Base::Object) return false;
             }
-            const auto root = parameter(out.base);
-            const bool restricted = root && m.type(m.function(f.source).parameters[*root].type).is_restrict;
             for (unsigned i = w + 1; i < streams.size(); ++i) {
                 const auto& read = streams[i];
                 const auto from = access.decompose(read.base);
-                if (restricted) {
-                    const auto other = parameter(read.base);
-                    if (other && other != root) continue;
-                }
                 const auto src = memory(read);
                 if (!src) return false;
+                if (restrict_apart(dst->address, src->address)) continue;
                 // Bringing a later load ahead of this write also
                 // reverses the order within one iteration. Require
                 // disjoint storage, not just a safe forward distance.

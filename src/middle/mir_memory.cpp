@@ -66,9 +66,14 @@ bool distinct_members(const MemoryAccess& left, const MemoryAccess& right) {
 
 } // namespace
 
+bool restrict_apart(const MemoryAddress& left, const MemoryAddress& right) {
+    return (left.restricted & ~right.based) != 0 || (right.restricted & ~left.based) != 0;
+}
+
 bool may_alias(const MemoryAccess& left, const MemoryAccess& right) {
     const auto& x = left.address;
     const auto& y = right.address;
+    if (restrict_apart(x, y)) return false;
     const bool x_identified = x.base != MemoryAddress::Base::Value;
     const bool y_identified = y.base != MemoryAddress::Base::Value;
     if (x_identified && y_identified) {
@@ -798,6 +803,31 @@ GroupEffects infer_group_effects(const ManagedModule& module,
     return group;
 }
 
+namespace {
+
+// A pointer argument whose parameter is declared `restrict`.
+bool restrict_parameter(const ManagedFunction& function, const hir::Module& module, const ManagedValue& value) {
+    if (value.kind != ValueKind::Parameter || value.parameter_address || value.parameter_memory ||
+        value.parameter_byte_offset || module.type(value.type).kind != hir::Type::Kind::Pointer) return false;
+    const auto& parameters = module.function(function.source).parameters;
+    return value.parameter_index < parameters.size() && module.type(parameters[value.parameter_index].type).is_restrict;
+}
+
+// Calls `visit` with each operand of a registry form and its field.
+template<class Visit>
+void each_form_operand(const TargetInfo& target, const ManagedValue& value, Visit visit) {
+    const auto& form = instruction_form(target, value.instruction_form);
+    std::size_t next = 0;
+    for (std::size_t index = 0; index < form.operands.size() && next < value.operands.size(); ++index) {
+        const auto& field = form.operands[index];
+        if ((field.allow_label && !field.symbolic_label) || value.zero_register_input(index) ||
+            (field.allow_register && field.role == InstructionOperandRole::Output)) continue;
+        visit(field, value.operands[next++]);
+    }
+}
+
+} // namespace
+
 AccessAnalysis::AccessAnalysis(const ManagedFunction& function,
                                const hir::Module& module,
                                const TargetInfo& target,
@@ -811,8 +841,9 @@ AccessAnalysis::AccessAnalysis(const ManagedFunction& function,
         addressed_[slot.id.value] = slot.address_taken;
         names_slot |= slot.address_taken;
     }
-    bool names_private = false;
+    bool names_private = false, names_restrict = false;
     for (const auto& value : function.values) {
+        names_restrict |= restrict_parameter(function, module, value);
         if (value.kind == ValueKind::SlotAddress && value.slot &&
             value.slot->value < addressed_.size()) {
             addressed_[value.slot->value] = true;
@@ -832,6 +863,7 @@ AccessAnalysis::AccessAnalysis(const ManagedFunction& function,
     // Without a slot address the only possible local pointer origins
     // are parameters that denote incoming storage.
     if (names_slot || (incoming_storage && !function.slots.empty())) analyze_captures();
+    if (names_restrict) analyze_restrict();
     if (!names_private) return;
     // The group's facts are older than this body, where an address may have
     // become the start of a pointer that steps through the object. An access
@@ -844,6 +876,69 @@ AccessAnalysis::AccessAnalysis(const ManagedFunction& function,
         if (!object || held_objects_.contains(object->value)) continue;
         const auto through = access(value);
         if (through && through->address.base != MemoryAddress::Base::Object) held_objects_.insert(object->value);
+    }
+}
+
+// Which `restrict` parameters each value is based on. A pointer that memory,
+// a callee or another operation returns may be based on each one that they
+// were given.
+void AccessAnalysis::analyze_restrict() {
+    const auto count = function_.values.size();
+    based_.resize(count);
+    unsigned bits = 0;
+    for (const auto& value : function_.values)
+        if (bits < 64 && restrict_parameter(function_, module_, value)) based_[value.id.value] = std::uint64_t{1} << bits++;
+    restricted_ = based_;
+    std::uint64_t kept = 0;
+    for (bool changed = true; changed;) {
+        changed = false;
+        const auto add = [&](std::uint64_t& to, std::uint64_t from) {
+            changed |= (from & ~to) != 0;
+            to |= from;
+        };
+        for (const auto& value : function_.values) {
+            auto& based = based_[value.id.value];
+            if (load_kind(value.kind)) {
+                add(based, kept);
+            } else if (store_kind(value.kind)) {
+                add(kept, based_[value.operands.back().value]);
+            } else if (value.kind == ValueKind::MachineInstruction) {
+                each_form_operand(target_, value, [&](const InstructionOperandEntry& field, ValueId operand) {
+                    if (!field.allow_memory) add(kept, based_[operand.value]);
+                });
+                add(based, kept);
+            } else {
+                for (const auto operand : value.operands) add(based, based_[operand.value]);
+                for (const auto& incoming : value.incoming) add(based, based_[incoming.value.value]);
+                if (value.kind != ValueKind::Call && value.kind != ValueKind::Atomic && value.kind != ValueKind::PatchValue &&
+                    value.kind != ValueKind::Intrinsic) continue;
+                for (const auto& argument : value.call_arguments) if (argument.value) add(based, based_[argument.value->value]);
+                add(kept, based);
+                add(based, kept);
+            }
+        }
+    }
+    // A merge is based on a parameter if all that it merges are.
+    const auto forwards = [&](const ManagedValue& value) {
+        return value.kind == ValueKind::Phi || value.kind == ValueKind::Select || value.kind == ValueKind::IndexedAddress ||
+            (value.kind == ValueKind::Cast && value.cast == CastOperation::Reinterpret);
+    };
+    for (const auto& value : function_.values)
+        if (forwards(value) && module_.type(value.type).kind == hir::Type::Kind::Pointer)
+            restricted_[value.id.value] = ~std::uint64_t{0};
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (const auto& value : function_.values) {
+            auto& surely = restricted_[value.id.value];
+            if (!surely || !forwards(value)) continue;
+            auto all = surely;
+            for (const auto& incoming : value.incoming) all &= restricted_[incoming.value.value];
+            if (value.kind == ValueKind::Select)
+                for (std::size_t i = 1; i < value.operands.size(); ++i) all &= restricted_[value.operands[i].value];
+            else if (value.kind != ValueKind::Phi) all &= restricted_[value.operands[0].value];
+            changed |= all != surely;
+            surely = all;
+        }
     }
 }
 
@@ -1468,6 +1563,8 @@ std::optional<MemoryAccess> AccessAnalysis::access(
                                   .type)};
             address.incoming = base.incoming;
             address.origin = base.origin;
+            address.restricted = base.restricted;
+            address.based = base.based;
         } else if (indexed) {
             address.within = address.offset - below;
         }
@@ -1698,6 +1795,10 @@ MemoryAddress AccessAnalysis::decompose(ValueId id, const IndexValue& index_valu
     // excluded.
     const auto& root = function_.values[id.value];
     if (root.kind == ValueKind::Phi) address.origin = pointer_origin(id);
+    if (!based_.empty() && id.value < based_.size()) {
+        address.restricted = restricted_[id.value];
+        address.based = based_[id.value];
+    }
     address.incoming = root.kind == ValueKind::Parameter &&
                        !root.parameter_address && !root.parameter_memory &&
                        !root.parameter_byte_offset &&
