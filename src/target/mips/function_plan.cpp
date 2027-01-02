@@ -1251,6 +1251,15 @@ void align_paired_loops(HazardPass& hazards, const Subtarget& cpu, const EdgeCou
     if (alignment <= 4 || entry_alignment < alignment) return;
     const auto& code = hazards.code();
     const IssueLayout layout(code);
+    // The odds of a branch, also past a block whose only word went into
+    // the delay slot.
+    const auto odds = [&](machine::BlockId from, machine::BlockId to) {
+        std::uint64_t result = 0;
+        for (const auto& [next, probability] : from.value < edges.size() ? edges[from.value] : EdgeCounts::value_type{})
+            if (next == to.value || (edges[next].size() == 1 && edges[next].front().first == to.value))
+                result += probability;
+        return result;
+    };
     std::vector<std::size_t> pads;
     unsigned added = 0;
     std::size_t start = 0;
@@ -1275,9 +1284,8 @@ void align_paired_loops(HazardPass& hazards, const Subtarget& cpu, const EdgeCou
         while (first < i && std::holds_alternative<PlannedLabel>(code[first])) ++first;
         if (first == i) continue;
         // One word on entry must buy more than one cycle on backedges.
-        if (word->flow == WordFlow::Conditional && (word->block.value >= edges.size() ||
-            native::edge_probability(edges, word->block.value,
-                std::get<IssuedInstruction>(code[first]).block.value) <= branch_certain / 2)) continue;
+        if (word->flow == WordFlow::Conditional &&
+            odds(word->block, std::get<IssuedInstruction>(code[first]).block) <= branch_certain / 2) continue;
         std::vector<IssuedOp> body;
         for (auto j = first; j <= i + 1; ++j)
             if (const auto* op = std::get_if<IssuedInstruction>(&code[j]))
