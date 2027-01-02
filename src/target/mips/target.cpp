@@ -1166,6 +1166,7 @@ TargetInfo make_target(ByteOrder order, std::vector<TriplePrefix> prefixes) {
         default: return std::nullopt;
         }
     };
+    result.overlaps_passes = [](const Subtarget& cpu) { return cpu.has_feature(mips::Feature::Rsp); };
     result.select_vector = [](const Subtarget& cpu, unsigned bits, unsigned lanes, bool floating) {
         return cpu.has_feature(mips::Feature::Rsp) && !floating && bits == 16 && lanes == 8;
     };

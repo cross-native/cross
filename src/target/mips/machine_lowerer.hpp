@@ -20,6 +20,7 @@
 #include "target/mips/issue.hpp"
 #include "target/mips/lowering_jobs.hpp"
 #include "target/mips/machine_description.hpp"
+#include "target/mips/modulo.hpp"
 
 #include <array>
 #include <cstddef>
@@ -643,9 +644,10 @@ private:
         std::vector<std::uint32_t> read_after;
         // The region's definitions that update a loop PHI, with each PHI.
         std::unordered_multimap<std::uint32_t, std::uint32_t> phi_updates;
-        // The accumulator parts and flags of the RSP that code after it reads.
-        unsigned units_after{};
-        // In a loop of one block, what each PHI takes from the pass before.
+        // The accumulator parts and flags of the RSP that code after it
+        // reads, and the flags known to be clear where it starts.
+        unsigned units_after{}, clear_before{};
+        // In a loop of this block alone, what each PHI takes from the pass before.
         std::unordered_map<std::uint32_t, std::uint32_t> carried;
     };
 
@@ -681,7 +683,34 @@ private:
     std::uint64_t pair_clocks(const machine::Function& function) const;
     unsigned units_needed(const std::vector<unsigned>& entry, const machine::Block& block, std::size_t from) const;
     std::vector<unsigned> units_on_entry(const machine::Function& function) const;
+    // What is known of the carry: nothing that a program may rely on, that it
+    // is clear, or that something set it.
+    enum class Carry : std::uint8_t { Unspecified, Clear, Set };
+    Carry carry_behind(std::span<const machine::Instruction> code, Carry before) const;
+    std::vector<Carry> carry_on_entry(const machine::Function& function) const;
     static bool place_loop_steps(machine::Function& function);
+    const machine::Block* pass_head(const machine::Function& function, const machine::Block& body) const;
+    std::optional<std::int64_t> pass_stride(const machine::Function& function, const machine::Block& body,
+                                            const machine::Instruction& access) const;
+    bool displace_access(machine::Instruction& op, machine::Register from, machine::Register to, std::int64_t bytes) const;
+    std::vector<bool> early_operations(const machine::Function& function, const machine::Block& body,
+                                       const std::vector<bool>& wanted) const;
+    bool overlap_passes(machine::Function& function, machine::BlockId block, const std::vector<bool>& early,
+                        std::vector<unsigned>* clocks = nullptr);
+    struct PassModel {
+        std::vector<PassGroup> groups;
+        std::vector<PassLink> links;
+        // The group of each operation of the pass and its place there.
+        std::vector<std::pair<std::size_t, int>> place;
+        std::vector<PassValue> values;
+        // The registers, scalar and vector, that the loop's own values may take.
+        std::array<unsigned, 2> room{};
+        int interval{};
+    };
+    PassModel pass_model(const machine::Function& function, const machine::Block& body, int stages);
+    static std::optional<std::int64_t> pointer_step(const machine::Instruction& op);
+    void clear_loop_carry(machine::Function& function, const machine::Block& body) const;
+    bool overlap_loops(machine::Function& function);
     bool place_vector_copies(machine::Function& function) const;
     bool form_hilo_reductions(machine::Function& function) const;
 
@@ -972,6 +1001,17 @@ private:
     std::vector<bool> latency_blocks_;
     std::vector<bool> latency_changed_;
     std::optional<machine::Function> schedule_fallback_;
+    // The clocks that the last latency pass left in each block on two pipes,
+    // whose orders it can search less, or not at all (0) beside a plan, and
+    // the function behind the first such pass, whose loops may still overlap
+    // their passes.
+    std::vector<unsigned> latency_clocks_;
+    std::optional<machine::Function> scheduled_;
+    std::vector<unsigned> scheduled_clocks_;
+    // For each block whose passes overlap, the clock that the modulo
+    // schedule gives each instruction.
+    std::unordered_map<std::uint32_t, std::vector<unsigned>> pass_plans_;
+    unsigned search_effort_{1};
     // The function with loop constants hoisted only below the headroom,
     // and the weighted cycles that hoisting into the headroom saves; see
     // hoist_constants.

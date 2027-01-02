@@ -61,6 +61,10 @@ class Program:
         self.plain = rng.choice([0, .1, .4])
         self.recent = rng.choice([.5, .8])
         self.calls = rng.random() < .2
+        # Loops with one pointer into the shared memory, or with two that
+        # are restrict and have 26 vectors each.
+        self.apart = rng.random() < .3
+        self.pointers, self.window = (['p', 'q'], 10) if self.apart else (['p'], 20)
 
     def add(self, cross, model):
         self.cross.append(cross)
@@ -122,18 +126,20 @@ class Program:
         self.operation([second])
 
     def address(self, align, size):
-        """An address in the shared memory: at a pointer of the loop or anywhere."""
+        """An address in the shared memory: at a pointer of the loop or
+        anywhere, but not where the pointers are restrict."""
         if self.rng.random() < .5:
-            at = self.rng.randrange(0, 320 - size, align)
-            return f'(uptr)p + {at}', f'p + {at}'
-        text = f'({self.word()} & {1023 & -align}) + {SHARED}'
+            p, at = self.rng.choice(self.pointers), self.rng.randrange(0, 16*self.window - size, align)
+            return f'(uptr){p} + {at}', f'{p} + {at}'
+        first, mask = (SHARED + 832, 127) if self.apart else (SHARED, 1023)
+        text = f'({self.word()} & {mask & -align}) + {first}'
         return text, text
 
     def load(self):
         rng = self.rng
         if rng.random() >= self.parts:
-            at = rng.randrange(20)
-            self.define(f'{{r}} = p[{at}];', f'{{r}} = vector(p + {16*at});')
+            p, at = rng.choice(self.pointers), rng.randrange(self.window)
+            self.define(f'{{r}} = {p}[{at}];', f'{{r}} = vector({p} + {16*at});')
         elif rng.random() < .3:
             # Two halves, of which the second may come much later.
             t = self.name('t')
@@ -155,8 +161,8 @@ class Program:
     def store(self):
         rng, r = self.rng, self.value()
         if rng.random() >= self.parts:
-            at = rng.randrange(20)
-            self.add(f'p[{at}] = {r};', f'put_vector(p + {16*at}, {r});')
+            p, at = rng.choice(self.pointers), rng.randrange(self.window)
+            self.add(f'{p}[{at}] = {r};', f'put_vector({p} + {16*at}, {r});')
         else:
             op, size = rng.choice([('ssv', 2), ('slv', 4), ('sdv', 8)])
             at, (x, c) = rng.randrange(17 - size), self.address(1, size)
@@ -237,15 +243,19 @@ class Program:
             self.add(f'$::_ctc2(w0, {i});', f'set_flags(w0, {i});')
         self.operation(whole)
         for i in range(rng.choice([1, 1, 2])):
-            start, step, n = SHARED + 16*rng.randrange(28), rng.randrange(3), f'{PARAMETERS + 60}'
-            self.add(f'{{ V *p = (V *){start}; u32 n = (*(const u32 *){n} >> {3*i} & 7) + 1;',
-                     f'{{ u32 p = {start}; u32 n = (word({n}) >> {3*i} & 7) + 1;')
+            n, step = PARAMETERS + 60, {p: rng.randrange(3) for p in self.pointers}
+            self.add(f'{{ u32 n = (*(const u32 *){n} >> {3*i} & 7) + 1;', f'{{ u32 n = (word({n}) >> {3*i} & 7) + 1;')
+            for p in self.pointers:
+                at = rng.randrange(17 - 8*step[p] if self.apart else 28)
+                first = SHARED + 416*(p == 'q') + 16*at
+                self.add(f'V *{p} = {p}0 + {at};' if self.apart else f'V *{p} = (V *){first};', f'u32 {p} = {first};')
             self.add('do {', 'do {')
             self.local, self.local_words = [], []
             end = len(self.cross) + rng.choice([6, 20, 45, 70])
             while len(self.cross) < end:
                 self.statement()
-            self.add(f'p += {step};', f'p += {16*step};')
+            for p in self.pointers:
+                self.add(f'{p} += {step[p]};', f'{p} += {16*step[p]};')
             self.add('} while (--n != 0); }', '} while (--n != 0); }')
             self.local, self.local_words = [], []
         # A part of the state, so that some of the work is dead.
@@ -259,6 +269,7 @@ class Program:
             if rng.random() < .6:
                 self.add(f'((V *){RESULT})[{4 + i}] = {a};', f'put_vector({RESULT + 64 + 16*i}, {a});')
         body = self.cross, self.model
+        inline = rng.choice(['', '[[noinline]] '])
         self.cross, self.model, self.variables, self.words, self.local = [], [], ['a', 'b'], ['w'], []
         self.noise = self.parts = 0
         for i in range(3):
@@ -271,8 +282,12 @@ class Program:
         helper = '(V a, V b, u32 w) {\n' + '\n'.join(self.cross) + '\n}\n', '(V a, V b, u32 w) {\n' + '\n'.join(self.model) + '\n}\n'
         if not self.calls:
             helper = None
-        return (cross_types + ('[[noinline]] static V helper' + helper[0] if helper else '') +
-                '[[section(".text.start")]] global void run() {\n' + '\n'.join(body[0]) + '\n$::_break();\n}\n',
+        cross = '\n'.join(body[0]) + '\n', ''
+        if self.apart:
+            cross = (f'body((V *){SHARED}, (V *){SHARED + 416});\n',
+                     inline + 'static void body(V *restrict p0, V *restrict q0) {\n' + cross[0] + '}\n')
+        return (cross_types + ('[[noinline]] static V helper' + helper[0] if helper else '') + cross[1] +
+                '[[section(".text.start")]] global void run() {\n' + cross[0] + '$::_break();\n}\n',
                 model_types + ('static V helper' + helper[1] if helper else '') +
                 'int main(void) {\nV tmp;\nif (fread(d, 1, sizeof d, stdin) != sizeof d) return 1;\n' +
                 '\n'.join(body[1]) + '\n(void)tmp;\nreturn fwrite(d, 1, sizeof d, stdout) != sizeof d;\n}\n')

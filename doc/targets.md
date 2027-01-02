@@ -1476,6 +1476,18 @@ eight consecutive 16-byte aligned vectors starting at `group[0]`.
 The compiler stages them in `$v24` through `$v31` and stores the group
 back after `ltv`. Use assembly for a group already resident in registers.
 
+At `-O2` and `-O3` the compiler fills both pipes, and loops of straight
+code [overlap their passes](invoke.md#instructions-and-registers). To profit
+from that:
+
+- Declare the pointers that a loop stores through `restrict`. Otherwise
+  what the next pass loads waits for the stores of this one.
+- Keep a loop free of branches. Selections by `vmrg` or `?:` are fine.
+- End a sum of halves with `vadd` rather than `vaddc`. A carry that
+  nothing clears belongs to the first `vadd` of the next pass.
+
+`-fasm-clocks` shows the clocks of each block.
+
 #### MIPS errata
 
 The listed CPUs and aliases enable their workarounds with `-march`.

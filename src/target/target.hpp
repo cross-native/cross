@@ -736,7 +736,7 @@ struct PatchValueMaterializerEntry {
 struct AtomicWidthEntry {
     unsigned bits{};
     std::vector<std::string_view> features;
-    bool integer_only{};
+    bool integer_only{}; // and pointers
     unsigned required_alignment{};
     bool load_requires_writable{};
 };
@@ -1476,6 +1476,8 @@ struct TargetInfo {
     // Shapes the selector accepts as a whole, including its own multi-register
     // forms. Split other shapes using native_vector_widths, down to scalars.
     bool (*select_vector)(const Subtarget&, unsigned lane_bits, unsigned lanes, bool floating){};
+    // Whether the backend overlaps the passes of loops (-fmodulo-sched).
+    bool (*overlaps_passes)(const Subtarget&){};
     // The bytes from the address of its memory operand on that hold all
     // that a registry form accesses: none if it accesses no memory, and no
     // number if it may do anything else there.

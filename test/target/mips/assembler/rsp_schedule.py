@@ -64,6 +64,7 @@ for enabled in (False, True):
 
 # A four-cycle load feeds a four-cycle product. Count the main group
 # and the scalar remainder. A single-cycle load removes the interlock.
+# Passes that overlap would add products in front of the loop.
 loop = Path('loop.x')
 loop.write_text('''
 typedef i16 V [[ext_vector_type(8)]];
@@ -82,7 +83,7 @@ global void run() {
 load = 'instruction "lqv" {\n        latency = '
 Path('timing.xm').write_text(model.replace(load + '4', load + '1'))
 for args, products in [([], 5), (['-funroll-factor=2'], 3), (['-fno-unroll-loops'], 1), ([option], 1)]:
-    assert sum(w.startswith('vmulf') for w in body(loop, *args)) == products, args
+    assert sum(w.startswith('vmulf') for w in body(loop, '-fno-modulo-sched', *args)) == products, args
 
 # Pay one NOP on entry only if a backedge saves a cycle. The decrement
 # can issue with VXOR at an even word, but never at an odd target. The

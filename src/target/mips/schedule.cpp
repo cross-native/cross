@@ -13,6 +13,7 @@
 #include "target/mips/conversions.hpp"
 #include "target/mips/features.hpp"
 #include "target/mips/function_plan.hpp"
+#include "target/mips/implicit_values.hpp"
 #include "target/mips/instructions.hpp"
 #include "target/mips/issue.hpp"
 #include "target/mips/machine.hpp"
@@ -665,156 +666,6 @@ bool MachineLowerer::faultless_load(const machine::Instruction& value) const {
         offset + access <= *size;
 }
 
-namespace {
-
-// The accumulator and the flags hold one value at a time. Where a value is
-// read, no other writer may stand between its writer and its last reader;
-// a result that nothing reads goes wherever no such value lives. Most sums
-// clear the carry, each as the one before: those share one value.
-class ImplicitValues {
-public:
-    // `after` holds what the code behind the region reads.
-    ImplicitValues(std::span<const ValueIssue> ops, unsigned after) : ops_(ops), held_(ops.size()), made_(ops.size()) {
-        std::vector<std::pair<std::size_t, std::size_t>> copies;
-        for (unsigned unit = 0; unit < rsp_resources.size(); ++unit) {
-            const auto bit = 1U << unit;
-            auto current = add(unit, {});
-            bool clear = false;
-            for (std::size_t i = 0; i < ops.size(); ++i) {
-                const bool clears = ops[i].clears & bit;
-                if ((ops[i].reads & bit) || (clear && clears)) {
-                    values_[current].readers.push_back(i);
-                    held_[i].push_back(current);
-                }
-                if (ops[i].spoils & bit) copies.emplace_back(i, current);
-                if (!(ops[i].writes & bit) || (clear && clears)) continue;
-                clear = clears;
-                current = add(unit, i);
-                made_[i].push_back(current);
-            }
-            values_[current].outlives = after & bit;
-        }
-        // A copy between two readers of a value keeps it at its own cost.
-        for (const auto [i, current] : copies) {
-            const auto& value = values_[current];
-            if (!value.outlives && std::ranges::none_of(value.readers, [i](auto reader) { return reader > i; }))
-                made_[i].push_back(add(value.unit, i));
-            else kept_.push_back(i);
-        }
-    }
-
-    // The copies that must keep what a unit holds.
-    const std::vector<std::size_t>& kept() const { return kept_; }
-
-    // Adds the order that these values impose whatever the schedule.
-    template <typename Edge>
-    void order(std::vector<std::vector<std::size_t>>& successors, Edge edge) const {
-        for (const auto& value : values_) for (const auto reader : value.readers) {
-            if (value.writer) edge(*value.writer, reader);
-            // Of the readers the one that writes the next value comes last.
-            if (std::ranges::any_of(made_[reader], [&](auto v) { return values_[v].unit == value.unit; }))
-                for (const auto other : value.readers) if (other != reader) edge(other, reader);
-        }
-        // Another writer in front of a value whose reader needs its result,
-        // or behind one that it needs, must not wait for the other's end.
-        for (bool changed = true; changed;) {
-            changed = false;
-            const auto reach = closure(successors);
-            const auto precede = [&](std::size_t a, std::size_t b) {
-                if (a == b || reach[a][b]) return;
-                edge(a, b);
-                changed = true;
-            };
-            for (const auto& value : values_) {
-                if (!value.writer || (value.readers.empty() && !value.outlives)) continue;
-                for (const auto& other : values_) {
-                    if (other.unit != value.unit || !other.writer || other.writer == value.writer) continue;
-                    const auto x = *other.writer, w = *value.writer;
-                    if (x < w) {
-                        if (value.outlives || std::ranges::any_of(value.readers, [&](auto r) { return reach[x][r]; }))
-                            precede(x, w);
-                    } else if (reach[w][x] || std::ranges::any_of(value.readers, [&](auto r) { return reach[r][x]; })) {
-                        for (const auto r : value.readers) precede(r, x);
-                    }
-                }
-            }
-        }
-    }
-
-    // The sums that pass through the accumulator: what each operation of one
-    // adds to the clock of the first. None starts before all that it reads
-    // has started, so that it does not wait with the accumulator in use.
-    struct Sum { std::size_t first{}; std::vector<std::pair<std::size_t, unsigned>> steps; };
-    std::vector<Sum> sums() const {
-        std::vector<std::size_t> first(ops_.size());
-        std::iota(first.begin(), first.end(), 0U);
-        for (std::size_t i = 0; i < ops_.size(); ++i) for (const auto v : held_[i])
-            if (values_[v].unit < 3 && values_[v].writer) first[i] = std::min(first[i], first[*values_[v].writer]);
-        std::map<std::size_t, Sum> result;
-        std::vector<unsigned> at(ops_.size());
-        for (std::size_t i = 0; i < ops_.size(); ++i) {
-            if (first[i] == i) continue;
-            for (const auto v : held_[i])
-                if (values_[v].unit < 3 && values_[v].writer) at[i] = std::max(at[i], at[*values_[v].writer] + 1);
-            for (const auto input : ops_[i].inputs)
-                if (first[input] == first[i]) at[i] = std::max(at[i], at[input] + ops_[input].latency);
-            auto& sum = result[first[i]];
-            sum.first = first[i];
-            sum.steps.emplace_back(i, at[i]);
-        }
-        std::vector<Sum> sums;
-        for (auto& [start, sum] : result) sums.push_back(std::move(sum));
-        return sums;
-    }
-
-    static std::vector<std::vector<bool>> closure(const std::vector<std::vector<std::size_t>>& successors) {
-        std::vector<std::vector<bool>> reach(successors.size(), std::vector<bool>(successors.size()));
-        for (std::size_t i = successors.size(); i-- > 0;) for (const auto next : successors[i]) {
-            reach[i][next] = true;
-            for (std::size_t n = 0; n < reach.size(); ++n) if (reach[next][n]) reach[i][n] = true;
-        }
-        return reach;
-    }
-
-    // What each unit holds while a schedule is built, and its reads to come.
-    struct State { std::array<std::size_t, rsp_resources.size()> value{}; std::array<std::size_t, rsp_resources.size()> left{}; };
-    State start() const {
-        State state;
-        for (std::size_t v = values_.size(); v-- > 0;) if (!values_[v].writer) hold(state, v);
-        return state;
-    }
-    bool blocked(const State& state, std::size_t i) const {
-        return std::ranges::any_of(made_[i], [&](auto v) {
-            const auto unit = values_[v].unit;
-            const bool last = std::ranges::find(held_[i], state.value[unit]) != held_[i].end();
-            return state.left[unit] > (last ? 1U : 0U);
-        });
-    }
-    void issue(State& state, std::size_t i) const {
-        for (const auto v : held_[i]) --state.left[values_[v].unit];
-        for (const auto v : made_[i]) hold(state, v);
-    }
-
-private:
-    struct Value { unsigned unit{}; std::optional<std::size_t> writer; std::vector<std::size_t> readers; bool outlives{}; };
-
-    std::size_t add(unsigned unit, std::optional<std::size_t> writer) {
-        values_.push_back({unit, writer, {}, false});
-        return values_.size() - 1;
-    }
-    void hold(State& state, std::size_t v) const {
-        state.value[values_[v].unit] = v;
-        state.left[values_[v].unit] = values_[v].readers.size();
-    }
-
-    std::span<const ValueIssue> ops_;
-    std::vector<Value> values_;
-    std::vector<std::vector<std::size_t>> held_, made_;
-    std::vector<std::size_t> kept_;
-};
-
-} // namespace
-
 // The accumulator parts and flags that an operation reads and writes.
 std::pair<unsigned, unsigned> MachineLowerer::implicit_units(const machine::Instruction& word) const {
     if (word.opcode != Opcode::Machine) return {};
@@ -854,7 +705,7 @@ ValueIssue MachineLowerer::issue_facts(const machine::Instruction& word) const {
     }
     std::tie(op.reads, op.writes) = implicit_units(word);
     if (word.opcode == Opcode::Machine && clears_carry(subtarget_.target().instructions.at(
-            std::get<machine::ImmediateOperand>(word.operands.front()).value))) op.clears = 1U << 3;
+            std::get<machine::ImmediateOperand>(word.operands.front()).value), word)) op.clears = rsp_carry;
     if (op.kind == IssueClass::Move2 && PairIssue(subtarget_).cost(IssueClass::MoveAccess))
         op.load = op.store = true;
     return op;
@@ -865,7 +716,10 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
                      machine::BlockId owner,
                      const RegionContext& context) {
     const auto count = end - begin;
-    if (count < 2) return false;
+    if (count < 2) {
+        if (latency_schedules_) latency_clocks_[owner.value] += static_cast<unsigned>(count);
+        return false;
+    }
 
     // Phi updates on a loop backedge are distinct SSA names. The
     // relationship keeps scheduling from placing a destructive/coalesced
@@ -926,12 +780,30 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
     std::vector<std::vector<std::size_t>> readers(ids.size());
     if (pairs) for (std::size_t index = 0; index < count; ++index)
         for (const auto value : reads[index]) readers[value].push_back(index);
+    // Accesses that may run on either side of the step of their pointer on
+    // two pipes, as their displacement can hold the step: each with the step
+    // and with whether it uses the new pointer.
+    struct Displaced { std::size_t access, step; bool stepped; };
+    std::vector<Displaced> displaced;
+    const auto displace = [&](machine::Instruction& access, const machine::Instruction& step, bool stepped) {
+        const auto before = step.uses.front(), behind = step.defs.front();
+        const auto bytes = *pointer_step(step);
+        return stepped ? displace_access(access, behind, before, -bytes) : displace_access(access, before, behind, bytes);
+    };
+    const auto crosses = [&](std::size_t index, std::size_t step) {
+        const auto& op = instructions[begin + step];
+        if (!pairs || !pointer_step(op)) return false;
+        const auto pointer = context.carried.find(op.uses.front().id);
+        auto access = instructions[begin + index];
+        return pointer != context.carried.end() && pointer->second == op.defs.front().id && displace(access, op, true);
+    };
     AccessOrder accesses{
         std::span<const machine::Instruction>(instructions.data() + begin,
                                               count),
         [this](const machine::Instruction& value) {
             return faultless_load(value);
-        }};
+        },
+        nullptr, {}, pairs};
     for (std::size_t index = 0; index < count; ++index) {
         std::unordered_set<std::size_t> dependencies;
         for (const auto value : reads[index]) {
@@ -941,9 +813,9 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
         for (const auto& value : instructions[begin + index].uses) {
             if (value.kind != machine::RegisterKind::Virtual) continue;
             const auto found = definition.find(value.id);
-            if (found != definition.end() && found->second != index) {
-                dependencies.insert(found->second);
-            }
+            if (found == definition.end() || found->second == index) continue;
+            if (crosses(index, found->second)) displaced.push_back({index, found->second, true});
+            else dependencies.insert(found->second);
         }
         accesses.add(index, [&](std::size_t earlier) {
             dependencies.insert(earlier);
@@ -969,8 +841,10 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
                 const auto use = word.uses[i];
                 if (use.kind != machine::RegisterKind::Virtual || (word.opcode == Opcode::RspInsert && !i) ||
                     std::ranges::any_of(word.ties, [&](auto tie) { return tie.use == i; })) continue;
-                if (const auto it = definition.find(use.id); it != definition.end())
-                    op.inputs.push_back(it->second);
+                if (const auto it = definition.find(use.id); it != definition.end()) {
+                    if (std::ranges::none_of(displaced, [&](const auto& entry) { return entry.access == index && entry.step == it->second; }))
+                        op.inputs.push_back(it->second);
+                }
                 else if (const auto phi = context.carried.find(use.id); phi != context.carried.end())
                     if (const auto update = definition.find(phi->second); update != definition.end())
                         op.carried.push_back(update->second);
@@ -989,7 +863,7 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
         ++before[node];
     };
     if (pairs) {
-        implicit.emplace(issue_ops, context.units_after);
+        implicit.emplace(issue_ops, context.units_after, context.clear_before);
         for (const auto i : implicit->kept()) {
             issue_ops[i].kind = IssueClass::Move2;
             issue_ops[i].repeats = lane_transfers(instructions[begin + i]);
@@ -1038,6 +912,8 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
     // before its update. Allocation can then coalesce the loop PHI.
     bool sinks_pointer_update = false;
     for (const auto& [update, phi_value] : updates) {
+        const auto& stepped = instructions[begin + update];
+        const bool constant = pairs && pointer_step(stepped) && stepped.uses.front().id == phi_value;
         for (std::size_t index = 0; index < count; ++index) {
             const bool uses_phi = index != update &&
                 std::any_of(
@@ -1052,6 +928,10 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
                           successors[index].end(), update) !=
                     successors[index].end() ||
                 reaches(update, index)) {
+                continue;
+            }
+            if (auto access = instructions[begin + index]; constant && displace(access, stepped, false)) {
+                displaced.push_back({index, update, false});
                 continue;
             }
             successors[index].push_back(update);
@@ -1823,12 +1703,15 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
         }
         // The last candidate keeps to those peaks where it can. For two
         // pipes, tighter limits on the way and shaken priorities count too.
+        const auto plan = pass_plans_.find(owner.value);
+        const bool planned = pairs && plan != pass_plans_.end();
         struct Candidate { bool light; const std::array<unsigned, 4>* peaks; unsigned trial; };
         std::vector<Candidate> candidates{{true, nullptr, 0}, {false, nullptr, 0}, {false, &fitting, 0}};
         std::array<std::array<unsigned, 4>, 5> limits{};
-        if (pairs) {
-            candidates.clear();
-            const auto trials = std::clamp<std::size_t>((region_weight_ > 1 ? 400'000U : 50'000U) / (count * count), 2, 16);
+        if (pairs) candidates.clear();
+        if (pairs && search_effort_) {
+            const auto trials = std::clamp<std::size_t>((region_weight_ > 1 ? 400'000U : 50'000U) / (count * count), 2, 16) /
+                (planned ? 2U : 1U);
             for (unsigned tighter = 0; tighter < limits.size(); ++tighter) {
                 limits[tighter] = fitting;
                 for (auto& limit : limits[tighter]) limit -= std::min(limit, 2 * tighter);
@@ -1836,8 +1719,8 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
                     for (const bool light : {true, false}) candidates.push_back({light, &limits[tighter], trial});
             }
         }
-        for (unsigned round = 0; round < (pairs ? 6U : 1U); ++round) {
-            if (round) height = late_starts(best ? *best : original);
+        for (unsigned round = 0; round < (!pairs ? 1U : planned ? 2U : 6U); ++round) {
+            if (round) height = late_starts(best && round > 1 ? *best : original);
             for (const auto& [light, peaks, trial] : candidates) {
                 const auto alternative = greedy(light, true, peaks, trial);
                 if (!alternative || *alternative == original) continue;
@@ -1877,9 +1760,37 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
                 }
             }
         }
+        // A plan for passes that overlap names the clock of each operation.
+        // Where it breaks an order, others follow.
+        if (planned) {
+            const auto clock_of = [&](std::size_t i) { return std::pair{plan->second[begin + i], i}; };
+            auto pending = ready_indegree;
+            auto held = implicit->start();
+            std::vector<std::size_t> ready, trial;
+            for (std::size_t i = 0; i < count; ++i) if (!pending[i]) ready.push_back(i);
+            while (!ready.empty()) {
+                auto next = ready.end();
+                for (auto it = ready.begin(); it != ready.end(); ++it)
+                    if (!implicit->blocked(held, *it) && (next == ready.end() || clock_of(*it) < clock_of(*next))) next = it;
+                if (next == ready.end()) break;
+                const auto i = *next;
+                ready.erase(next);
+                implicit->issue(held, i);
+                trial.push_back(i);
+                for (const auto after : successors[i]) if (!--pending[after]) ready.push_back(after);
+            }
+            if (trial.size() == count) {
+                const auto peak = measure_pressure(trial).peak;
+                const auto cycles = estimated_cycles(trial);
+                if (cycles < best_cycles && peak[0] <= fitting[0] && peak[1] <= fitting[1]) {
+                    best = trial;
+                    best_cycles = cycles;
+                }
+            }
+        }
         // Two pipes leave many orders that a list does not find. Move one
         // priority at a time and keep what is no slower.
-        if (pairs && count > 3) {
+        if (pairs && count > 3 && search_effort_) {
             auto current = late_starts(best ? *best : original);
             auto reached = std::numeric_limits<unsigned>::max();
             std::uint32_t random = 1;
@@ -1889,7 +1800,7 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
                 random ^= random << 5;
                 return random % range;
             };
-            const auto steps = std::clamp<std::size_t>(15'000'000U / (count * count), 20, 1000);
+            const auto steps = std::clamp<std::size_t>(15'000'000U / (count * count), 20, 1000) / search_effort_;
             for (std::size_t step = 0; step < steps + steps / 2; ++step) {
                 height = current;
                 if (step) {
@@ -1900,20 +1811,27 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
                 const auto& peaks = limits[draw(3)];
                 const auto gathers = draw(2);
                 const auto reserved = step < steps ? 0U : draw(1U << 16);
-                const auto plan = greedy(true, true, &peaks, gathers, reserved);
-                if (!plan) continue;
-                const auto cycles = estimated_cycles(*plan);
+                const auto trial = greedy(true, true, &peaks, gathers, reserved);
+                if (!trial) continue;
+                const auto cycles = estimated_cycles(*trial);
                 if (cycles > reached) continue;
-                const auto peak = measure_pressure(*plan).peak;
+                const auto peak = measure_pressure(*trial).peak;
                 if (peak[0] > fitting[0] || peak[1] > fitting[1]) continue;
                 reached = cycles;
                 current = height;
                 if (cycles < best_cycles) {
-                    best = plan;
+                    best = trial;
                     best_cycles = cycles;
                 }
             }
         }
+        latency_clocks_[owner.value] += best_cycles;
+        // An access on the other side of the step of its pointer uses the
+        // other pointer, also in the order of the source: one that lives on
+        // behind the step would need a copy.
+        const auto misplaced = [](const Displaced& entry, std::size_t access, std::size_t step) { return entry.stepped != (step < access); };
+        if (!best && std::ranges::any_of(displaced, [&](const auto& entry) { return misplaced(entry, entry.access, entry.step); }))
+            best = original;
         if (!best) return false;
         if (best_repaid) {
             latency_gain_ +=
@@ -1921,6 +1839,13 @@ bool MachineLowerer::schedule_region(std::vector<machine::Instruction>& instruct
         }
         if (owner.value < latency_changed_.size()) {
             latency_changed_[owner.value] = true;
+        }
+        if (!displaced.empty()) {
+            std::vector<std::size_t> place(count);
+            for (std::size_t at = 0; at < count; ++at) place[(*best)[at]] = at;
+            for (const auto& entry : displaced)
+                if (misplaced(entry, place[entry.access], place[entry.step]))
+                    (void)displace(instructions[begin + entry.access], instructions[begin + entry.step], entry.stepped);
         }
         std::vector<machine::Instruction> scheduled;
         scheduled.reserve(count);
@@ -2147,6 +2072,7 @@ bool MachineLowerer::schedule_instructions(machine::Function& function) {
     changed = split_fpu_transfers(function) || changed;
     native::hold_states(function);
     schedule_fallback_.reset();
+    scheduled_.reset();
     ordered_stores_ = false;
     latency_schedules_ = false;
     // The first pass knows one pipe. The order of the source is a better
@@ -2171,7 +2097,11 @@ bool MachineLowerer::schedule_instructions(machine::Function& function) {
         return changed || split;
     }
     const bool latency = latency_pass(function);
-    if (latency || split) schedule_fallback_ = std::move(fallback);
+    if (subtarget_.has_feature(Feature::Rsp) && pair_schedule(subtarget_) && options_.modulo_sched) {
+        scheduled_ = function;
+        scheduled_clocks_ = latency_clocks_;
+    }
+    if (latency || split || scheduled_) schedule_fallback_ = std::move(fallback);
     return changed || latency || split;
 }
 

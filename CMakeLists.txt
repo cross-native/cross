@@ -524,6 +524,8 @@ add_library(cross_native_backend
     src/target/mips/register_banks.cpp
     src/target/mips/registers.cpp
     src/target/mips/schedule.cpp
+    src/target/mips/modulo.cpp
+    src/target/mips/overlap.cpp
     src/target/mips/schedule_costs.cpp
     src/target/mips/scratch_registers.cpp
     src/target/mips/selection.cpp
@@ -841,6 +843,15 @@ if(BUILD_TESTING)
         cross_target_tests(cross_rsp_random "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/rsp_random.py"
             ARCHS mips
             LABELS feature.codegen feature.optimization feature.vectors isa.rsp check.run
+            SKIP_RETURN_CODE 77
+            ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_SOURCE_DIR}/model/rsp.ld" execute)
+        cross_target_tests(cross_rsp_overlap_code "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/rsp_overlap.py"
+            ARCHS mips
+            LABELS feature.codegen feature.optimization feature.options feature.vectors isa.rsp check.compile
+            ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_SOURCE_DIR}/model/rsp.ld" compile)
+        cross_target_tests(cross_rsp_overlap "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/rsp_overlap.py"
+            ARCHS mips
+            LABELS feature.codegen feature.optimization feature.options feature.vectors isa.rsp check.run
             SKIP_RETURN_CODE 77
             ARGS $<TARGET_FILE:cross_cc> $<TARGET_FILE:cross_as> $<TARGET_FILE:cross_ld> "${CMAKE_SOURCE_DIR}/model/rsp.ld" execute)
         cross_target_tests(cross_rsp_contract "${CMAKE_SOURCE_DIR}/test/target/mips/assembler/rsp_contract.py"

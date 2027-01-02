@@ -42,7 +42,11 @@ bool profitable_loop_rotation(const ManagedFunction& function,
     if (options.optimize_for != OptimizationGoal::Speed || guard.empty()) return false;
     const auto latch = loop.latches.front();
     auto join = latch;
-    if (options.reorder_blocks) {
+    // Passes overlap only in a loop of one block, which has its test behind
+    // the body.
+    const auto overlaps = subtarget.target().overlaps_passes;
+    const bool falls = options.reorder_blocks && !(options.modulo_sched && overlaps && overlaps(subtarget));
+    if (falls) {
         // A straight-line body can fall through into its top test. Look
         // through a separate update block for paths that have to rejoin.
         while (function.blocks[join.value].predecessors.size() == 1) {
@@ -64,7 +68,7 @@ bool profitable_loop_rotation(const ManagedFunction& function,
         if (!entries || !trips) return false;
     }
     auto saved_visits = trips;
-    if (options.reorder_blocks) {
+    if (falls) {
         // One unconditional incoming edge can fall through. A predecessor
         // with its own conditional test already transfers control. Credit
         // only unconditional paths besides the most frequent one.

@@ -1715,8 +1715,8 @@ std::optional<MachineLowerer::AllocatedSchedule> MachineLowerer::plan_allocated_
 }
 
 // What the clock of two pipes needs to know of allocated code, of which
-// `silent` instructions emit nothing. A loop of one block also reads what
-// its last pass left.
+// `silent` instructions emit nothing. A loop also reads what its last pass
+// left.
 std::vector<ValueIssue> MachineLowerer::allocated_issue(const machine::Function& function,
     std::span<const machine::Instruction> code, const std::vector<bool>& silent) const {
     const auto storage = [&](machine::Register reg) {
@@ -1775,7 +1775,7 @@ std::uint64_t MachineLowerer::pair_clocks(const machine::Function& function) con
         const auto pass = [&] { for (std::size_t i = 0; i < ops.size(); ++i) clock.issue(i); };
         pass();
         auto clocks = clock.cycle();
-        if (std::ranges::find(block.successors, block.id) != block.successors.end()) {
+        if (pass_head(function, block)) {
             clock.repeat();
             pass();
             clocks = clock.cycle() - clocks;

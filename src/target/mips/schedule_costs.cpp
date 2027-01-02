@@ -46,6 +46,7 @@ bool MachineLowerer::latency_pass(machine::Function& function,
     latency_gain_ = 0;
     latency_blocks_ = blocks;
     latency_changed_.assign(function.blocks.size(), false);
+    latency_clocks_.assign(function.blocks.size(), 0);
     const auto waiting = release_condition_registers(function);
     const bool latency = schedule_regions(function) || !waiting.empty();
     ordered_stores_ = ordered;
@@ -80,6 +81,39 @@ std::vector<unsigned> MachineLowerer::units_on_entry(const machine::Function& fu
         }
     }
     return entry;
+}
+
+MachineLowerer::Carry MachineLowerer::carry_behind(std::span<const machine::Instruction> code, Carry carry) const {
+    for (const auto& word : code) {
+        // Flags do not survive a call.
+        if (word.kind == machine::InstructionKind::Call) carry = Carry::Unspecified;
+        const auto facts = issue_facts(word);
+        if (facts.writes & rsp_carry) carry = facts.clears & rsp_carry ? Carry::Clear : Carry::Set;
+    }
+    return carry;
+}
+
+// The carry at the start of each block: where the blocks in front disagree,
+// it counts as set.
+std::vector<MachineLowerer::Carry> MachineLowerer::carry_on_entry(const machine::Function& function) const {
+    std::vector<std::optional<Carry>> before(function.blocks.size());
+    before[function.entry.value] = Carry::Unspecified;
+    for (bool again = true; again;) {
+        again = false;
+        for (const auto& block : function.blocks) {
+            if (!before[block.id.value]) continue;
+            const auto behind = carry_behind(block.instructions, *before[block.id.value]);
+            for (const auto next : block.successors) {
+                auto& entry = before[next.value];
+                const auto joined = !entry || *entry == behind ? behind : Carry::Set;
+                again |= entry != joined;
+                entry = joined;
+            }
+        }
+    }
+    std::vector<Carry> result;
+    for (const auto& carry : before) result.push_back(carry.value_or(Carry::Set));
+    return result;
 }
 
 // An address that an access shares with the step of its pointer is formed at
@@ -560,20 +594,50 @@ bool MachineLowerer::allocate_schedule(machine::Function& function) {
         const auto traffic = [&](const machine::Function& value) {
             return frame_access_cycles * frame_accesses(value, block_weights(value)) + weighted_moves(value) + saves(value);
         };
+        // A program that needs no stack in the order of its source, and may
+        // have none, gets none.
+        const auto framed = [&](const machine::Function& value) {
+            return coloring_saves(value) || frame_accesses(value, block_weights(value));
+        };
         const auto least = traffic(fallback);
+        const bool stackless = !framed(fallback);
         auto best = pair_clocks(fallback) + least;
-        for (spared_colors_ = 0;;) {
-            const auto added = traffic(function);
-            if (const auto price = pair_clocks(function) + added; price < best) {
-                best = price;
-                fallback = std::move(function);
-            }
-            if (added <= least || (spared_colors_ += 2) > 8) break;
-            function = first;
+        const auto schedule = [&](const machine::Function& start) {
+            function = start;
             (void)latency_pass(function);
             (void)carry_operations(function);
             (void)split_entry_parameters(function);
             (void)allocate_selected_registers(function);
+        };
+        // Keeps the function if it is the best so far. Where little more
+        // traffic than in the order of the source remains, or after two that
+        // were worse, no other need be tried.
+        unsigned worse = 0;
+        const auto weigh = [&] {
+            const auto added = traffic(function);
+            const auto price = pair_clocks(function) + added;
+            const bool stack = stackless && framed(function);
+            const bool better = !stack && price < best;
+            worse = better ? 0 : worse + 1;
+            if (better) {
+                best = price;
+                fallback = std::move(function);
+            }
+            return added > least && (stack || (added - least) * 32 > price) && worse < 2;
+        };
+        for (spared_colors_ = 0; weigh() && (spared_colors_ += 2) <= 8;) schedule(first);
+        if (scheduled_) {
+            const auto start = std::move(*scheduled_);
+            const auto clocks = latency_clocks_ = std::move(scheduled_clocks_);
+            scheduled_.reset();
+            for (spared_colors_ = worse = 0; spared_colors_ <= 4; spared_colors_ += 2) {
+                function = start;
+                latency_clocks_ = clocks;
+                if (!overlap_loops(function)) break;
+                schedule(machine::Function(function));
+                if (!weigh()) break;
+            }
+            pass_plans_.clear();
         }
         spared_colors_ = 0;
         function = std::move(fallback);
@@ -789,7 +853,11 @@ bool MachineLowerer::schedule_regions(machine::Function& function) {
         }
     }
     std::vector<unsigned> units;
-    if (latency_schedules_ && subtarget_.has_feature(Feature::Rsp)) units = units_on_entry(function);
+    std::vector<Carry> carries;
+    if (latency_schedules_ && subtarget_.has_feature(Feature::Rsp)) {
+        units = units_on_entry(function);
+        carries = carry_on_entry(function);
+    }
     for (auto& block : function.blocks) {
         if (latency_skips(static_cast<std::size_t>(
                 &block - function.blocks.data()))) {
@@ -851,8 +919,10 @@ bool MachineLowerer::schedule_regions(machine::Function& function) {
             auto& facts = region_context[region];
             if (latency_schedules_ && subtarget_.has_feature(Feature::Rsp)) {
                 facts.units_after = units_needed(units, block, last);
-                if (std::ranges::find(block.successors, block.id) != block.successors.end())
-                    for (const auto& phi : block.instructions) {
+                if (carry_behind(std::span(block.instructions).first(first), carries[block.id.value]) == Carry::Clear)
+                    facts.clear_before = rsp_carry;
+                if (const auto* head = pass_head(function, block))
+                    for (const auto& phi : head->instructions) {
                         if (!phi_instruction(phi)) break;
                         for (std::size_t i = 0; i + 1 < phi.operands.size(); i += 2)
                             if (std::get<machine::BlockOperand>(phi.operands[i]).target == block.id)

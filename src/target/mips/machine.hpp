@@ -30,6 +30,8 @@ inline std::optional<unsigned> rsp_resource(const InstructionEntry& form,
 
 // The low accumulator among the units of rsp_resource.
 constexpr unsigned rsp_low = 1U << 2;
+// The carry and the "not equal" flags (VCO).
+constexpr unsigned rsp_carry = 1U << 3;
 
 // A vector of zeros from VXOR or of ones from VNXOR, which write the low
 // accumulator, or from memory where a sum needs that.
@@ -50,6 +52,12 @@ inline bool clears_carry(const InstructionEntry& form) {
     const auto op = form.assembly_mnemonic;
     return std::ranges::find(form.implicit_writes, "vco") != form.implicit_writes.end() &&
         op != "vaddc" && op != "vsubc" && op != "vch" && op != "ctc2";
+}
+
+inline bool clears_carry(const InstructionEntry& form, const machine::Instruction& word) {
+    if (form.assembly_mnemonic != "ctc2") return clears_carry(form);
+    return word.uses.size() == 1 && word.uses.front().kind == machine::RegisterKind::Physical && !word.uses.front().id &&
+        !std::get<machine::ImmediateOperand>(word.operands.back()).value;
 }
 
 machine::Operand register_operand(machine::Register value);

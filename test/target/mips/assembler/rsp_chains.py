@@ -82,11 +82,11 @@ assert "'a' is used uninitialized" in run(
 
 # A store or a vector operation can take the slot of the branch.
 asm = listing('''
-global void fill(V *to, in V a, in V b, i32 n) {
+global void fill(V *to, const V *last, in V a, in V b) {
     V x = a;
-    do { n--; $::_vaddc(x, x, b, 0); *to = x; } while (n != 0);
+    do { to++; $::_vaddc(x, x, b, 0); *to = x; } while (to != last);
 }
-''')
+''', '-O2', '-fno-modulo-sched')
 assert re.search(r'\tbne\t.*\n\tsqv\t', asm), asm
 
 # The step of a pointer that the slot already holds runs on both paths, also

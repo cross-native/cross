@@ -43,15 +43,17 @@ struct StackAccess {
 // read, and an operation that may trap follows the last store. Accesses
 // overlap unless their MIR access facts keep them apart, and a load reads
 // a store's bytes unless those facts or their type classes do
-// (mir::may_read_written); other operations move past stores.
+// (mir::may_read_written); other operations move past stores. Where no
+// access can fault, stores that do not overlap have no order (`free_stores`).
 class AccessOrder {
 public:
     using Faultless = std::function<bool(const machine::Instruction&)>;
     explicit AccessOrder(std::span<const machine::Instruction> region,
                          Faultless faultless = {},
                          const machine::Function* allocated = nullptr,
-                         std::span<const std::optional<StackAccess>> stack = {})
-        : region_(region), faultless_(std::move(faultless)), allocated_(allocated), stack_(stack) {}
+                         std::span<const std::optional<StackAccess>> stack = {}, bool free_stores = false)
+        : region_(region), faultless_(std::move(faultless)), allocated_(allocated), stack_(stack),
+          free_stores_(free_stores) {}
 
     // Passes each earlier instruction of the region that the one at `index`
     // follows to `follows`; call it for each index in turn.
@@ -65,7 +67,12 @@ public:
         if ((trapping || faults || store) && last_trapping_) {
             follows(*last_trapping_);
         }
-        if (store) {
+        if (free_stores_ && (store || current.may_load)) {
+            for (const auto earlier : stores_)
+                if (store ? overlap(earlier, index) : reads(earlier, index)) follows(earlier);
+            if (store) for (const auto load : loads_) if (overlap(load, index)) follows(load);
+            (store ? stores_ : loads_).push_back(index);
+        } else if (store) {
             if (!stores_.empty()) follows(stores_.back());
             // Stores form a chain. The first overlapping store orders
             // this load before every subsequent store as well.
@@ -133,6 +140,7 @@ private:
     Faultless faultless_;
     const machine::Function* allocated_;
     std::span<const std::optional<StackAccess>> stack_;
+    bool free_stores_{};
     std::optional<std::size_t> last_trapping_;
     std::vector<std::size_t> loads_since_;
     std::vector<std::size_t> stores_;

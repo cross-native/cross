@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Build small console programs and read the words of an ELF32 .text."""
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -38,3 +39,16 @@ def compile_unit(source, *flags, reject=False):
     Path('unit.x').write_text(source + '\n')
     result = run(cc, *flags, '-fcheck-machine-writes', '-c', 'unit.x', '-o', 'cc.o', reject=reject)
     return result if reject else words('cc.o')
+
+
+def pass_clocks(listing):
+    """The clocks of one pass of each loop in a listing of -fasm-clocks."""
+    lines, labels, loops = listing.splitlines(), {}, []
+    for at, line in enumerate(lines):
+        if line.endswith(':'):
+            labels[line[:-1]] = at
+        elif (back := re.match(r'\tb\w*\t.*?(\.L[\w.]+)', line)) and back[1] in labels:
+            blocks = '\n'.join(lines[labels[back[1]]:]).split(' clocks\n')
+            after = '\n'.join(lines[at:]).count(' clocks\n')
+            loops.append(sum(int(block.split()[-1]) for block in blocks[:len(blocks) - after]))
+    return loops

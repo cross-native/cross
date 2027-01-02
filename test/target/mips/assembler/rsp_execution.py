@@ -9,7 +9,7 @@ import struct
 import subprocess
 import sys
 
-from units import cc, run
+from units import cc, pass_clocks, run
 
 ld, layout, mode = sys.argv[3:6]
 here = Path(__file__).resolve().parent
@@ -322,9 +322,8 @@ if mode == 'execute':
 for kernel in ('RESAMPLE', 'PREDICT', 'MIX'):
     asm = build(here / 'rsp_blocks.x', defines=['-D' + kernel], data_limit=16)
     assert '\tmfc2\t' not in asm and '\tmtc2\t' not in asm
-    # What the loop waits for at its head counts in its clocks. Count down
-    # by one iteration or up by the size of the four buses.
-    clocks = [int(n) for n in re.findall(r'wait 1 branch.*?# block \d+ total (\d+) clocks', asm, re.S)]
+    # Count down by one iteration or up by the size of the four buses.
+    clocks = pass_clocks(asm)
     assert min(clocks) <= {'RESAMPLE': 85, 'PREDICT': 27, 'MIX': 16}[kernel], (kernel, clocks)
     step = '64' if kernel == 'MIX' else '-1'
     counters = re.findall(r'\taddiu\t(\$\w+),\1,' + step + r'\s', asm)

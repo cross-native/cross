@@ -57,6 +57,7 @@ optimization "O0" {
     f.fold-memory-operands = false;
     f.schedule-insns = false;
     f.schedule-insns2 = false;
+    f.modulo-sched = false;
     f.delayed-branch = false;
     f.rename-registers = false;
     f.reorder-blocks = false;
@@ -198,6 +199,7 @@ optimization "O2" {
     f.fold-memory-operands = true;
     f.schedule-insns = true;
     f.schedule-insns2 = true;
+    f.modulo-sched = true;
     f.rename-registers = true;
     f.rematerialize = true;
     f.wide-digit-division = true;
@@ -238,6 +240,7 @@ optimization "Os" {
     f.inline-unit-growth = false;
     f.inline-hot-limit = 0;
     f.tree-pre = false;
+    f.modulo-sched = false;
     f.unroll-loops = false;
     f.peel-loops = false;
     f.if-conversion = true;

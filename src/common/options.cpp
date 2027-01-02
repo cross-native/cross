@@ -788,6 +788,9 @@ std::span<const OptionDefinition> common_option_definitions() {
         {"f.schedule-insns2", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Partial,
          "schedule safe instructions across machine block boundaries"},
+        {"f.modulo-sched", {}, OptionValueKind::Boolean, false, {}, 0, 0,
+         OptionCategory::Optimization, true, OptionImplementation::Partial,
+         "overlap the passes of innermost loops (RSP)"},
         {"f.delayed-branch", {}, OptionValueKind::Boolean, false, {}, 0, 0,
          OptionCategory::Optimization, true, OptionImplementation::Partial,
          "fill eligible branch, call, and return delay slots (MIPS)"},
@@ -1450,6 +1453,7 @@ bool resolve_registered_options(
         resolved_bool(options, "f.fold-memory-operands");
     options.schedule_insns = resolved_bool(options, "f.schedule-insns");
     options.schedule_insns2 = resolved_bool(options, "f.schedule-insns2");
+    options.modulo_sched = resolved_bool(options, "f.modulo-sched");
     options.delayed_branch = resolved_bool(options, "f.delayed-branch");
     options.rename_registers = resolved_bool(options, "f.rename-registers");
     options.reorder_blocks = resolved_bool(options, "f.reorder-blocks");
