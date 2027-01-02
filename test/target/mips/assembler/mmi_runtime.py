@@ -58,7 +58,16 @@ static V values[8];
     return 0;
 }
 """
-tests = ''
+# Vectors can also outlive a loop with such a call, for one path behind it.
+source += """
+[[noinline]] global void around(in V *src, in V *res, in u32 n) {
+    V x = src[0], y = src[1], z = src[2];
+    res[0] = x + y;
+    for (u32 i = 0; i < n; ++i) destroy();
+    if (n & 1) res[1] = y + z;
+}
+"""
+tests = '    around(input, values, 3);\n    if (check(2)) return 3;\n'
 for n, scalars in product(range(9), range(7)):
     name = f'pressure_{n}_{scalars}'
     source += f'[[noinline]] global u64 {name}(in V *src, in V *res) {{\n'

@@ -186,7 +186,8 @@ bool MachineLowerer::materialize_phi_edges(machine::Function& function, bool dis
             return r.mode.bits >= 8 && r.mode.bits % 8 == 0 && homes[r.id] &&
                 function.stack_slots[homes[r.id]->value].size >= r.mode.bits / 8U;
         }
-        return (r.mode.bits <= 64 || (r.mode.bits == 128 && subtarget_.has_feature(Feature::Rsp))) &&
+        return (r.mode.bits <= 64 || (r.mode.bits == 128 &&
+                (subtarget_.has_feature(Feature::Rsp) || subtarget_.has_feature(Feature::Mmi)))) &&
             (storage(r) || homes[r.id] || formed_value(function, r));
     };
     const auto location = [&](R r) -> Location {
@@ -327,7 +328,7 @@ bool MachineLowerer::materialize_phi_edges(machine::Function& function, bool dis
             copy_storage.unit_bytes = [&](R r) {
                 if (r.id >= fpr_physical_base && r.id < fcc0.value)
                     return subtarget_.has_feature(Feature::Rsp) ? 16U : subtarget_.has_feature(Feature::Fp64) ? 8U : 4U;
-                return subtarget_.has_feature(Feature::Mips3) ? 8U : 4U;
+                return subtarget_.has_feature(Feature::Mmi) ? 16U : subtarget_.has_feature(Feature::Mips3) ? 8U : 4U;
             };
             const auto temporary = [&](machine::IntegerMode mode, bool floating) -> std::optional<R> {
                 auto busy = unavailable;
@@ -374,7 +375,7 @@ bool MachineLowerer::materialize_phi_edges(machine::Function& function, bool dis
                 if (src && dst) {
                     op.defs = {*dst};
                     op.uses = {*src};
-                    if (!storage(*src) || (src->mode.bits == 128 && subtarget_.has_feature(Feature::Rsp))) {
+                    if (!storage(*src) || src->mode.bits == 128) {
                         op.kind = K::Copy;
                         op.opcode = {};
                     } else {
